@@ -20,12 +20,12 @@ import { territoryInSentence } from "./selection";
 import type { LicenseSnapshotV1 } from "./snapshot";
 import { type SummaryInput, termPhrase } from "./summary";
 
-/** A found license's status: publicStatus's answer for a license row (no `upcoming` until P22b, 07 D117). */
+/** A found license's status: publicStatus's answer for a license row (`upcoming`: a paid term not started, 07 D117). */
 export type RecordStatus = Exclude<PublicLicenseStatus, "not_found">;
 
 /** publicStatus for a license that exists, which is never not_found. */
 export function recordStatus(
-  l: { revokedAt: Date | null; endsAt: Date | null },
+  l: { revokedAt: Date | null; startsAt: Date; endsAt: Date | null },
   now: Date,
 ): RecordStatus {
   const status = publicStatus(l, now);
@@ -39,7 +39,14 @@ const revokedOn = (date: string) => `Revoked on ${date}.`;
 
 /** The record's words (owner answers Q-184–Q-186; 04 §10.2, §11.4; 05 §4.4, §4.5, §6.10, §9; research/license.md §6.4). */
 export const LICENSE_RECORD_COPY = {
-  status: { valid: "Valid", expired: "Expired", revoked: "Revoked" },
+  status: {
+    valid: "Valid",
+    upcoming: "Upcoming",
+    expired: "Expired",
+    revoked: "Revoked",
+  },
+  /** An upcoming term's line beside its pill (04 §10.2, §11.10; 07 D117): `date` is the caller's format of starts_at. */
+  startsOn: (date: string) => `Starts on ${date}`,
   /** 07 D113: the Rights row and the PDF's issue line. */
   rights: {
     label: "Rights",
@@ -97,9 +104,12 @@ export const LICENSE_RECORD_COPY = {
   verify: {
     heading: {
       valid: "Valid license",
+      upcoming: "Upcoming",
       expired: "Expired",
       revoked: "Revoked",
     },
+    /** An upcoming term (04 §11 Verify statuses; 07 D117). */
+    upcoming: (startDate: string) => `Starts on ${startDate}.`,
     /** 05 §4.5's own rows; Licensed to, Use, Term, Territory and Rights are /l's. */
     facts: {
       licensedBy: "Licensed by",
@@ -149,6 +159,8 @@ export const LICENSE_RECORD_COPY = {
       status: "Status",
       downloads: "Downloads",
       publicRecord: "Public record",
+      /** 05 §6.10, 07 D146: a renewal chain's current term only. */
+      renewal: "Renewal",
     },
     viewPublicRecord: "View public record",
     /** The status pill of a revoked license whose buyer was refunded (01 J9.8; 04 §9.9). */
@@ -163,17 +175,23 @@ const COPY = LICENSE_RECORD_COPY;
 export const licenseDate = (at: Date | string) =>
   formatLicenseDate(new Date(at));
 
-/** The status pill (04 §9.9; prompt Task 5): Valid filled, Expired neutral, Revoked danger. */
+/** The status pill (04 §9.9): Valid filled, Upcoming neutral with a hollow dot, Expired neutral, Revoked danger. */
 export function licenseStatusPill(status: RecordStatus): {
   label: string;
   tone: "cleared" | "neutral" | "danger";
+  dot?: "hollow";
 } {
   const tone = {
     valid: "cleared",
+    upcoming: "neutral",
     expired: "neutral",
     revoked: "danger",
   } as const;
-  return { label: COPY.status[status], tone: tone[status] };
+  return {
+    label: COPY.status[status],
+    tone: tone[status],
+    ...(status === "upcoming" ? { dot: "hollow" as const } : {}),
+  };
 }
 
 /** 07 D113: "Exclusive until 20 Nov 2027, 15:00 UTC" or "Non-exclusive". An exclusive license always ends (I35). */
@@ -339,11 +357,16 @@ export type VerifyFacts = {
  * license. Its heading is COPY.verify.heading[status].
  */
 export function verifySentence(
-  s: Pick<LicenseSnapshotV1, "licensee" | "scope" | "endsAt" | "exclusive">,
+  s: Pick<
+    LicenseSnapshotV1,
+    "licensee" | "scope" | "startsAt" | "endsAt" | "exclusive"
+  >,
   status: RecordStatus,
   facts: VerifyFacts,
 ): string {
   const end = endDateText(s.endsAt);
+  if (status === "upcoming")
+    return COPY.verify.upcoming(licenseDate(s.startsAt));
   if (status === "expired") return COPY.verify.ended(end);
   if (status === "revoked") {
     if (!facts.revokedAt) throw new Error("verifySentence: no revoked_at");

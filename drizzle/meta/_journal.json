@@ -36,6 +36,20 @@
       "when": 1794097007592,
       "tag": "0004_buyer_licenses",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795891151375,
+      "tag": "0005_renewals",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795892880040,
+      "tag": "0006_renewal_origin_fix",
+      "breakpoints": true
     }
   ]
 }

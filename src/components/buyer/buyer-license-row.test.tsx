@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { BuyerLicenseRow as BuyerLicenseRowData } from "@/server/buyers/queries";
 import { FIRST_SNOW } from "../../../tests/helpers/license-snapshot-fixtures";
 import { BARE_DOLLAR } from "../../../tests/helpers/money";
+import { renewalView } from "../../../tests/helpers/renewal-view-fixtures";
 import { BuyerLicenseRow } from "./buyer-license-row";
 
 afterEach(cleanup);
@@ -102,5 +103,32 @@ describe("BuyerLicenseRow (04 §9.37; 05 §4.9)", () => {
     const { container } = row({ exclusive: true });
     expect(container.textContent).not.toMatch(BARE_DOLLAR);
     expect(container.textContent).not.toContain("$");
+  });
+
+  it("gives a renewal chain Line 4: the status line and «Auto-renew off», no repeated sentence (07 D134; Q-218)", () => {
+    const ends = "2027-11-20T15:00:00.000Z";
+    row({
+      exclusive: true,
+      endsAt: ends,
+      renewal: renewalView(),
+    });
+    expect(
+      screen.getByRole("link", {
+        name: "First snow, CL-7K3M-9QXA, Valid, Auto-renew off",
+        description: /Ends on 20 Nov 2027 · Auto-renewal off.*Auto-renew off/,
+      }),
+    ).toBe(link());
+    expect(link().textContent).not.toContain("Auto-renewal is off.");
+  });
+
+  it("gives a standard license no Line 4", () => {
+    row();
+    expect(link().textContent).not.toMatch(/renew/i);
+  });
+
+  it("reads an upcoming term's start on line 3 (04 §9.37; 07 D117)", () => {
+    row({ status: "upcoming" });
+    expect(link().textContent).toContain("Starts on 15 Oct 2026");
+    expect(screen.getByText("Upcoming")).toBeTruthy();
   });
 });

@@ -422,7 +422,7 @@ describe("extending under the video's lock (07 D110)", () => {
     await db.transaction(async (tx) => {
       await lockVideoForLicensing(tx, live.id);
       attempt = extendCheckoutHold(id);
-      await waitForLockWaiter("select %for update");
+      await waitForLockWaiter("select %update");
       expect(await requestRow(id)).toEqual(row);
     });
     expect((await attempt)?.ok).toBe(true);
@@ -440,7 +440,7 @@ describe("extending under the video's lock (07 D110)", () => {
       await db.transaction(async (tx) => {
         await lockVideoForLicensing(tx, live.id);
         attempt = extendCheckoutHold(id);
-        await waitForLockWaiter("select %for update");
+        await waitForLockWaiter("select %update");
         const { rows } = await tx.execute<{ ms: string }>(
           sql`select floor(extract(epoch from clock_timestamp()) * 1000)::text as ms`,
         );

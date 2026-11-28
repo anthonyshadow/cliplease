@@ -9,11 +9,20 @@ import {
   moneyMovement,
 } from "./licensing";
 import { auditEvent, stripeEvent } from "./ops";
+import {
+  renewalConsent,
+  renewalPlan,
+  renewalPriceProposal,
+  renewalReservation,
+} from "./renewals";
 import { socialAccount, socialPost } from "./social";
 import { video, videoPosting } from "./video";
-// Every pair of tables here is linked by one FK, so no relationName is needed (license_request ↔ license included: see
-// PROGRESS, P03 Decisions). P22b's multi-FK renewal pairs name each relation on both sides and give every one() its
-// fields and references: in drizzle 0.45 a one() with only a relationName crashes drizzle() at startup.
+// Two tables linked by more than one FK name every relation between them with the same relationName on both sides
+// (drizzle 0.45 relations v1): license_request ↔ license, license_request ↔ renewal_plan, license ↔ renewal_plan,
+// license_request ↔ renewal_reservation, and license ↔ license (renews_license_id). Every one() has its fields and
+// references: in drizzle 0.45 a one() with only a relationName crashes drizzle() at startup (P03 Decisions), so the
+// reverse one-to-ones (a request's license, the plan a request started) name the referenced column; their inferred
+// type reads non-null, though a request may have neither.
 
 export const creatorProfileRelations = relations(
   creatorProfile,
@@ -24,6 +33,7 @@ export const creatorProfileRelations = relations(
     videos: many(video),
     licenseRequests: many(licenseRequest),
     licenses: many(license),
+    renewalPlans: many(renewalPlan),
   }),
 );
 export const rateCardRelations = relations(rateCard, ({ one, many }) => ({
@@ -65,6 +75,8 @@ export const videoRelations = relations(video, ({ one, many }) => ({
   postings: many(videoPosting),
   requests: many(licenseRequest),
   licenses: many(license),
+  renewalPlans: many(renewalPlan),
+  renewalReservations: many(renewalReservation),
 }));
 export const videoPostingRelations = relations(videoPosting, ({ one }) => ({
   video: one(video, { fields: [videoPosting.videoId], references: [video.id] }),
@@ -88,15 +100,44 @@ export const licenseRequestRelations = relations(
       fields: [licenseRequest.creatorId],
       references: [creatorProfile.id],
     }),
-    license: one(license),
+    license: one(license, {
+      fields: [licenseRequest.id],
+      references: [license.licenseRequestId],
+      relationName: "license_request_license",
+    }),
     moneyMovements: many(moneyMovement),
     stripeEvents: many(stripeEvent),
+    renewalPlan: one(renewalPlan, {
+      fields: [licenseRequest.renewalPlanId],
+      references: [renewalPlan.id],
+      relationName: "request_renewal_plan",
+    }),
+    startedPlan: one(renewalPlan, {
+      fields: [licenseRequest.id],
+      references: [renewalPlan.firstLicenseRequestId],
+      relationName: "plan_first_request",
+    }),
+    renewsLicense: one(license, {
+      fields: [licenseRequest.renewsLicenseId],
+      references: [license.id],
+      relationName: "request_renews_license",
+    }),
+    reservation: one(renewalReservation, {
+      fields: [licenseRequest.renewalReservationId],
+      references: [renewalReservation.id],
+      relationName: "request_reservation",
+    }),
+    reservationsConverted: many(renewalReservation, {
+      relationName: "reservation_converted_request",
+    }),
+    consents: many(renewalConsent),
   }),
 );
 export const licenseRelations = relations(license, ({ one, many }) => ({
   request: one(licenseRequest, {
     fields: [license.licenseRequestId],
     references: [licenseRequest.id],
+    relationName: "license_request_license",
   }),
   video: one(video, { fields: [license.videoId], references: [video.id] }),
   creator: one(creatorProfile, {
@@ -108,7 +149,105 @@ export const licenseRelations = relations(license, ({ one, many }) => ({
     references: [user.id],
   }),
   downloads: many(downloadEvent),
+  renewalPlan: one(renewalPlan, {
+    fields: [license.renewalPlanId],
+    references: [renewalPlan.id],
+    relationName: "license_renewal_plan",
+  }),
+  currentInPlan: many(renewalPlan, { relationName: "plan_current_license" }),
+  previousTerm: one(license, {
+    fields: [license.renewsLicenseId],
+    references: [license.id],
+    relationName: "license_renews_license",
+  }),
+  nextTerms: many(license, { relationName: "license_renews_license" }),
+  renewalRequests: many(licenseRequest, {
+    relationName: "request_renews_license",
+  }),
+  priceProposals: many(renewalPriceProposal),
+  reservations: many(renewalReservation),
 }));
+export const renewalPlanRelations = relations(renewalPlan, ({ one, many }) => ({
+  video: one(video, { fields: [renewalPlan.videoId], references: [video.id] }),
+  creator: one(creatorProfile, {
+    fields: [renewalPlan.creatorId],
+    references: [creatorProfile.id],
+  }),
+  firstRequest: one(licenseRequest, {
+    fields: [renewalPlan.firstLicenseRequestId],
+    references: [licenseRequest.id],
+    relationName: "plan_first_request",
+  }),
+  currentLicense: one(license, {
+    fields: [renewalPlan.currentLicenseId],
+    references: [license.id],
+    relationName: "plan_current_license",
+  }),
+  terms: many(license, { relationName: "license_renewal_plan" }),
+  renewalRequests: many(licenseRequest, {
+    relationName: "request_renewal_plan",
+  }),
+  consents: many(renewalConsent),
+  priceProposals: many(renewalPriceProposal),
+  reservations: many(renewalReservation),
+}));
+export const renewalConsentRelations = relations(renewalConsent, ({ one }) => ({
+  plan: one(renewalPlan, {
+    fields: [renewalConsent.renewalPlanId],
+    references: [renewalPlan.id],
+  }),
+  licenseRequest: one(licenseRequest, {
+    fields: [renewalConsent.licenseRequestId],
+    references: [licenseRequest.id],
+  }),
+  proposal: one(renewalPriceProposal, {
+    fields: [renewalConsent.renewalPriceProposalId],
+    references: [renewalPriceProposal.id],
+  }),
+}));
+export const renewalPriceProposalRelations = relations(
+  renewalPriceProposal,
+  ({ one, many }) => ({
+    plan: one(renewalPlan, {
+      fields: [renewalPriceProposal.renewalPlanId],
+      references: [renewalPlan.id],
+    }),
+    creator: one(creatorProfile, {
+      fields: [renewalPriceProposal.creatorId],
+      references: [creatorProfile.id],
+    }),
+    license: one(license, {
+      fields: [renewalPriceProposal.licenseId],
+      references: [license.id],
+    }),
+    consents: many(renewalConsent),
+  }),
+);
+export const renewalReservationRelations = relations(
+  renewalReservation,
+  ({ one, many }) => ({
+    plan: one(renewalPlan, {
+      fields: [renewalReservation.renewalPlanId],
+      references: [renewalPlan.id],
+    }),
+    video: one(video, {
+      fields: [renewalReservation.videoId],
+      references: [video.id],
+    }),
+    endedLicense: one(license, {
+      fields: [renewalReservation.endedLicenseId],
+      references: [license.id],
+    }),
+    convertedRequest: one(licenseRequest, {
+      fields: [renewalReservation.convertedLicenseRequestId],
+      references: [licenseRequest.id],
+      relationName: "reservation_converted_request",
+    }),
+    purchaseRequests: many(licenseRequest, {
+      relationName: "request_reservation",
+    }),
+  }),
+);
 export const moneyMovementRelations = relations(moneyMovement, ({ one }) => ({
   licenseRequest: one(licenseRequest, {
     fields: [moneyMovement.licenseRequestId],

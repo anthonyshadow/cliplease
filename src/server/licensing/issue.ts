@@ -30,6 +30,7 @@ import { isUuid } from "@/lib/validation/uuid";
 import { writeAudit } from "../audit";
 import { type Actor, type AdminActor, requireAdminActor } from "../auth/actor";
 import { generateLicenseCode } from "../codes/license-code";
+import { createRenewalPlan } from "../renewals/plan";
 import { afterResponse } from "./effects";
 import {
   cancelUnsentTransfer,
@@ -41,7 +42,8 @@ import {
 // request. It reads no status and decides nothing from one, so any finish that has made the request approved, before or
 // after this call, can use it. The license copies the original's key (DB13) and carries the immutable snapshot. In the
 // same transaction it leaves the creator's pending transfer (07 D75), which the caller sends after the commit. An
-// exclusive request's license is exclusive, for at most one calendar year (07 D111, I35).
+// exclusive request's license is exclusive, for at most one calendar year (07 D111, I35), and a first exclusive term of
+// any length starts its renewal chain in the same transaction (createRenewalPlan, 07 D133).
 // Revoking one (07 D86; owner answers OQ-13, Q-207): the admin's revoke commits the four revoke fields, its audit and the
 // money movements in one short transaction, then gives the money back after the response (money.ts). It never touches
 // license_request.status, the snapshot or the video's postings, and sends no email (07 D34, D71).
@@ -85,7 +87,8 @@ export class ExclusiveTermTooLongError extends Error {
  * insert attempt runs in its own savepoint with ON CONFLICT DO NOTHING (a taken code, or another writer's license for
  * the request); an empty result re-checks by request first, then retries with a new code. After 5 collisions it throws,
  * and the caller's transaction rolls back. Audits `license.issued` with the code only, as `opts.actor`. Whichever license
- * it returns, it leaves the request's one creator_transfer row (pending until sent).
+ * it returns, it leaves the request's one renewal plan when the license is a first exclusive term (a replay finds the
+ * one it made) and its one creator_transfer row (pending until sent).
  */
 export async function issueLicense(
   tx: Tx,
@@ -93,7 +96,14 @@ export async function issueLicense(
   startsAt: Date,
   opts: { actor: Actor },
 ): Promise<IssuedLicense> {
-  const issued = await licenseFor(tx, requestId, startsAt, opts);
+  const { exclusive, ...issued } = await licenseFor(
+    tx,
+    requestId,
+    startsAt,
+    opts,
+  );
+  // Only an exclusive license can start a chain: a standard capture skips the plan's read under the locks.
+  if (exclusive) await createRenewalPlan(tx, issued.licenseId, opts);
   await ensureCreatorTransfer(tx, requestId);
   return issued;
 }
@@ -195,13 +205,16 @@ async function revokeIn(
   return { ok: true, changed: true };
 }
 
-/** The existing license, or a new one: issueLicense without the transfer. */
+/** A license as licenseFor answers: issueLicense's, and whether it is exclusive. */
+type IssuedTerm = IssuedLicense & { exclusive: boolean };
+
+/** The existing license, or a new one: issueLicense without the plan and the transfer. */
 async function licenseFor(
   tx: Tx,
   requestId: string,
   startsAt: Date,
   opts: { actor: Actor },
-): Promise<IssuedLicense> {
+): Promise<IssuedTerm> {
   const existing = await licenseOf(tx, requestId);
   if (existing) return existing;
   const { creatorId, original, ...facts } = await issueFacts(tx, requestId);
@@ -235,7 +248,11 @@ async function licenseFor(
           createdAt: issuedAt,
         })
         .onConflictDoNothing()
-        .returning({ licenseId: license.id, code: license.code }),
+        .returning({
+          licenseId: license.id,
+          code: license.code,
+          exclusive: license.exclusive,
+        }),
     );
     if (inserted) {
       await writeAudit(tx, opts.actor, {
@@ -276,9 +293,13 @@ async function ensureCreatorTransfer(tx: Tx, requestId: string): Promise<void> {
 async function licenseOf(
   tx: Tx,
   requestId: string,
-): Promise<IssuedLicense | null> {
+): Promise<IssuedTerm | null> {
   const [row] = await tx
-    .select({ licenseId: license.id, code: license.code })
+    .select({
+      licenseId: license.id,
+      code: license.code,
+      exclusive: license.exclusive,
+    })
     .from(license)
     .where(eq(license.licenseRequestId, requestId));
   return row ?? null;

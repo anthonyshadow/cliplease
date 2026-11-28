@@ -600,7 +600,7 @@ describe("the video row lock (AD-02)", () => {
           ),
         );
       }
-      await waitForLockWaiter("select %for update", 2);
+      await waitForLockWaiter("select %update", 2);
     });
     expect(await Promise.all(attempts)).toEqual([null, null]);
     expect((await videoRow(live.id)).disabledUses).toEqual([]);
@@ -630,7 +630,7 @@ describe("the video row lock (AD-02)", () => {
           enabled: true,
         }),
       );
-      await waitForLockWaiter("select %for update");
+      await waitForLockWaiter("select %update");
       await tx
         .update(video)
         .set({ containsMusic: false, disabledUses: [] })

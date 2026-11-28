@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatLicenseDate } from "@/lib/format";
 import {
   FACEBOOK_UNVERIFIED,
   FIRST_SNOW,
@@ -129,6 +130,17 @@ describe("licenseStatusPill", () => {
       label: "Revoked",
       tone: "danger",
     });
+  });
+
+  it("is Upcoming neutral with a hollow dot (04 §9.9; 07 D117)", () => {
+    expect(licenseStatusPill("upcoming")).toEqual({
+      label: "Upcoming",
+      tone: "neutral",
+      dot: "hollow",
+    });
+    expect(LICENSE_RECORD_COPY.startsOn("20 Nov 2027")).toBe(
+      "Starts on 20 Nov 2027",
+    );
   });
 });
 
@@ -344,6 +356,15 @@ describe("verifySentence (research/license.md §6.4; 07 D113; Q-186)", () => {
       `This license was revoked on 20 Oct 2026, 08:15 UTC and no longer allows any use of this video. Questions? ${SUPPORT_EMAIL}`,
     );
     expect(() => verifySentence(SNAPSHOT, "revoked", facts)).toThrow();
+  });
+
+  it("reads an upcoming term's start in UTC (04 §11; 07 D117)", () => {
+    expect(verifySentence(SNAPSHOT, "upcoming", facts)).toBe(
+      `Starts on ${formatLicenseDate(new Date(SNAPSHOT.startsAt))}.`,
+    );
+    expect(verifyTitle("upcoming", "CL-7K3M-9QXA")).toBe(
+      "Upcoming: CL-7K3M-9QXA",
+    );
   });
 
   it("titles the page with the status and the code", () => {

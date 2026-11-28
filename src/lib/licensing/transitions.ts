@@ -1,8 +1,9 @@
 import type { LicenseRequestStatus, PaymentAction } from "@/lib/domain/values";
 
 // The license request state table (02 §5.7; 03 §5.1; 07 §2.2, D117). Pure: the state machine (src/server/licensing/
-// state-machine.ts) is its only writer. The three renewal statuses have no transition yet: P22b adds the renewal events
-// and fills renewal_pending.
+// state-machine.ts) is its only writer. A renewal row (origin auto_renewal or manual_renewal) starts in renewal_pending
+// and leaves it only through the three renewal events; no checkout event moves it, and no renewal event moves a
+// checkout row.
 
 /** What can happen to a request (07 §2.2). Not a database value, so not in values.ts. */
 export const LICENSE_REQUEST_EVENTS = [
@@ -16,6 +17,10 @@ export const LICENSE_REQUEST_EVENTS = [
   "capture_failed",
   "declined",
   "expired",
+  // Renewal rows (07 D117): sent from P22d on
+  "renewal_paid",
+  "renewal_failed",
+  "renewal_canceled",
 ] as const;
 
 export type LicenseRequestEvent = (typeof LICENSE_REQUEST_EVENTS)[number];
@@ -44,7 +49,11 @@ export const TRANSITIONS: Record<
   expired: {},
   abandoned: {},
   capture_failed: {},
-  renewal_pending: {},
+  renewal_pending: {
+    renewal_paid: "approved",
+    renewal_failed: "renewal_failed",
+    renewal_canceled: "renewal_canceled",
+  },
   renewal_canceled: {},
   renewal_failed: {},
 };
@@ -71,6 +80,26 @@ const TERMINAL: ReadonlySet<LicenseRequestStatus> = new Set([
 export function isTerminal(status: LicenseRequestStatus): boolean {
   return TERMINAL.has(status);
 }
+
+/** status_reason of a renewal_failed row (07 D117): text, not a pgEnum. */
+export const RENEWAL_FAILED_REASONS = [
+  "payment_failed",
+  "creator_unavailable",
+  "needs_new_card",
+  "needs_authentication",
+] as const;
+export type RenewalFailedReason = (typeof RENEWAL_FAILED_REASONS)[number];
+
+/** status_reason of a renewal_canceled row (07 D117): text, not a pgEnum. */
+export const RENEWAL_CANCELED_REASONS = [
+  "auto_renew_off",
+  "price_increase_not_accepted",
+  "license_revoked",
+  "video_unavailable",
+  "not_paid",
+  "superseded",
+] as const;
+export type RenewalCanceledReason = (typeof RENEWAL_CANCELED_REASONS)[number];
 
 /** A request's status as a page names it: a stored one, or 'processing' while a claim is in flight (07 D26). */
 export type DisplayStatus = LicenseRequestStatus | "processing";

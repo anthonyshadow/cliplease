@@ -44,10 +44,20 @@ const EXPECTED: Record<LicenseRequestStatus, Row> = {
   expired: row(),
   abandoned: row(),
   capture_failed: row(),
-  renewal_pending: row(),
+  renewal_pending: row({
+    renewal_paid: "approved",
+    renewal_failed: "renewal_failed",
+    renewal_canceled: "renewal_canceled",
+  }),
   renewal_canceled: row(),
   renewal_failed: row(),
 };
+
+const RENEWAL_EVENTS: readonly LicenseRequestEvent[] = [
+  "renewal_paid",
+  "renewal_failed",
+  "renewal_canceled",
+];
 
 const PAIRS = LICENSE_REQUEST_STATUSES.flatMap((from) =>
   LICENSE_REQUEST_EVENTS.map((event) => ({
@@ -57,7 +67,20 @@ const PAIRS = LICENSE_REQUEST_STATUSES.flatMap((from) =>
   })),
 );
 
-describe("TRANSITIONS (07 §2.2)", () => {
+describe("TRANSITIONS (07 §2.2, D117)", () => {
+  it("is total: 10 statuses × 13 events", () => {
+    expect(LICENSE_REQUEST_STATUSES).toHaveLength(10);
+    expect(LICENSE_REQUEST_EVENTS).toHaveLength(13);
+    expect(PAIRS).toHaveLength(130);
+  });
+
+  it("moves a renewal row only by a renewal event, and nothing else by one", () => {
+    for (const { from, event, to } of PAIRS) {
+      if (to === null) continue;
+      expect(RENEWAL_EVENTS.includes(event)).toBe(from === "renewal_pending");
+    }
+  });
+
   it("has an entry for every status and nothing else", () => {
     expect(Object.keys(TRANSITIONS).sort()).toEqual(
       [...LICENSE_REQUEST_STATUSES].sort(),
@@ -88,9 +111,13 @@ describe("isTerminal (03 §5.1, 07 D117)", () => {
     expect(isTerminal(status)).toBe(terminal.includes(status));
   });
 
-  it("keeps renewal_pending open although P22b fills its transitions", () => {
+  it("keeps renewal_pending open: its three events leave it", () => {
     expect(isTerminal("renewal_pending")).toBe(false);
-    expect(Object.keys(TRANSITIONS.renewal_pending)).toEqual([]);
+    expect(Object.keys(TRANSITIONS.renewal_pending).sort()).toEqual([
+      "renewal_canceled",
+      "renewal_failed",
+      "renewal_paid",
+    ]);
   });
 });
 

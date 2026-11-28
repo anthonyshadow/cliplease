@@ -48,6 +48,8 @@ import { expectDbError, PG_ERROR, waitForLockWaiter } from "../helpers/db";
 import {
   insertLicense,
   insertLicenseRequest,
+  insertRenewalChain,
+  insertRenewalRequest,
   requestRow,
 } from "../helpers/factories";
 import { AFTER_FAILED, recordStderr } from "../helpers/logs";
@@ -168,7 +170,7 @@ async function requestDuringLock(
   await db.transaction(async (tx) => {
     await lockVideoForLicensing(tx, videoId);
     attempt = createLicenseRequest(checkoutInput(videoId, change), REQUEST_CTX);
-    await waitForLockWaiter("select %for update");
+    await waitForLockWaiter("select %update");
     await meanwhile(tx);
   });
   if (!attempt) throw new Error("no attempt");
@@ -331,13 +333,29 @@ describe("stale rows don't block (owner answer Q-170)", () => {
     "expired",
     "abandoned",
     "capture_failed",
-    "renewal_canceled",
-    "renewal_failed",
   ] as const)("a request that ended %s", async (status) => {
     const { live } = await offeringVideo();
     await insertLicenseRequest(live, { ...exclusiveRow, status });
     expect(await stateOf(live.id)).toBe("open");
   });
+
+  it.each(["renewal_canceled", "renewal_failed"] as const)(
+    "a renewal row that ended %s, after its chain's term ended",
+    async (status) => {
+      const { live } = await offeringVideo();
+      const chain = await insertRenewalChain(live, {
+        startsAt: new Date(Date.now() - 400 * DAY_MS),
+        endsAt: new Date(Date.now() - 35 * DAY_MS),
+      });
+      await insertRenewalRequest(chain, chain.license, {
+        status,
+        renewalClosedAt: new Date(),
+        statusReason:
+          status === "renewal_failed" ? "payment_failed" : "auto_renew_off",
+      });
+      expect(await stateOf(live.id)).toBe("open");
+    },
+  );
 });
 
 describe("T1's refusals (02 §5.7; AD-58)", () => {
@@ -754,7 +772,7 @@ describe("races for one video (real pool)", () => {
 });
 
 describe("the lock itself (07 D110; AD-75)", () => {
-  it("holds the video row FOR UPDATE until the transaction ends", async () => {
+  it("holds the video row FOR NO KEY UPDATE until the transaction ends: another lock waits, a foreign-key check doesn't (Q-221)", async () => {
     const { live } = await offeringVideo();
     const lockIt = {
       text: "select id from video where id = $1 for update",
@@ -771,6 +789,18 @@ describe("the lock itself (07 D110; AD-75)", () => {
         await expect(c.query(lockIt)).rejects.toMatchObject({
           code: "55P03",
         });
+        await c.query("rollback");
+        // What an insert's foreign key to the video takes (T5's renewal_plan): granted under the lock.
+        await c.query("begin");
+        await c.query("set local lock_timeout = '200ms'");
+        expect(
+          (
+            await c.query({
+              text: "select id from video where id = $1 for key share",
+              values: [live.id],
+            })
+          ).rows,
+        ).toEqual([{ id: live.id }]);
         await c.query("rollback");
       });
       await c.query("begin");
@@ -797,7 +827,7 @@ describe("T2 under the video's lock (07 D110; AD-60)", () => {
     await db.transaction(async (tx) => {
       await lockVideoForLicensing(tx, live.id);
       attempt = settled(markAuthorized(id, WEBHOOK));
-      await waitForLockWaiter("select %for update");
+      await waitForLockWaiter("select %update");
       expect((await requestRow(id)).status).toBe("checkout_pending");
     });
     expect(await attempt).toBeNull();
@@ -812,7 +842,7 @@ describe("T2 under the video's lock (07 D110; AD-60)", () => {
     await db.transaction(async (tx) => {
       await lockVideoForLicensing(tx, live.id);
       attempt = settled(markAuthorized(id, WEBHOOK));
-      await waitForLockWaiter("select %for update");
+      await waitForLockWaiter("select %update");
       expect((await requestRow(id)).status).toBe("checkout_pending");
     });
     expect(await attempt).toBeNull();

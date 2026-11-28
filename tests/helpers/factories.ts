@@ -12,6 +12,10 @@ import {
   moneyMovement,
   rateCard,
   rateOption,
+  renewalConsent,
+  renewalPlan,
+  renewalPriceProposal,
+  renewalReservation,
   socialAccount,
   socialPost,
   user,
@@ -27,22 +31,44 @@ import type {
   NewLicense,
   NewLicenseRequest,
   NewMoneyMovement,
+  NewRenewalConsent,
+  NewRenewalPlan,
+  NewRenewalPriceProposal,
+  NewRenewalReservation,
   NewSocialAccount,
   NewSocialPostRow,
   NewVideo,
   NewVideoPosting,
   RateCard,
+  RenewalConsent,
+  RenewalPlan,
+  RenewalPriceProposal,
+  RenewalReservation,
   SocialAccount,
   SocialPostRow,
   User,
   Video,
   VideoPosting,
 } from "../../src/db/schema/types";
-import type { RateOptionKey } from "../../src/lib/domain/values";
+import {
+  EXCLUSIVE_TERM_KEYS,
+  isOneOf,
+  type RateOptionKey,
+} from "../../src/lib/domain/values";
 import { LICENSE_V1_VERSION } from "../../src/lib/legal/license-v1-summary";
 import { CHECKOUT_HOLD_MINUTES } from "../../src/lib/licensing/checkout-hold";
+import { computeEndsAt } from "../../src/lib/licensing/ends-at";
 import type { LicenseSnapshotV1 } from "../../src/lib/licensing/snapshot";
-import { defaultRateOptions } from "../../src/lib/pricing/presets";
+import {
+  DEFAULT_EXCLUSIVE_MULTIPLIER_BPS,
+  defaultRateOptions,
+} from "../../src/lib/pricing/presets";
+import {
+  RENEWAL_ACCEPT_WINDOW_DAYS,
+  RENEWAL_RESERVATION_DAYS,
+  RENEWAL_TERMS_VERSION,
+} from "../../src/lib/renewals/constants";
+import { renewalChargeSlot } from "../../src/lib/renewals/schedule";
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "../../src/lib/time";
 import type { AdminActor } from "../../src/server/auth/actor";
 import { generateLicenseCode } from "../../src/server/codes/license-code";
@@ -472,4 +498,237 @@ export async function insertLicense(
     },
     executor,
   );
+}
+
+// Renewal chains (P22b; 03 §3.7b; 07 D116, D133). Each default also satisfies the four renewal [H1] CHECKs P31a adds:
+// a plan's ended_at only when ended, an auto renewal row's renewal_due_at, a `cus_fake_` customer id when one is set,
+// and a proposal's responded_at / applied_at with its status.
+
+/** An exclusive term's end, as issueLicense computes it (computeEndsAt; an exclusive term always ends, I35). */
+function exclusiveEnd(startsAt: Date, termKey: string): Date {
+  const endsAt = isOneOf(EXCLUSIVE_TERM_KEYS, termKey)
+    ? computeEndsAt(startsAt, termKey)
+    : null;
+  if (!endsAt) throw new Error(`not an exclusive term: ${termKey}`);
+  return endsAt;
+}
+
+/** The 1-year worked example's agreed price, exclusive at ×3.00: CA$4,725.00 + CA$472.50 = CA$5,197.50. */
+export const RENEWAL_AMOUNTS = {
+  licensePriceCents: 472_500,
+  platformFeeCents: 47_250,
+  amountTotalCents: 519_750,
+} as const;
+
+/**
+ * An approved exclusive checkout request on `target` (1 year unless `termKey` says otherwise) and its license running
+ * from `startsAt` (now) for that term, both inserted directly: a chain's first term, with no plan yet.
+ */
+export async function insertExclusiveTerm(
+  target: Pick<Video, "id" | "creatorId">,
+  {
+    termKey = "y1",
+    startsAt = new Date(),
+    endsAt,
+  }: { termKey?: "d30" | "m6" | "y1"; startsAt?: Date; endsAt?: Date } = {},
+): Promise<{ request: LicenseRequest; license: License }> {
+  const request = await insertLicenseRequest(target, {
+    status: "approved",
+    termKey,
+    exclusive: true,
+    exclusiveMultiplierBps: DEFAULT_EXCLUSIVE_MULTIPLIER_BPS,
+    ...RENEWAL_AMOUNTS,
+  });
+  const term = await insertLicense(request, {
+    exclusive: true,
+    startsAt,
+    endsAt: endsAt ?? exclusiveEnd(startsAt, termKey),
+  });
+  return { request, license: term };
+}
+
+/**
+ * The renewal plan `firstRequest` started, current at `currentLicense`: active, auto-renewal off, the agreed price
+ * RENEWAL_AMOUNTS at a 10 % fee with the CA$2.00 floor, in the request's currency and to its buyer. Links the license
+ * to it, as T5 does.
+ */
+export async function insertRenewalPlan(
+  firstRequest: LicenseRequest,
+  currentLicense: License,
+  overrides: Partial<NewRenewalPlan> = {},
+): Promise<RenewalPlan> {
+  const plan = await insertOne(renewalPlan, {
+    creatorId: firstRequest.creatorId,
+    videoId: firstRequest.videoId,
+    firstLicenseRequestId: firstRequest.id,
+    currentLicenseId: currentLicense.id,
+    currency: firstRequest.currency,
+    buyerEmail: firstRequest.buyerEmail,
+    renewalLicensePriceCents: RENEWAL_AMOUNTS.licensePriceCents,
+    renewalPlatformFeeCents: RENEWAL_AMOUNTS.platformFeeCents,
+    renewalAmountTotalCents: RENEWAL_AMOUNTS.amountTotalCents,
+    renewalPlatformFeeBps: firstRequest.platformFeeBps,
+    renewalPlatformFeeMinCents: firstRequest.platformFeeMinCents,
+    ...overrides,
+  });
+  await db
+    .update(license)
+    .set({ renewalPlanId: plan.id })
+    .where(eq(license.id, currentLicense.id));
+  return plan;
+}
+
+/** A chain's first term with its plan: insertExclusiveTerm, then insertRenewalPlan. */
+export async function insertRenewalChain(
+  target: Pick<Video, "id" | "creatorId">,
+  term: Parameters<typeof insertExclusiveTerm>[1] = {},
+  overrides: Partial<NewRenewalPlan> = {},
+): Promise<{ request: LicenseRequest; license: License; plan: RenewalPlan }> {
+  const first = await insertExclusiveTerm(target, term);
+  const plan = await insertRenewalPlan(first.request, first.license, overrides);
+  return {
+    ...first,
+    license: { ...first.license, renewalPlanId: plan.id },
+    plan,
+  };
+}
+
+/**
+ * The automatic renewal row of `renews` (a term of `plan`'s chain): renewal_pending at the plan's price, the first
+ * request's scope and buyer, its deadline (expires_at, checkout_expires_at and checkout_hold_until) at the term's end
+ * and its charge at renewalChargeSlot of it, no attempt yet. A manual_renewal override has no charge time.
+ */
+export async function insertRenewalRequest(
+  chain: { request: LicenseRequest; plan: RenewalPlan },
+  renews: License,
+  overrides: Partial<NewLicenseRequest> = {},
+): Promise<LicenseRequest> {
+  const { request: first, plan } = chain;
+  if (!renews.endsAt) throw new Error("a renewed term always ends");
+  const manual = overrides.origin === "manual_renewal";
+  const slot = manual ? null : renewalChargeSlot(renews.endsAt);
+  return insertLicenseRequest(
+    { id: first.videoId, creatorId: first.creatorId },
+    {
+      origin: "auto_renewal",
+      status: "renewal_pending",
+      renewalPlanId: plan.id,
+      renewsLicenseId: renews.id,
+      useKey: first.useKey,
+      termKey: first.termKey,
+      territoryKey: first.territoryKey,
+      territoryCode: first.territoryCode,
+      exclusive: true,
+      exclusiveMultiplierBps: first.exclusiveMultiplierBps,
+      buyerEmail: first.buyerEmail,
+      licensePriceCents: plan.renewalLicensePriceCents,
+      platformFeeCents: plan.renewalPlatformFeeCents,
+      expiresAt: renews.endsAt,
+      checkoutExpiresAt: renews.endsAt,
+      checkoutHoldUntil: renews.endsAt,
+      renewalDueAt: slot,
+      renewalNextAttemptAt: slot,
+      ...overrides,
+    },
+  );
+}
+
+/**
+ * The next term of `chain` after `previous`: a paid manual renewal row (approved) and its exclusive license, starting
+ * at `previous`'s end for the chain's term (contiguous, I39), linked to the plan and to `previous`.
+ */
+export async function insertNextTerm(
+  chain: { request: LicenseRequest; plan: RenewalPlan },
+  previous: License,
+): Promise<{ request: LicenseRequest; license: License }> {
+  if (!previous.endsAt) throw new Error("a renewed term always ends");
+  const request = await insertRenewalRequest(chain, previous, {
+    origin: "manual_renewal",
+    status: "approved",
+    approvedAt: new Date(),
+  });
+  const next = await insertLicense(request, {
+    exclusive: true,
+    renewalPlanId: chain.plan.id,
+    renewsLicenseId: previous.id,
+    startsAt: previous.endsAt,
+    endsAt: exclusiveEnd(previous.endsAt, chain.request.termKey),
+  });
+  return { request, license: next };
+}
+
+/** An auto_renew_on consent to `target` (a plan, a request or both) at RENEWAL_TERMS_VERSION, by a random user id. */
+export async function insertRenewalConsent(
+  overrides: Partial<NewRenewalConsent> = {},
+): Promise<RenewalConsent> {
+  return insertOne(renewalConsent, {
+    kind: "auto_renew_on",
+    textVersion: RENEWAL_TERMS_VERSION,
+    currency: "cad",
+    shownLicensePriceCents: RENEWAL_AMOUNTS.licensePriceCents,
+    shownPlatformFeeCents: RENEWAL_AMOUNTS.platformFeeCents,
+    shownAmountTotalCents: RENEWAL_AMOUNTS.amountTotalCents,
+    userId: `user-${randomHex(6)}`,
+    ...overrides,
+  });
+}
+
+/**
+ * A pending increase on `plan` during `licenseId`'s term, from the agreed license price to CA$5,197.50 (its own fee
+ * snapshot CA$519.75, total CA$5,717.25), answerable for 30 days from now.
+ */
+export async function insertRenewalPriceProposal(
+  plan: RenewalPlan,
+  licenseId: string,
+  overrides: Partial<NewRenewalPriceProposal> = {},
+): Promise<RenewalPriceProposal> {
+  const now = Date.now();
+  return insertOne(renewalPriceProposal, {
+    renewalPlanId: plan.id,
+    creatorId: plan.creatorId,
+    licenseId,
+    currency: plan.currency,
+    direction: "increase",
+    oldLicensePriceCents: plan.renewalLicensePriceCents,
+    newLicensePriceCents: 519_750,
+    newPlatformFeeCents: 51_975,
+    newAmountTotalCents: 571_725,
+    platformFeeBps: plan.renewalPlatformFeeBps,
+    platformFeeMinCents: plan.renewalPlatformFeeMinCents,
+    insideLock: false,
+    proposedAt: new Date(now),
+    windowStartsAt: new Date(now),
+    respondBy: new Date(now + RENEWAL_ACCEPT_WINDOW_DAYS * DAY_MS),
+    ...overrides,
+  });
+}
+
+/**
+ * The active 30-day reservation of `plan`'s video after `ended` (a term with an end), at the agreed price, for a
+ * failed payment.
+ */
+export async function insertRenewalReservation(
+  plan: RenewalPlan,
+  ended: License,
+  overrides: Partial<NewRenewalReservation> = {},
+): Promise<RenewalReservation> {
+  if (!ended.endsAt) throw new Error("a reservation follows a term that ended");
+  return insertOne(renewalReservation, {
+    renewalPlanId: plan.id,
+    videoId: plan.videoId,
+    creatorId: plan.creatorId,
+    endedLicenseId: ended.id,
+    currency: plan.currency,
+    reason: "payment_failed",
+    startsAt: ended.endsAt,
+    endsAt: new Date(
+      ended.endsAt.getTime() + RENEWAL_RESERVATION_DAYS * DAY_MS,
+    ),
+    licensePriceCents: plan.renewalLicensePriceCents,
+    platformFeeCents: plan.renewalPlatformFeeCents,
+    amountTotalCents: plan.renewalAmountTotalCents,
+    platformFeeBps: plan.renewalPlatformFeeBps,
+    platformFeeMinCents: plan.renewalPlatformFeeMinCents,
+    ...overrides,
+  });
 }

@@ -26,3 +26,12 @@ export type DownloadEvent = typeof s.downloadEvent.$inferSelect;
 export type StripeEventRow = typeof s.stripeEvent.$inferSelect;
 export type EmailLog = typeof s.emailLog.$inferSelect;
 export type AuditEvent = typeof s.auditEvent.$inferSelect;
+export type RenewalPlan = typeof s.renewalPlan.$inferSelect; // 0005_renewals (P22b)
+export type NewRenewalPlan = typeof s.renewalPlan.$inferInsert;
+export type RenewalConsent = typeof s.renewalConsent.$inferSelect;
+export type NewRenewalConsent = typeof s.renewalConsent.$inferInsert;
+export type RenewalPriceProposal = typeof s.renewalPriceProposal.$inferSelect;
+export type NewRenewalPriceProposal =
+  typeof s.renewalPriceProposal.$inferInsert;
+export type RenewalReservation = typeof s.renewalReservation.$inferSelect;
+export type NewRenewalReservation = typeof s.renewalReservation.$inferInsert;

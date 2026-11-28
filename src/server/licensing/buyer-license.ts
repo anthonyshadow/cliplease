@@ -26,6 +26,7 @@ export type BuyerLicense = {
     | "originalObjectKey"
     | "originalBytes"
     | "originalMime"
+    | "renewalPlanId"
   >;
   /**
    * The request facts the record prints next to its snapshot, which never change after checkout (owner answer Q-183).
@@ -39,6 +40,7 @@ export type BuyerLicense = {
     | "amountTotalCents"
     | "currency"
     | "buyerEmail"
+    | "termKey"
   >;
   /** The revoke's buyer_refund succeeded (03 §7.6; 07 D86): its words only, never an id or amount. */
   refunded: boolean;
@@ -47,7 +49,8 @@ export type BuyerLicense = {
 /**
  * The license of the approved request that every condition in `match` picks (at least one, a unique column of
  * license_request or license among them), with whether its buyer was refunded, or null when there is none: a request
- * that isn't approved never opens one. 03 §7.6's renewal plan columns come with P22b.
+ * that isn't approved never opens one. The license's renewal plan id is the chain's (07 D133); its view loads apart
+ * (src/server/renewals/view.ts), so the download routes never read it.
  */
 export async function readBuyerLicense(
   ...match: [SQL, ...SQL[]]
@@ -66,6 +69,7 @@ export async function readBuyerLicense(
         originalObjectKey: license.originalObjectKey,
         originalBytes: license.originalBytes,
         originalMime: license.originalMime,
+        renewalPlanId: license.renewalPlanId,
       },
       request: {
         id: licenseRequest.id,
@@ -74,6 +78,7 @@ export async function readBuyerLicense(
         amountTotalCents: licenseRequest.amountTotalCents,
         currency: licenseRequest.currency,
         buyerEmail: licenseRequest.buyerEmail,
+        termKey: licenseRequest.termKey,
       },
       refunded: movementSucceeded("buyer_refund"),
     })

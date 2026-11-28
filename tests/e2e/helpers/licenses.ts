@@ -6,6 +6,7 @@ import type {
   MoneyMovementKind,
   MoneyMovementStatus,
 } from "../../../src/lib/domain/values";
+import { RENEWAL_COPY } from "../../../src/lib/renewals/display";
 import { DAY_MS } from "../../../src/lib/time";
 import { withTestDb } from "./test-db";
 
@@ -23,6 +24,12 @@ export const ORGANIC_30_WORLDWIDE = {
 
 /** A license date as the record prints it, UTC (07 D84): "15 Oct 2026, 14:32 UTC". */
 export const LICENSE_DATE = String.raw`\d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC`;
+
+/** A UTC day as the renewal lines print it (formatPostDate): "20 Nov 2027". */
+export const UTC_DAY = String.raw`\d{1,2} [A-Z][a-z]{2} \d{4}`;
+
+/** "Ends on 20 Nov 2027 · Auto-renewal off": a chain's renewal date beside its auto-renewal status (07 D134). */
+export const ENDS_OFF_LINE = new RegExp(RENEWAL_COPY.statusLine.off(UTC_DAY));
 
 /** A FactList row's label (04 §9.31): the <dt> that reads `label`. */
 export const factLabel = (scope: Locator, label: string) =>

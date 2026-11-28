@@ -13,6 +13,7 @@ import { DAY_MS } from "@/lib/time";
 import { originalExtension } from "@/lib/upload/limits";
 import { licenseDownloadPath, myLicensePath, verifyPath } from "@/lib/urls";
 import { env } from "@/server/env";
+import { licenseRenewalView } from "@/server/renewals/view";
 import { findLicenseForBuyer } from "@/server/tokens/buyer-token";
 
 /** One read per request, shared by the metadata and the page. */
@@ -41,7 +42,8 @@ export async function generateMetadata({
  * S04, the buyer's file and license (01 J9; 05 §4.4): the approved request's license by its buyer key (02 §9.5), else
  * the "Buyer link dead" 404. The download routes are /api/licenses/{key}/original and /pdf; one that fails sends the
  * buyer back with `?download=failed` (owner answer Q-185). **Manage in My licenses** goes through the sign-in to the
- * license's page (owner answer Q-193): this page still reads no session and sets no cookie. No loading.tsx: a streamed
+ * license's page (owner answer Q-193): this page still reads no session and sets no cookie. A renewal chain (every
+ * exclusive license, 07 D133) shows its read-only Renewal block, which carries that link (P22b). No loading.tsx: a streamed
  * route answers 200, and a dead link must be a real 404 (owner answer Q-110 a, as /r); 05's Loading state isn't built.
  */
 export default async function LicenseDeliveryPage({
@@ -55,6 +57,9 @@ export default async function LicenseDeliveryPage({
   const now = new Date();
   const status = recordStatus(license, now);
   const query = await searchParams;
+  // Only a renewal chain shows its block on /l; a standard license keeps P20b's link (04 §10.2 item 9a).
+  const view = await licenseRenewalView(found, now);
+  const renewal = view.planId ? view : null;
   return (
     <LicenseDelivery
       snapshot={license.snapshot}
@@ -74,6 +79,7 @@ export default async function LicenseDeliveryPage({
         verify: `${env.APP_URL}${verifyPath(license.code)}`,
         manage: signInPath(myLicensePath(license.id)),
       }}
+      renewal={renewal}
       fresh={now.getTime() - license.createdAt.getTime() < DAY_MS}
       downloadFailed={isDownloadFailed(query)}
     />

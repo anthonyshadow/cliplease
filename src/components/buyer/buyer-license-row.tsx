@@ -8,6 +8,7 @@ import {
   LICENSE_RECORD_COPY,
   licenseStatusPill,
 } from "@/lib/licensing/license-record";
+import { renewalDisplayCopy } from "@/lib/renewals/display";
 import { myLicensePath } from "@/lib/urls";
 import type { BuyerLicenseRow as BuyerLicenseRowData } from "@/server/buyers/queries";
 
@@ -15,13 +16,15 @@ const COPY = LICENSE_RECORD_COPY.myLicenses;
 
 /**
  * Line 3 (04 §9.37, §11.11), each day formatPostDate's UTC day (AD-64): "15 Oct 2026 – 15 Oct 2027 (UTC)", Perpetual
- * "From 15 Oct 2026 · No end date".
+ * "From 15 Oct 2026 · No end date", an upcoming term "Starts on 20 Nov 2027".
  */
 function datesText({
+  status,
   startsAt,
   endsAt,
-}: Pick<BuyerLicenseRowData, "startsAt" | "endsAt">): string {
+}: Pick<BuyerLicenseRowData, "status" | "startsAt" | "endsAt">): string {
   const start = formatPostDate(new Date(startsAt));
+  if (status === "upcoming") return LICENSE_RECORD_COPY.startsOn(start);
   return endsAt
     ? COPY.dates(start, formatPostDate(new Date(endsAt)))
     : COPY.perpetual(start);
@@ -33,18 +36,24 @@ function datesText({
  * buyer layout's reads): min-h 88, padding 16, `fill` on hover, the focus ring inside the row. The 48 × 64 poster from
  * the bare poster route (its `fill` block when the poster is gone or private, as /l's LicenseCard); line 1 the title (2
  * lines at most) with the status pill on the right; line 2 "@{handle} · {code}" and «Exclusive» or "Standard"; line 3
- * the UTC days. Its name is "{title}, {code}, {status}" (04 §9.37), lines 2–3 its description. The divider above every
- * row after the first is inset 16 px.
+ * the UTC days; line 4, a renewal chain's only (every exclusive license, 07 D133): the status line (the renewal date,
+ * the term's end, beside the auto-renewal status, 07 D134), then the renewal pill and its sentence when the sentence
+ * adds to the line (Q-218). Its name is "{title}, {code}, {status}{, renewal state}" (04 §9.37), lines 2–4 its
+ * description. The divider above every row after the first is inset 16 px.
  */
 export function BuyerLicenseRow({ license }: { license: BuyerLicenseRowData }) {
   const pill = licenseStatusPill(license.status);
   const metaId = `license-meta-${license.licenseId}`;
+  const renewal = license.renewal ? renewalDisplayCopy(license.renewal) : null;
+  const name = [license.videoTitle, license.code, pill.label]
+    .concat(renewal ? [renewal.pill.label] : [])
+    .join(", ");
   return (
     <li className="mx-4 border-hairline [&+&]:border-t">
       <Link
         href={myLicensePath(license.licenseId)}
         prefetch={false}
-        aria-label={`${license.videoTitle}, ${license.code}, ${pill.label}`}
+        aria-label={name}
         aria-describedby={metaId}
         data-focus="inset"
         className="-mx-4 flex min-h-22 items-center gap-3 rounded-lg p-4 hover:bg-fill"
@@ -55,7 +64,9 @@ export function BuyerLicenseRow({ license }: { license: BuyerLicenseRowData }) {
             <p className="line-clamp-2 min-w-0 text-body font-semibold text-ink wrap-anywhere">
               {license.videoTitle}
             </p>
-            <StatusPill tone={pill.tone}>{pill.label}</StatusPill>
+            <StatusPill tone={pill.tone} dot={pill.dot}>
+              {pill.label}
+            </StatusPill>
           </div>
           <div
             id={metaId}
@@ -75,6 +86,17 @@ export function BuyerLicenseRow({ license }: { license: BuyerLicenseRowData }) {
               )}
             </p>
             <p>{datesText(license)}</p>
+            {renewal ? (
+              <div className="flex flex-col gap-1 text-ink">
+                {renewal.statusLine ? <p>{renewal.statusLine}</p> : null}
+                <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <StatusPill tone={renewal.pill.tone} dot={renewal.pill.dot}>
+                    {renewal.pill.label}
+                  </StatusPill>
+                  {renewal.sentence ? <span>{renewal.sentence}</span> : null}
+                </p>
+              </div>
+            ) : null}
           </div>
         </div>
         <ChevronRight

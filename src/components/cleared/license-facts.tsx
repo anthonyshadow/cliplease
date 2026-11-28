@@ -4,6 +4,7 @@ import { formatMoney } from "@/lib/format";
 import {
   amountsIn,
   LICENSE_RECORD_COPY,
+  licenseDate,
   licenseStatusPill,
   type RecordStatus,
   rightsLabel,
@@ -21,7 +22,7 @@ export const LICENSE_FACTS_CARD =
 
 /**
  * A license's facts as its snapshot records them (04 §10.2 item 5; 05 §4.4 callout 4, §4.10 callout 3; 07 D98, D113):
- * License with the code's Copy · Status · Use · Term · Territory · Rights · Licensed to · Paid {total}, then
+ * License with the code's Copy · Status (an upcoming term adds "Starts on {start_date}", 04 §10.2) · Use · Term · Territory · Rights · Licensed to · Paid {total}, then
  * "Amounts in …". `status` is publicStatus's answer; `amountTotalCents` the request's, in the snapshot's currency.
  */
 export function LicenseFacts({
@@ -53,7 +54,18 @@ export function LicenseFacts({
           },
           {
             label: facts.status,
-            value: <StatusPill tone={pill.tone}>{pill.label}</StatusPill>,
+            value: (
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <StatusPill tone={pill.tone} dot={pill.dot}>
+                  {pill.label}
+                </StatusPill>
+                {status === "upcoming" ? (
+                  <span className="tabular-nums">
+                    {COPY.startsOn(licenseDate(snapshot.startsAt))}
+                  </span>
+                ) : null}
+              </span>
+            ),
           },
           { label: facts.use, value: snapshot.scope.useLabel },
           { label: facts.term, value: termText(snapshot) },

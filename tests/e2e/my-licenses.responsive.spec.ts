@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { APP_NAME } from "../../src/lib/app-name";
 import { LICENSE_RECORD_COPY } from "../../src/lib/licensing/license-record";
+import { RENEWAL_COPY } from "../../src/lib/renewals/display";
 import { signInPath } from "../../src/lib/sign-in";
 import {
   myLicenseDownloadPath,
@@ -8,7 +9,12 @@ import {
   myLicensesPath,
 } from "../../src/lib/urls";
 import { collectConsoleErrors, visit } from "./helpers/console";
-import { licenseVideo, publishDemoVideo } from "./helpers/flows";
+import {
+  licenseVideo,
+  offerExclusive,
+  publishDemoVideo,
+  publishFromLibrary,
+} from "./helpers/flows";
 import {
   atEveryWidth,
   expectInsideColumn,
@@ -19,6 +25,7 @@ import {
   type WidthCheck,
 } from "./helpers/layout";
 import {
+  ENDS_OFF_LINE,
   forceLicenseExpired,
   forceLicenseRevoked,
   ORGANIC_30_WORLDWIDE,
@@ -28,10 +35,11 @@ import { requestCode, signInWithEmail, uniqueEmail } from "./helpers/sign-in";
 import { cleanCreatedVideos } from "./helpers/videos";
 
 // G.6 for My licenses (P20b; 04 §9.30, §9.37; 05 §1.3, §1.6, §4.9, §4.10, WF-16; 07 D144–D147, D154) on all four
-// projects. The buyer sign-in (`next` under /licenses, both steps) and a fresh address's empty /licenses; then one
-// license a creator approved in the Inbox, its buyer signed in on a fresh context at the project's own viewport (never
-// buyLicense's 390 × 844 one): /licenses and /licenses/[licenseId] valid, expired and revoked (forced in the test
-// database, Q-188). Each is a reading page on `canvas` (no data-app): <main> keeps the tier's gutter, the page is one
+// projects. The buyer sign-in (`next` under /licenses, both steps) and a fresh address's empty /licenses; then a standard
+// license and a 1-year exclusive one (a renewal chain, P22b) a creator approved in the Inbox, their buyer signed in on a
+// fresh context at the project's own viewport (never buyLicense's 390 × 844 one): /licenses with the chain's Line 4, the
+// chain's /licenses/[licenseId] with its Renewal panel, and the standard one valid, expired and revoked (forced in the
+// test database, Q-188). Each is a reading page on `canvas` (no data-app): <main> keeps the tier's gutter, the page is one
 // centered column of at most 640 px, and the buyer NavBar (wordmark, My licenses, the avatar trigger, each a 44 px target)
 // is the same at every tier with no TabBar. The creator finds My licenses in the MoreSheet below lg (Tablet included)
 // and in the avatar Menu from lg. No page-level sideways scroll at any width, no console error.
@@ -101,7 +109,7 @@ test("G.6: My licenses and a license's page (valid, expired, revoked) are one ce
   browser,
   baseURL,
 }, testInfo) => {
-  test.setTimeout(600_000);
+  test.setTimeout(900_000);
   const { shareUrl } = await publishDemoVideo(page);
   const { requestId, code, email } = await licenseVideo(
     page,
@@ -109,6 +117,16 @@ test("G.6: My licenses and a license's page (valid, expired, revoked) are one ce
     shareUrl,
     ORGANIC_30_WORLDWIDE,
   );
+  await offerExclusive(page);
+  const { url: exclusiveUrl } = await publishFromLibrary(page, 1);
+  const chain = await licenseVideo(page, browser, exclusiveUrl, {
+    use: "paid_social",
+    term: "y1",
+    territory: "worldwide",
+    exclusive: true,
+    email,
+    licensee: "Year Exclusive Media",
+  });
 
   // The creator's way to My licenses (WF-16): the MoreSheet below lg, Tablet included; the avatar Menu from lg.
   const creatorErrors = collectConsoleErrors(page);
@@ -141,17 +159,37 @@ test("G.6: My licenses and a license's page (valid, expired, revoked) are one ce
   await signInWithEmail(buyer, email, myLicensesPath);
   await expect(buyer).toHaveURL(myLicensesPath);
   const main = buyer.locator("main");
-  const row = main.getByRole("listitem");
-  await expect(row).toHaveCount(1);
+  await expect(main.getByRole("listitem")).toHaveCount(2);
+  const row = main.getByRole("listitem").filter({ hasText: code });
+  const chainRow = main.getByRole("listitem").filter({ hasText: chain.code });
   const link = row.getByRole("link");
   await expect(link).toHaveAccessibleName(new RegExp(`, ${code}, `));
   const href = (await link.getAttribute("href")) ?? "";
   const licenseId = /^\/licenses\/([0-9a-f-]{36})$/.exec(href)?.[1];
   if (!licenseId) throw new Error(`unexpected row link: ${href}`);
+  const statusLine = chainRow.getByText(
+    new RegExp(`^${ENDS_OFF_LINE.source}$`),
+  );
   await atEveryWidth(buyer, testInfo, async (at) => {
     await expectBuyerPage(buyer, at);
     await expectInsideColumn(row);
     await expectTouchTarget(link);
+    // The chain's Line 4 wraps inside the column (07 D134, D145).
+    await expectInsideColumn(chainRow);
+    await expect(statusLine).toBeVisible();
+    await expectInsideColumn(statusLine);
+  });
+
+  // The chain's page: the Renewal panel inside the column, between the facts and the files (04 §9.37).
+  await pressLocator(chainRow.getByRole("link"));
+  await buyer.waitForURL(/\/licenses\/[0-9a-f-]{36}$/);
+  const panel = main.getByRole("region", { name: RENEWAL_COPY.heading });
+  await expect(
+    panel.getByText(RENEWAL_COPY.pills.auto_renew_off.label, { exact: true }),
+  ).toBeVisible();
+  await atEveryWidth(buyer, testInfo, async (at) => {
+    await expectBuyerPage(buyer, at);
+    await expectInsideColumn(panel);
   });
 
   // Valid: the back link, the facts card, both downloads and the verify link's Copy, inside the column.

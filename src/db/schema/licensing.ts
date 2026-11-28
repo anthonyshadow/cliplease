@@ -1,6 +1,7 @@
 // src/db/schema/licensing.ts
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -22,6 +23,7 @@ import { createdAt, pk, tstz, updatedAt } from "./columns";
 import {
   currencyEnum,
   downloadKindEnum,
+  licenseRequestOriginEnum,
   licenseRequestStatusEnum,
   licenseRevokedReasonEnum,
   moneyMovementKindEnum,
@@ -29,6 +31,7 @@ import {
   paymentActionEnum,
   rateOptionKeyEnum,
 } from "./enums";
+import { renewalPlan, renewalReservation } from "./renewals"; // CORE · 0005_renewals (P22b): an import cycle, every reference lazy
 import { video } from "./video";
 
 export const licenseRequest = pgTable(
@@ -69,6 +72,28 @@ export const licenseRequest = pgTable(
     exclusiveMultiplierBps: integer("exclusive_multiplier_bps")
       .notNull()
       .default(10000), // CORE · 0002_exclusive_licenses (P19e)
+    // Renewals (07 D116, D133). Checkout rows: origin 'checkout', renewal_plan_id, renews_license_id and every renewal_*
+    // column null; auto_renew_opt_in and stripe_customer_id belong to opted-in checkout rows as well as renewal rows.
+    origin: licenseRequestOriginEnum("origin").notNull().default("checkout"), // CORE · 0005_renewals (P22b) · auto_renewal: openDueRenewals · manual_renewal: startRenewalCheckout
+    renewalPlanId: uuid("renewal_plan_id").references(
+      (): AnyPgColumn => renewalPlan.id,
+      { onDelete: "restrict" },
+    ), // CORE · 0005_renewals · null for checkout rows
+    renewsLicenseId: uuid("renews_license_id").references(
+      (): AnyPgColumn => license.id,
+      { onDelete: "restrict" },
+    ), // CORE · 0005_renewals · the term being renewed (the ended term during a reservation)
+    renewalReservationId: uuid("renewal_reservation_id").references(
+      (): AnyPgColumn => renewalReservation.id,
+      { onDelete: "restrict" },
+    ), // CORE · 0005_renewals · set on a purchase during a reservation
+    autoRenewOptIn: boolean("auto_renew_opt_in").notNull().default(false), // CORE · 0005_renewals · T1 (box ticked at checkout) or T20 (at Renew now)
+    stripeCustomerId: text("stripe_customer_id"), // CORE · 0005_renewals · cus_…: opted-in checkout rows from pi.customer; renewal rows the plan's
+    renewalDueAt: tstz("renewal_due_at"), // CORE · 0005_renewals · auto rows: renewalChargeSlot(the renewed term's ends_at), 07 D134; never shown
+    renewalNextAttemptAt: tstz("renewal_next_attempt_at"), // CORE · 0005_renewals · auto rows: renewal_due_at, or a retry before ends_at − 30 min (07 D136)
+    renewalBuyerActionAt: tstz("renewal_buyer_action_at"), // CORE · 0005_renewals · auto rows: needs an on-session payment (Pay now)
+    renewalLastDeclineCode: text("renewal_last_decline_code"), // CORE · 0005_renewals · text, not an enum (07 D136)
+    renewalClosedAt: tstz("renewal_closed_at"), // CORE · 0005_renewals · set with renewal_failed / renewal_canceled
     // Terms acceptance evidence
     termsVersion: text("terms_version").notNull(), // "v1"
     termsAcceptedAt: tstz("terms_accepted_at").notNull(),
@@ -144,6 +169,12 @@ export const licenseRequest = pgTable(
     index("license_request_checkout_due_idx")
       .on(t.checkoutExpiresAt)
       .where(sql`${t.status} = 'checkout_pending'`),
+    uniqueIndex("license_request_open_renewal_uidx")
+      .on(t.renewsLicenseId)
+      .where(sql`${t.status} = 'renewal_pending'`), // CORE · 0005_renewals (P22b) · one open renewal per term (I38)
+    index("license_request_renewal_due_idx")
+      .on(t.renewalNextAttemptAt)
+      .where(sql`${t.status} = 'renewal_pending'`), // CORE · 0005_renewals · attemptDueRenewalCharges
     // CHECK tiers per 07 D60: CORE = in a CORE migration (0000_init unless tagged with a later CORE migration); [H1] = hardening migration H1.
     // Scope
     check(
@@ -213,6 +244,20 @@ export const licenseRequest = pgTable(
       "license_request_buyer_email_lower",
       sql`${t.buyerEmail} = lower(btrim(${t.buyerEmail}))`,
     ), // CORE · 0004_buyer_licenses (P20b) · normalizeEmail
+    // Renewals (07 D116, D133)
+    check(
+      "license_request_auto_renew_opt_in",
+      sql`not ${t.autoRenewOptIn} or ${t.exclusive}`,
+    ), // CORE · 0005_renewals (P22b) · I36 · every exclusive length renews (07 D133)
+    check(
+      "license_request_origin_fields",
+      sql`
+    (${t.origin} = 'checkout') = (${t.renewalPlanId} is null)
+    and (${t.origin} = 'checkout') = (${t.renewsLicenseId} is null)
+    and (${t.origin} = 'checkout' or ${t.exclusive})
+    and (${t.origin} <> 'checkout' or ${t.status} not in ('renewal_pending','renewal_canceled','renewal_failed'))
+    and (${t.origin} = 'checkout' or ${t.status} in ('renewal_pending','renewal_canceled','renewal_failed','approved'))`,
+    ), // CORE · 0005_renewals, body fixed by 0006_renewal_origin_fix (Q-220): a checkout row never takes a renewal status, a renewal row (exclusive, any exclusive term_key, 07 D133) only those or approved
     check(
       "license_request_buyer_time_zone_len",
       sql`char_length(${t.buyerTimeZone}) between 1 and 64`,
@@ -261,6 +306,14 @@ export const license = pgTable(
     //   the renewed term's ends_at (auto, manual) or payment time during a reservation (07 D120, D122)
     endsAt: tstz("ends_at"), // null = perpetual (never exclusive); UTC computeEndsAt; renewal terms computeEndsAt(startsAt, the chain's term_key) (07 D133)
     exclusive: boolean("exclusive").notNull().default(false), // CORE · 0002_exclusive_licenses (P19e) · issueLicense copies it from P19g (07 D111)
+    renewalPlanId: uuid("renewal_plan_id").references(
+      (): AnyPgColumn => renewalPlan.id,
+      { onDelete: "restrict" },
+    ), // CORE · 0005_renewals (P22b) · every term of an exclusive chain
+    renewsLicenseId: uuid("renews_license_id").references(
+      (): AnyPgColumn => license.id,
+      { onDelete: "restrict" },
+    ), // CORE · 0005_renewals · the previous term; null for a first term
     snapshot: jsonb("snapshot").$type<LicenseSnapshotV1>().notNull(), // immutable; PDF, /l and /verify render only from this
     originalObjectKey: text("original_object_key").notNull(), // DB13: copied from video at issue
     originalBytes: bigint("original_bytes", { mode: "number" }).notNull(),

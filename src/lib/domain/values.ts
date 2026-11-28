@@ -192,7 +192,7 @@ export const RENEWAL_DISPLAY_STATES = [
   "reserved",
   "ended",
 ] as const; // computed, not a pgEnum
-// New pgEnums (migration 0003_renewals)
+// The renewal pgEnums (migration 0005_renewals, P22b)
 export const LICENSE_REQUEST_ORIGINS = [
   "checkout",
   "auto_renewal",

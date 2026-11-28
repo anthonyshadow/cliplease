@@ -58,9 +58,15 @@ describe("revokedBuyerLine (01 J9.6; 03 §7.6; owner answer Q-209)", () => {
 });
 
 describe("creatorLicenseStatusLabel (01 J9.8; 04 §9.9)", () => {
-  const STATUSES: readonly RecordStatus[] = ["valid", "expired", "revoked"];
+  const STATUSES: readonly RecordStatus[] = [
+    "valid",
+    "upcoming",
+    "expired",
+    "revoked",
+  ];
   const PLAIN = {
     valid: { label: "Valid", tone: "cleared" },
+    upcoming: { label: "Upcoming", tone: "neutral", dot: "hollow" },
     expired: { label: "Expired", tone: "neutral" },
     revoked: { label: "Revoked", tone: "danger" },
   } as const;

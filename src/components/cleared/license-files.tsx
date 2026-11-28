@@ -16,8 +16,8 @@ export type BuyerRefund = {
 };
 
 /**
- * A license's files on /l and /licenses/[licenseId] (04 §10.2 item 6, §9.37; 05 §4.4, §4.10; 07 D16): LicenseDownloads
- * while valid or expired, through the page's own routes; for a revoked license why there are none, instead of both,
+ * A license's files on /l and /licenses/[licenseId] (04 §10.2 item 6, §9.37; 05 §4.4, §4.10; 07 D16, D117):
+ * LicenseDownloads while valid, upcoming or expired, through the page's own routes; for a revoked license why there are none, instead of both,
  * with the refund once it succeeded. `failed`: a route sent the buyer back with `?download=failed` (owner answer Q-185).
  */
 export function LicenseFiles({

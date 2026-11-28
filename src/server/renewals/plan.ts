@@ -1,0 +1,220 @@
+import "server-only";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import type { Tx } from "@/db/client";
+import { license, licenseRequest, renewalPlan } from "@/db/schema";
+import {
+  type AutoRenewOffReason,
+  isOneOf,
+  RENEWABLE_TERM_KEYS,
+  type RenewalPlanStatus,
+} from "@/lib/domain/values";
+import {
+  nextPlanStatus,
+  type RenewalPlanEvent,
+} from "@/lib/renewals/plan-transitions";
+import { writeAudit } from "../audit";
+import type { Actor } from "../auth/actor";
+
+// The renewal plan (02 §5.13; 03 §3.7b, §5.6, T5; 07 D116, D117, D133): created at T5 for every first exclusive term,
+// then moved only by applyPlanTransition, the only code that writes renewal_plan.status, ended_at and
+// current_license_id after the insert. Both run inside the caller's transaction and never call a payments driver.
+
+/** A plan's auto-renewal change: on with no reason, or off with one, so CHECK renewal_plan_off_reason holds by construction. */
+type AutoRenewPatch =
+  | {
+      autoRenew?: undefined;
+      autoRenewOffReason?: undefined;
+      autoRenewChangedAt?: undefined;
+    }
+  | { autoRenew: true; autoRenewOffReason?: null; autoRenewChangedAt: Date }
+  | {
+      autoRenew: false;
+      autoRenewOffReason: AutoRenewOffReason;
+      autoRenewChangedAt: Date;
+    };
+
+/** What a plan transition may set beside the status: the new current term (term_renewed, reservation_converted). */
+export type RenewalPlanPatch = { currentLicenseId?: string } & AutoRenewPatch;
+
+export type PlanTransitionResult = {
+  changed: boolean;
+  from: RenewalPlanStatus;
+  to: RenewalPlanStatus;
+};
+
+/** The events that move a chain to a new current term. */
+const NEEDS_CURRENT_LICENSE: readonly RenewalPlanEvent[] = [
+  "term_renewed",
+  "reservation_converted",
+];
+
+/**
+ * Moves plan `planId` by `event` (02 §5.13, 03 §5.6): the row locked FOR UPDATE, then an update guarded on its status.
+ * An event its status doesn't take writes nothing (changed: false). term_renewed and reservation_converted need
+ * `patch.currentLicenseId`; a term_renewed to the term that is already current is a no-op. Reaching `ended` sets
+ * ended_at. Audits only `renewal_plan.ended` and `renewal_plan.auto_renew_off` / `.auto_renew_on` (07 §9.2), never an
+ * email or a card field. An unknown id throws.
+ */
+export async function applyPlanTransition(
+  tx: Tx,
+  planId: string,
+  event: RenewalPlanEvent,
+  patch: RenewalPlanPatch,
+  actor: Actor,
+): Promise<PlanTransitionResult> {
+  if (NEEDS_CURRENT_LICENSE.includes(event) && !patch.currentLicenseId) {
+    throw new Error(`applyPlanTransition ${event}: needs currentLicenseId`);
+  }
+  const [locked] = await tx
+    .select({
+      status: renewalPlan.status,
+      autoRenew: renewalPlan.autoRenew,
+      currentLicenseId: renewalPlan.currentLicenseId,
+    })
+    .from(renewalPlan)
+    .where(eq(renewalPlan.id, planId))
+    .for("update");
+  if (!locked) throw new Error("applyPlanTransition: unknown plan");
+  const from = locked.status;
+  const unchanged = { changed: false, from, to: from };
+  const to = nextPlanStatus(from, event);
+  if (!to) return unchanged;
+  if (
+    event === "term_renewed" &&
+    patch.currentLicenseId === locked.currentLicenseId
+  ) {
+    return unchanged;
+  }
+  const flips =
+    patch.autoRenew !== undefined && patch.autoRenew !== locked.autoRenew;
+  const [row] = await tx
+    .update(renewalPlan)
+    .set({
+      status: to,
+      endedAt: to === "ended" ? sql`now()` : undefined,
+      currentLicenseId: patch.currentLicenseId,
+      autoRenew: patch.autoRenew,
+      autoRenewOffReason:
+        patch.autoRenew === undefined
+          ? undefined
+          : (patch.autoRenewOffReason ?? null),
+      autoRenewChangedAt: patch.autoRenewChangedAt,
+    })
+    .where(and(eq(renewalPlan.id, planId), eq(renewalPlan.status, from)))
+    .returning({ id: renewalPlan.id });
+  if (!row) return unchanged;
+  if (to === "ended") {
+    await writeAudit(tx, actor, {
+      action: "renewal_plan.ended",
+      entityType: "renewal_plan",
+      entityId: planId,
+      data: { from, event },
+    });
+  }
+  if (flips) {
+    await writeAudit(tx, actor, {
+      action: patch.autoRenew
+        ? "renewal_plan.auto_renew_on"
+        : "renewal_plan.auto_renew_off",
+      entityType: "renewal_plan",
+      entityId: planId,
+      data: patch.autoRenew ? {} : { reason: patch.autoRenewOffReason },
+    });
+  }
+  return { changed: true, from, to };
+}
+
+/**
+ * T5's renewal plan for license `licenseId` (07 D116, D133): every first exclusive term (a checkout row, d30, m6 or y1)
+ * starts a chain; anything else returns null. The plan is active with auto-renewal off (the opt-in is P22c's) and the
+ * agreed renewal price is the first term's price and fee snapshot. Idempotent: a replayed T5 finds the plan its first
+ * run made (ON CONFLICT on the first request), and the license is linked only while unlinked. A request that opted in
+ * can't exist before P22c, so it throws rather than make a plan without its consent (I36). Audits renewal_plan.created
+ * as `opts.actor`, only when it inserts.
+ */
+export async function createRenewalPlan(
+  tx: Tx,
+  licenseId: string,
+  opts: { actor: Actor },
+): Promise<{ planId: string } | null> {
+  const [facts] = await tx
+    .select({
+      requestId: licenseRequest.id,
+      origin: licenseRequest.origin,
+      exclusive: licenseRequest.exclusive,
+      termKey: licenseRequest.termKey,
+      autoRenewOptIn: licenseRequest.autoRenewOptIn,
+      creatorId: licenseRequest.creatorId,
+      videoId: licenseRequest.videoId,
+      currency: licenseRequest.currency,
+      buyerEmail: licenseRequest.buyerEmail,
+      licensePriceCents: licenseRequest.licensePriceCents,
+      platformFeeCents: licenseRequest.platformFeeCents,
+      amountTotalCents: licenseRequest.amountTotalCents,
+      platformFeeBps: licenseRequest.platformFeeBps,
+      platformFeeMinCents: licenseRequest.platformFeeMinCents,
+    })
+    .from(license)
+    .innerJoin(licenseRequest, eq(licenseRequest.id, license.licenseRequestId))
+    .where(eq(license.id, licenseId));
+  if (!facts) throw new Error("createRenewalPlan: unknown license");
+  if (
+    facts.origin !== "checkout" ||
+    !facts.exclusive ||
+    !isOneOf(RENEWABLE_TERM_KEYS, facts.termKey)
+  ) {
+    return null;
+  }
+  if (facts.autoRenewOptIn) {
+    throw new Error(
+      "createRenewalPlan: an opted-in request needs its consent (P22c)",
+    );
+  }
+  const [inserted] = await tx
+    .insert(renewalPlan)
+    .values({
+      creatorId: facts.creatorId,
+      videoId: facts.videoId,
+      firstLicenseRequestId: facts.requestId,
+      currentLicenseId: licenseId,
+      currency: facts.currency,
+      buyerEmail: facts.buyerEmail,
+      status: "active",
+      autoRenew: false,
+      renewalLicensePriceCents: facts.licensePriceCents,
+      renewalPlatformFeeCents: facts.platformFeeCents,
+      renewalAmountTotalCents: facts.amountTotalCents,
+      renewalPlatformFeeBps: facts.platformFeeBps,
+      renewalPlatformFeeMinCents: facts.platformFeeMinCents,
+    })
+    .onConflictDoNothing({ target: renewalPlan.firstLicenseRequestId })
+    .returning({ planId: renewalPlan.id });
+  const planId = inserted?.planId ?? (await planOf(tx, facts.requestId));
+  await tx
+    .update(license)
+    .set({ renewalPlanId: planId })
+    .where(and(eq(license.id, licenseId), isNull(license.renewalPlanId)));
+  if (inserted) {
+    await writeAudit(tx, opts.actor, {
+      action: "renewal_plan.created",
+      entityType: "renewal_plan",
+      entityId: planId,
+      data: {
+        licenseId,
+        autoRenew: false,
+        renewalAmountTotalCents: facts.amountTotalCents,
+      },
+    });
+  }
+  return { planId };
+}
+
+/** The plan that request `requestId` started (an ON CONFLICT replay). */
+async function planOf(tx: Tx, requestId: string): Promise<string> {
+  const [row] = await tx
+    .select({ planId: renewalPlan.id })
+    .from(renewalPlan)
+    .where(eq(renewalPlan.firstLicenseRequestId, requestId));
+  if (!row) throw new Error("createRenewalPlan: the conflicting plan is gone");
+  return row.planId;
+}

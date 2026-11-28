@@ -1,5 +1,6 @@
 import { Music, Users } from "lucide-react";
 import Link from "next/link";
+import { RenewalPanel } from "@/components/buyer/renewal-panel";
 import { READING_COLUMN } from "@/components/layout/gutter";
 import { LicenseSummary } from "@/components/license/license-summary";
 import { PostingList } from "@/components/license/posting-list";
@@ -19,6 +20,7 @@ import {
 } from "@/lib/licensing/license-record";
 import type { LicenseSnapshotV1 } from "@/lib/licensing/snapshot";
 import { licenseSummary } from "@/lib/licensing/summary";
+import type { RenewalView } from "@/lib/renewals/display";
 import { ClearedSeal } from "./cleared-seal";
 import { CopyText } from "./copy-text";
 import { LicenseCard } from "./license-card";
@@ -44,10 +46,11 @@ export type DeliveryLinks = {
  * tier, from the snapshot, the license columns and the request's facts that never change (owner answer Q-183), never
  * live data. The static seal (72, 88 from lg), the two-tone headline, which takes the focus only on a license issued in
  * the last 24 h (05 §4.4 Fresh) and not back from a failed download (Q-185), and the approval line; the LicenseCard; the
- * downloads, or for a revoked license why there are none (and the refund once it succeeded), then the tertiary **Manage
- * in My licenses** in every state (owner answer Q-193; P22g puts a chain's in its renewal block); the credit line, "Where
- * it was posted", the music and people notices and the summary under "What you can do" (its currency line left out:
- * the card says "Amounts in …", 07 D98); the public record's link; the receipt.
+ * downloads, or for a revoked license why there are none (and the refund once it succeeded), then for a license with no
+ * renewal chain the tertiary **Manage in My licenses** (owner answer Q-193); the credit line, "Where it was posted", the
+ * music and people notices and the summary under "What you can do" (its currency line left out: the card says
+ * "Amounts in …", 07 D98); a chain's read-only Renewal block, which carries the one Manage link instead (04 §10.2 item
+ * 9a; P22b); the public record's link; the receipt.
  */
 export function LicenseDelivery({
   snapshot,
@@ -59,6 +62,7 @@ export function LicenseDelivery({
   amountTotalCents,
   maskedEmail,
   links,
+  renewal,
   fresh,
   downloadFailed,
 }: {
@@ -77,6 +81,8 @@ export function LicenseDelivery({
   /** The buyer's email as maskEmail shows it. */
   maskedEmail: string;
   links: DeliveryLinks;
+  /** The license's renewal chain (07 D133), or null for a license with none. */
+  renewal: RenewalView | null;
   fresh: boolean;
   /** Back from a download route that failed (owner answer Q-185). */
   downloadFailed: boolean;
@@ -128,11 +134,13 @@ export function LicenseDelivery({
           failed={downloadFailed}
         />
         {/* Never prefetched: /l asks nothing of the sign-in until the tap, and the page reads no session (Q-193). */}
-        <Button asChild variant="tertiary" className="w-full">
-          <Link href={links.manage} prefetch={false}>
-            {LICENSE_RECORD_COPY.myLicenses.manage}
-          </Link>
-        </Button>
+        {renewal ? null : (
+          <Button asChild variant="tertiary" className="w-full">
+            <Link href={links.manage} prefetch={false}>
+              {LICENSE_RECORD_COPY.myLicenses.manage}
+            </Link>
+          </Button>
+        )}
       </div>
       <Notice title={COPY.credit}>
         <CopyText
@@ -155,6 +163,9 @@ export function LicenseDelivery({
           summary={licenseSummary(licenseSummaryInput(snapshot, territoryCode))}
         />
       </Disclosure>
+      {renewal ? (
+        <RenewalPanel mode="token" view={renewal} manageHref={links.manage} />
+      ) : null}
       <div className="flex flex-col gap-2">
         <p className="text-callout text-ink">{COPY.verifyLead}</p>
         <CopyLinkField url={links.verify} label={COPY.verifyLink} />

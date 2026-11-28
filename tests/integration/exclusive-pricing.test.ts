@@ -460,7 +460,7 @@ describe("the video row lock (AD-39)", () => {
         .where(eq(video.id, live.id))
         .for("update");
       attempt = settled(setOffer(actor, live.id, "on", 40000));
-      await waitForLockWaiter("select %for update");
+      await waitForLockWaiter("select %update");
       await tx
         .update(video)
         .set({ exclusiveEnabled: false })

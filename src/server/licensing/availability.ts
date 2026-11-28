@@ -40,11 +40,12 @@ const RUNNING = sql`l.revoked_at is null and (l.ends_at is null or l.ends_at > n
 /**
  * A request holding the video, other than `self`: unpaid while its session and its hold both run (owner answer Q-170), or
  * paid for its whole approval window, and past it while a capture claim is held (owner answer Q-182: a capture that may
- * have taken the money holds the video until it is finished, released or failed). Drizzle leaves a query over `video`
+ * have taken the money holds the video until it is finished, released or failed). Only checkout rows count (07 D110):
+ * a renewal row never holds the video, its chain's running license does. Drizzle leaves a query over `video`
  * unqualified, so the subquery writes its name.
  */
 const pending = (self: string | null) =>
-  sql`r.video_id = ${video}.id and r.id is distinct from ${self}::uuid
+  sql`r.video_id = ${video}.id and r.id is distinct from ${self}::uuid and r.origin = 'checkout'
   and ((r.status = 'checkout_pending' and r.checkout_expires_at > now() and r.checkout_hold_until > now())
     or (r.status = 'awaiting_approval' and (r.expires_at > now() or r.payment_action = 'capture')))`;
 
@@ -104,9 +105,12 @@ export async function requestVideoId(
 }
 
 /**
- * The video row FOR UPDATE, taken by any transaction that creates, authorizes, extends, claims to capture or finishes
- * the decline of a request (07 D110, D111): the video before any license_request row lock, everywhere (a plain read of
- * the request's video id may come first). Its status comes with it, read under the lock.
+ * The video row FOR NO KEY UPDATE, taken by any transaction that creates, authorizes, extends, claims to capture or
+ * finishes the decline of a request (07 D110, D111): the video before any license_request row lock, everywhere (a
+ * plain read of the request's video id may come first). Every such path takes this same lock, so they serialize per
+ * video; NO KEY UPDATE (not FOR UPDATE, owner answer Q-221) lets a foreign-key check on the video pass, as T5's
+ * renewal_plan insert makes after it has locked its request: under FOR UPDATE that check waited for a capture claim
+ * holding the video while the claim waited for the request, a deadlock. Its status comes with it, read under the lock.
  */
 export async function lockVideoForLicensing(
   tx: Tx,
@@ -116,7 +120,7 @@ export async function lockVideoForLicensing(
     .select({ id: video.id, status: video.status })
     .from(video)
     .where(eq(video.id, videoId))
-    .for("update");
+    .for("no key update");
   if (!row) throw new Error("lockVideoForLicensing: unknown video");
   return { status: row.status };
 }

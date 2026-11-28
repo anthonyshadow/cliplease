@@ -4,6 +4,7 @@ import { REQUEST_EMAIL_COPY } from "../../src/emails/request-copy";
 import { APP_NAME } from "../../src/lib/app-name";
 import { LICENSE_RECORD_COPY } from "../../src/lib/licensing/license-record";
 import { REQUEST_STATUS_COPY } from "../../src/lib/licensing/request-status";
+import { RENEWAL_COPY } from "../../src/lib/renewals/display";
 import { maskEmail } from "../../src/lib/sign-in";
 import {
   licensePath,
@@ -18,17 +19,22 @@ import {
   buyerKey,
   buyLicense,
   LICENSE_CODE,
+  licenseVideo,
+  offerExclusive,
   publishDemoVideo,
+  publishFromLibrary,
 } from "./helpers/flows";
 import { expectNoBareDollar, TIERS, viewportWidth } from "./helpers/layout";
 import {
   downloadCount,
+  ENDS_OFF_LINE,
   fact,
   licenseRows,
   ORGANIC_30_WORLDWIDE,
+  UTC_DAY,
 } from "./helpers/licenses";
 import { pressLocator } from "./helpers/press";
-import { signInWithEmail } from "./helpers/sign-in";
+import { signInWithEmail, uniqueEmail } from "./helpers/sign-in";
 import { cleanCreatedVideos } from "./helpers/videos";
 
 // My licenses (P20b; 01 J13.5–J13.7, J1.2, G.5; 04 §9.30, §9.37; 05 §4.9, §4.10, WF-16; 07 D126; owner answers
@@ -356,4 +362,173 @@ test("G.5: signed out, /licenses and a license's page redirect to the sign-in wi
       expect(response.headers()["cache-control"]).toContain("no-store");
     }
   }
+});
+
+/** The 1-year example's agreed renewal price with its breakdown. */
+const YEAR_PRICE = "CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50)";
+const RENEWAL_PILL = RENEWAL_COPY.pills;
+
+/** The Renewal panel or /l's Renewal block (a region named "Renewal"). */
+const renewalBlock = (page: Page): Locator =>
+  page.locator("main").getByRole("region", { name: RENEWAL_COPY.heading });
+
+test("J13.5, J13.7, J9.8 (07 D133, D134): every exclusive license is a read-only renewal chain on /l, My licenses and the creator's Licenses; a standard license doesn't renew", async ({
+  page,
+  browser,
+  baseURL,
+}, testInfo) => {
+  test.setTimeout(900_000);
+  const { shareUrl: yearUrl } = await publishDemoVideo(page);
+  const creatorErrors = collectConsoleErrors(page);
+  await offerExclusive(page);
+  const { url: halfUrl } = await publishFromLibrary(page, 1);
+  const { url: standardUrl } = await publishFromLibrary(page, 2);
+  const email = uniqueEmail(testInfo, "buyer");
+
+  // 1. One buyer: Paid social ads · 1 year · Worldwide · Exclusive, the same for 6 months, then a standard license.
+  const purchases = [
+    {
+      url: yearUrl,
+      licensee: "Year Exclusive Media",
+      choice: {
+        use: "paid_social",
+        term: "y1",
+        territory: "worldwide",
+        exclusive: true,
+      },
+    },
+    {
+      url: halfUrl,
+      licensee: "Half Year Exclusive Media",
+      choice: {
+        use: "paid_social",
+        term: "m6",
+        territory: "worldwide",
+        exclusive: true,
+      },
+    },
+    {
+      url: standardUrl,
+      licensee: "Standard Media",
+      choice: ORGANIC_30_WORLDWIDE,
+    },
+  ] as const;
+  const bought: { token: string; code: string }[] = [];
+  for (const p of purchases) {
+    bought.push(
+      await licenseVideo(page, browser, p.url, {
+        ...p.choice,
+        email,
+        licensee: p.licensee,
+      }),
+    );
+  }
+  const [year, half, standard] = bought;
+  if (!year || !half || !standard) throw new Error("three licenses");
+
+  // 2. Signed out, the 1-year license's /l shows the Renewal block: «Auto-renew off», the status line, the agreed price
+  // and its one Manage in My licenses (no repeated "Auto-renewal is off." sentence, Q-218).
+  const buyerContext = await browser.newContext({ baseURL });
+  const buyer = await buyerContext.newPage();
+  const buyerErrors = collectConsoleErrors(buyer);
+  await buyer.goto(licensePath(year.token));
+  const block = renewalBlock(buyer);
+  await expect(
+    block.getByText(RENEWAL_PILL.auto_renew_off.label, { exact: true }),
+  ).toBeVisible();
+  await expect(block).toContainText(ENDS_OFF_LINE);
+  await expect(block).toContainText(YEAR_PRICE);
+  await expect(block).not.toContainText("Auto-renewal is off.");
+  const manage = buyer
+    .locator("main")
+    .getByRole("link", { name: MINE.manage, exact: true });
+  await expect(manage).toHaveCount(1);
+  const manageHref = (await manage.getAttribute("href")) ?? "";
+  const yearId = UUID.exec(manageHref)?.[0];
+  if (!yearId) throw new Error(`no license id in ${manageHref}`);
+  expect(manageHref).toBe(
+    `/sign-in?next=${encodeURIComponent(myLicensePath(yearId))}`,
+  );
+  await expectNoBareDollar(buyer);
+
+  // The 6-month license's /l: its own chain (07 D133), never "It doesn't renew."
+  await buyer.goto(licensePath(half.token));
+  await expect(
+    renewalBlock(buyer).getByText(RENEWAL_PILL.auto_renew_off.label, {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(renewalBlock(buyer)).toContainText(ENDS_OFF_LINE);
+  await expect(buyer.locator("main")).not.toContainText("It doesn't renew");
+  // The standard license's /l has no Renewal block, and keeps P20b's Manage link.
+  await buyer.goto(licensePath(standard.token));
+  await expect(renewalBlock(buyer)).toHaveCount(0);
+  await expect(
+    buyer.locator("main").getByRole("link", { name: MINE.manage, exact: true }),
+  ).toHaveCount(1);
+
+  // 3. Through the sign-in to the 1-year license's page: the panel, the never-on line and no action button.
+  await signInWithEmail(buyer, email, myLicensePath(yearId));
+  await buyer.waitForURL((url) => url.pathname === myLicensePath(yearId));
+  const panel = renewalBlock(buyer);
+  await expect(
+    panel.getByText(RENEWAL_PILL.auto_renew_off.label, { exact: true }),
+  ).toBeVisible();
+  await expect(panel).toContainText(ENDS_OFF_LINE);
+  await expect(panel).toContainText(YEAR_PRICE);
+  await expect(
+    panel.getByText(RENEWAL_COPY.reason.neverOn, { exact: true }),
+  ).toBeVisible();
+  for (const name of [/Turn off auto-renewal/, /Renew now/, /Pay now/]) {
+    await expect(
+      buyer.locator("main").getByRole("button", { name }),
+    ).toHaveCount(0);
+    await expect(buyer.locator("main").getByRole("link", { name })).toHaveCount(
+      0,
+    );
+  }
+  await expectNoBareDollar(buyer);
+
+  // 4. My licenses: each exclusive row has Line 4, the standard one none.
+  await buyer.goto(myLicensesPath);
+  const rows = buyer.locator("main").getByRole("listitem");
+  await expect(rows).toHaveCount(3);
+  for (const code of [year.code, half.code]) {
+    const row = rows.filter({ hasText: code });
+    await expect(row).toContainText("Exclusive");
+    await expect(row).toContainText(ENDS_OFF_LINE);
+    await expect(
+      row.getByText(RENEWAL_PILL.auto_renew_off.label, { exact: true }),
+    ).toBeVisible();
+    await expect(row).not.toContainText("Auto-renewal is off.");
+  }
+  const standardRow = rows.filter({ hasText: standard.code });
+  await expect(standardRow).not.toContainText(/renew/i);
+  await expectNoBareDollar(buyer);
+
+  // The standard license's page: «Doesn't renew» and its end, no status line.
+  await pressLocator(standardRow.getByRole("link"));
+  await expect(
+    renewalBlock(buyer).getByText(RENEWAL_PILL.not_renewable.label, {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(renewalBlock(buyer)).toContainText(
+    new RegExp(`Ends on ${UTC_DAY}\\.`),
+  );
+  await expect(renewalBlock(buyer)).not.toContainText("Auto-renewal");
+  await buyerContext.close();
+
+  // 5. The creator's Licenses: the 1-year chain's row reads «Exclusive», «Auto-renew off» and its status line.
+  await page.goto("/dashboard/licenses");
+  const sold = licenseRows(page).filter({ hasText: year.code });
+  await expect(sold).toHaveCount(1);
+  await expect(sold.getByText("Exclusive", { exact: true })).toBeVisible();
+  await expect(
+    sold.getByText(RENEWAL_COPY.creator.off, { exact: true }),
+  ).toBeVisible();
+  await expect(sold).toContainText(ENDS_OFF_LINE);
+  await expectNoBareDollar(page);
+  expect(buyerErrors).toEqual([]);
+  expect(creatorErrors).toEqual([]);
 });

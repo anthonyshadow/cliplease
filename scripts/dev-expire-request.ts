@@ -10,6 +10,7 @@ import { z } from "zod";
 import type { db as appDb } from "../src/db/client";
 import { licenseRequest } from "../src/db/schema";
 import { isUuid } from "../src/lib/validation/uuid";
+import { devOnlyRefusal } from "./lib/dev-only";
 
 export const USAGE = [
   "usage: bunx tsx scripts/dev-expire-request.ts <requestId> [--no-cron]",
@@ -27,11 +28,8 @@ export type DevExpireArgs = {
 };
 
 /** Why it must not run with `appEnv`, or null (07 D51). Checked before anything touches the database. */
-export function devExpireRefusal(appEnv: string | undefined): string | null {
-  return appEnv === "development" || appEnv === "test"
-    ? null
-    : `refusing to run with APP_ENV=${appEnv || "(unset)"}: development or test only (07 D51).`;
-}
+export const devExpireRefusal = (appEnv: string | undefined) =>
+  devOnlyRefusal(appEnv, "07 D51");
 
 /** The arguments after the script's path: exactly one request id, and only known flags, in any order. Else null. */
 export function parseDevExpireArgs(

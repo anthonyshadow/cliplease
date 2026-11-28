@@ -25,6 +25,7 @@ const VALID: CreatorLicense = {
     takenBack: false,
   },
   downloads: 2,
+  renewal: null,
 };
 
 const EXCLUSIVE_EXPIRED: CreatorLicense = {
@@ -103,6 +104,7 @@ describe("LicensesTable (S22; 05 §6.10; owner answer Q-186)", () => {
       "15 Oct 2026",
       "CA$1,575.00Paid out",
       "Valid",
+      "",
       "Downloaded 2 times",
       "View public record",
     ]);
@@ -162,8 +164,8 @@ describe("LicensesTable (S22; 05 §6.10; owner answer Q-186)", () => {
 
   it("counts the downloads, in the singular for one and not at all for none", () => {
     const { rows, stacked } = renderTable();
-    expect(cellsOf(rows[1])[7].textContent).toBe("Downloaded 1 time");
-    expect(cellsOf(rows[2])[7].textContent).toBe("");
+    expect(cellsOf(rows[1])[8].textContent).toBe("Downloaded 1 time");
+    expect(cellsOf(rows[2])[8].textContent).toBe("");
     const revoked = within(stacked).getAllByRole("listitem")[2];
     expect(
       [...revoked.querySelectorAll("dt")].map((dt) => dt.textContent),
@@ -180,5 +182,31 @@ describe("LicensesTable (S22; 05 §6.10; owner answer Q-186)", () => {
         `/verify/${[VALID, EXCLUSIVE_EXPIRED, REVOKED][i].code}`,
       );
     });
+  });
+
+  it("gives a chain's current term its Renewal pill and status line, in the column and the stacked row (07 D127, D134, D146)", () => {
+    const chain: CreatorLicense = {
+      ...VALID,
+      exclusive: true,
+      renewal: {
+        pill: { label: "Auto-renew off", tone: "neutral", dot: "hollow" },
+        statusLine: "Ends on 20 Nov 2027 · Auto-renewal off",
+      },
+    };
+    const { container } = render(<LicensesTable licenses={[chain, REVOKED]} />);
+    const wide = container.querySelector("[data-table-wide]") as HTMLElement;
+    const [first, second] = within(wide).getAllByRole("row").slice(1);
+    expect(cellsOf(first as HTMLElement)[7]?.textContent).toBe(
+      "Auto-renew offEnds on 20 Nov 2027 · Auto-renewal off",
+    );
+    expect(cellsOf(second as HTMLElement)[7]?.textContent).toBe("");
+    const stacked = container.querySelector(
+      "[data-table-stacked]",
+    ) as HTMLElement;
+    const [chainRow, revokedRow] = within(stacked).getAllByRole("listitem");
+    const labels = (li: HTMLElement | undefined) =>
+      [...(li?.querySelectorAll("dt") ?? [])].map((dt) => dt.textContent);
+    expect(labels(chainRow)).toContain("Renewal");
+    expect(labels(revokedRow)).not.toContain("Renewal");
   });
 });

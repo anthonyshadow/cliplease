@@ -74,8 +74,8 @@ export const emailLog = pgTable(
     ),
     check(
       "email_log_entity_type",
-      sql`${t.entityType} in ('user','license_request','license','social_account')`,
-    ), // CORE
+      sql`${t.entityType} in ('user','license_request','license','social_account','renewal_plan','renewal_price_proposal','renewal_reservation')`,
+    ), // CORE · the renewal types since 0005_renewals (P22b)
     check("email_log_provider", sql`${t.provider} in ('resend','console')`), // CORE
     check(
       "email_log_recipient_hash",

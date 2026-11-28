@@ -32,6 +32,15 @@ const TUPLE_BY_PG_ENUM: Record<string, string> = {
   currency: "CURRENCIES",
   money_movement_kind: "MONEY_MOVEMENT_KINDS",
   money_movement_status: "MONEY_MOVEMENT_STATUSES",
+  // 0005_renewals (P22b, 07 D116)
+  license_request_origin: "LICENSE_REQUEST_ORIGINS",
+  renewal_plan_status: "RENEWAL_PLAN_STATUSES",
+  auto_renew_off_reason: "AUTO_RENEW_OFF_REASONS",
+  renewal_consent_kind: "RENEWAL_CONSENT_KINDS",
+  renewal_price_direction: "RENEWAL_PRICE_DIRECTIONS",
+  renewal_proposal_status: "RENEWAL_PROPOSAL_STATUSES",
+  renewal_reservation_reason: "RENEWAL_RESERVATION_REASONS",
+  renewal_reservation_status: "RENEWAL_RESERVATION_STATUSES",
 };
 
 // Tuples checked in TypeScript or stored as text/smallint: never a pgEnum (03 §2).
@@ -51,18 +60,6 @@ const NEVER_PG_ENUM = [
   "RENEWAL_DISPLAY_STATES",
 ];
 
-// Their pgEnums arrive with 0003_renewals (P22b, 07 D116), never earlier.
-const RENEWAL_TUPLES = [
-  "LICENSE_REQUEST_ORIGINS",
-  "RENEWAL_PLAN_STATUSES",
-  "AUTO_RENEW_OFF_REASONS",
-  "RENEWAL_CONSENT_KINDS",
-  "RENEWAL_PRICE_DIRECTIONS",
-  "RENEWAL_PROPOSAL_STATUSES",
-  "RENEWAL_RESERVATION_REASONS",
-  "RENEWAL_RESERVATION_STATUSES",
-];
-
 const pgEnumByName = new Map(
   Object.values(enums)
     .filter(isPgEnum)
@@ -73,11 +70,11 @@ const tupleByName = new Map(
 );
 
 describe("pgEnums (03 §2, 07 D116)", () => {
-  it("exports exactly the 27 pgEnums of 0000_init", () => {
+  it("exports exactly the 35 pgEnums: 27 of 0000_init and 8 of 0005_renewals", () => {
     expect([...pgEnumByName.keys()].sort()).toEqual(
       Object.keys(TUPLE_BY_PG_ENUM).sort(),
     );
-    expect(pgEnumByName.size).toBe(27);
+    expect(pgEnumByName.size).toBe(35);
   });
 
   it.each(Object.entries(TUPLE_BY_PG_ENUM))(
@@ -89,13 +86,9 @@ describe("pgEnums (03 §2, 07 D116)", () => {
     },
   );
 
-  it("accounts for every values.ts tuple: a pgEnum, never one, or a renewal one later", () => {
+  it("accounts for every values.ts tuple: a pgEnum or never one", () => {
     expect(
-      [
-        ...Object.values(TUPLE_BY_PG_ENUM),
-        ...NEVER_PG_ENUM,
-        ...RENEWAL_TUPLES,
-      ].sort(),
+      [...Object.values(TUPLE_BY_PG_ENUM), ...NEVER_PG_ENUM].sort(),
     ).toEqual([...tupleByName.keys()].sort());
     expect(tupleByName.size).toBe(48);
   });

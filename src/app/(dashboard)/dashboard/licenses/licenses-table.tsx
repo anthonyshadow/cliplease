@@ -24,7 +24,9 @@ function LicenseStatus({ license }: { license: CreatorLicense }) {
   const pill = creatorLicenseStatusLabel(license);
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <StatusPill tone={pill.tone}>{pill.label}</StatusPill>
+      <StatusPill tone={pill.tone} dot={pill.dot}>
+        {pill.label}
+      </StatusPill>
       {license.exclusive ? (
         <StatusPill>{INBOX_COPY.exclusiveTag}</StatusPill>
       ) : null}
@@ -33,9 +35,33 @@ function LicenseStatus({ license }: { license: CreatorLicense }) {
 }
 
 /**
- * The prompt's columns (05 §6.10's P20 subset): Details, Type and Renewal come with P22f/P22g. What the creator got sits
- * with its payout line (P19b) under it; the downloads read "Downloaded {n} times", nothing at 0 (Q-186); the public
- * record is the row's only link.
+ * A chain's current term (07 D127, D134): the Renewal pill ("Auto-renew on · renews {renewal_date}" / "Auto-renew off" /
+ * "Reserved until …" / "Ended") with the status line beside it, so the renewal date and the auto-renewal status sit
+ * side by side. Any other license has no cell: a stacked row then has no Renewal label.
+ */
+function RenewalCell({
+  renewal,
+}: {
+  renewal: NonNullable<CreatorLicense["renewal"]>;
+}) {
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <StatusPill tone={renewal.pill.tone} dot={renewal.pill.dot}>
+        {renewal.pill.label}
+      </StatusPill>
+      {renewal.statusLine ? (
+        <span className="text-footnote text-ink-2 tabular-nums">
+          {renewal.statusLine}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The prompt's columns (05 §6.10's subset): Details and Type come with P22f/P22g. What the creator got sits with its
+ * payout line (P19b) under it; Renewal follows Status (P22b); the downloads read "Downloaded {n} times", nothing at 0
+ * (Q-186); the public record is the row's only link.
  */
 const COLUMNS: readonly DataColumn<CreatorLicense>[] = [
   {
@@ -68,6 +94,10 @@ const COLUMNS: readonly DataColumn<CreatorLicense>[] = [
     ),
   },
   { header: COLUMN.status, cell: (l) => <LicenseStatus license={l} /> },
+  {
+    header: COLUMN.renewal,
+    cell: (l) => (l.renewal ? <RenewalCell renewal={l.renewal} /> : null),
+  },
   { header: COLUMN.downloads, cell: (l) => downloadsText(l.downloads) },
   {
     header: COLUMN.publicRecord,

@@ -39,6 +39,7 @@ export function buyerLicenseDetail(
       originalObjectKey: KEY,
       originalBytes: 84 * 1024 ** 2,
       originalMime: "video/mp4",
+      renewalPlanId: null,
       ...over,
     },
     request: {
@@ -48,6 +49,7 @@ export function buyerLicenseDetail(
       amountTotalCents: 173_250,
       currency: "cad",
       buyerEmail: BUYER.email,
+      termKey: "y1",
     },
     refunded,
     status,

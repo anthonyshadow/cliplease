@@ -379,7 +379,7 @@ describe("Approve an exclusive request (02 §8.2; 03 T5; 07 D111, D113)", () => 
       await lockVideoForLicensing(tx, owner.live.id);
       approving = approveLicenseRequest(row.id, owner.actor);
       waited = settled(approving);
-      await waitForLockWaiter("select %for update");
+      await waitForLockWaiter("select %update");
       expect(scripted.callsOf("capture")).toEqual([]);
       expect(await requestRow(row.id)).toMatchObject({
         status: "awaiting_approval",

@@ -15,6 +15,7 @@ export default function LicenseApprovedPreview() {
       licensesUrl="http://localhost:3000/licenses"
       verifyUrl="http://localhost:3000/verify/CL-7K3M-9QXA"
       exclusiveEndsAt={null}
+      renewal={null}
     />
   );
 }

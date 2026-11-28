@@ -42,13 +42,13 @@ const page = async (query: Record<string, string> = {}) =>
 
 const link = (name: string) => screen.queryByRole("link", { name });
 
-/** The facts as label → value text. */
+/** The license's facts (the first list; the Renewal panel's is second) as label → value text. */
 const facts = (): Record<string, string> =>
   Object.fromEntries(
-    Array.from(document.querySelectorAll("dt"), (dt) => [
-      dt.textContent ?? "",
-      dt.nextElementSibling?.textContent ?? "",
-    ]),
+    Array.from(
+      document.querySelector("dl")?.querySelectorAll("dt") ?? [],
+      (dt) => [dt.textContent ?? "", dt.nextElementSibling?.textContent ?? ""],
+    ),
   );
 
 const PRIVATE = {
@@ -136,6 +136,21 @@ describe("MyLicensePage (05 §4.10)", () => {
     expect(screen.getByText("CA$1,732.50").className).toContain("tabular-nums");
     expect(screen.getByText("Amounts in Canadian dollars (CAD).")).toBeTruthy();
     expect(container.textContent).not.toMatch(BARE_DOLLAR);
+  });
+
+  it("shows a standard license's Renewal panel: «Doesn't renew» and its end, no status line, no button (07 D133)", async () => {
+    await page();
+    const panel = screen.getByRole("region", { name: "Renewal" });
+    expect(panel.textContent).toContain("Doesn't renew");
+    expect(panel.textContent).toContain("Ends on 15 Oct 2027.");
+    expect(panel.textContent).not.toContain("Auto-renewal");
+    expect(panel.querySelector("a, button")).toBeNull();
+    // Between the facts and the downloads (04 §9.37).
+    expect(
+      panel.compareDocumentPosition(
+        screen.getByRole("link", { name: "Download license PDF" }),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("downloads through the session routes while valid, and links the public record", async () => {

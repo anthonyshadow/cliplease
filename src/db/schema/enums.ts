@@ -72,3 +72,36 @@ export const moneyMovementStatusEnum = pgEnum(
   "money_movement_status",
   V.MONEY_MOVEMENT_STATUSES,
 );
+// Exclusive renewals (07 D116, D133), added by P22b with migration 0005_renewals: 35 pgEnums in total.
+export const licenseRequestOriginEnum = pgEnum(
+  "license_request_origin",
+  V.LICENSE_REQUEST_ORIGINS,
+);
+export const renewalPlanStatusEnum = pgEnum(
+  "renewal_plan_status",
+  V.RENEWAL_PLAN_STATUSES,
+);
+export const autoRenewOffReasonEnum = pgEnum(
+  "auto_renew_off_reason",
+  V.AUTO_RENEW_OFF_REASONS,
+);
+export const renewalConsentKindEnum = pgEnum(
+  "renewal_consent_kind",
+  V.RENEWAL_CONSENT_KINDS,
+);
+export const renewalPriceDirectionEnum = pgEnum(
+  "renewal_price_direction",
+  V.RENEWAL_PRICE_DIRECTIONS,
+);
+export const renewalProposalStatusEnum = pgEnum(
+  "renewal_proposal_status",
+  V.RENEWAL_PROPOSAL_STATUSES,
+);
+export const renewalReservationReasonEnum = pgEnum(
+  "renewal_reservation_reason",
+  V.RENEWAL_RESERVATION_REASONS,
+);
+export const renewalReservationStatusEnum = pgEnum(
+  "renewal_reservation_status",
+  V.RENEWAL_RESERVATION_STATUSES,
+);

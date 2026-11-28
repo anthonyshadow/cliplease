@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache } from "react";
+import { RenewalPanel } from "@/components/buyer/renewal-panel";
 import {
   LICENSE_FACTS_CARD,
   LicenseFacts,
@@ -26,6 +27,7 @@ import {
 import { getSessionUser, requireUser } from "@/server/auth/session";
 import { getBuyerLicense } from "@/server/buyers/queries";
 import { env } from "@/server/env";
+import { licenseRenewalView } from "@/server/renewals/view";
 
 const COPY = LICENSE_RECORD_COPY.myLicenses;
 const BUYER = LICENSE_RECORD_COPY.buyer;
@@ -54,8 +56,9 @@ export async function generateMetadata({
  * S31 `/licenses/[licenseId]` (05 §4.10 callouts 1–3 and 8; 04 §9.37; 07 D16, D98, D113, D126), in the (buyer) layout's
  * one centered column: ‹ My licenses; the title, "@{handle} · {code}", the status pill and «Exclusive» or "Standard";
  * the license's facts as /l prints them; its files through the session routes, with /l's gates and failed line (owner
- * answer Q-185); "Anyone can check this license:" with the public record's link. Signed out → the sign-in; another
- * email's, an unknown or a malformed id → the generic 404, never a 403. The renewal panel is M6b's. No loading.tsx: a
+ * answer Q-185); "Anyone can check this license:" with the public record's link. The read-only RenewalPanel sits
+ * between the facts and the files: a chain's state, or «Doesn't renew» for a standard license (P22b; 07 D133). Signed
+ * out → the sign-in; another email's, an unknown or a malformed id → the generic 404, never a 403. No loading.tsx: a
  * streamed route answers 200, and these 404s must be real (owner answer Q-110 a, as /l).
  */
 export default async function MyLicensePage({
@@ -70,6 +73,7 @@ export default async function MyLicensePage({
   const { snapshot } = license;
   const pill = licenseStatusPill(status);
   const query = await searchParams;
+  const renewal = await licenseRenewalView(found, new Date());
   return (
     <>
       <BackLink href={myLicensesPath}>{COPY.back}</BackLink>
@@ -82,7 +86,9 @@ export default async function MyLicensePage({
           <span className="tracking-code">{license.code}</span>
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <StatusPill tone={pill.tone}>{pill.label}</StatusPill>
+          <StatusPill tone={pill.tone} dot={pill.dot}>
+            {pill.label}
+          </StatusPill>
           {license.exclusive ? (
             <StatusPill>{INBOX_COPY.exclusiveTag}</StatusPill>
           ) : (
@@ -97,6 +103,7 @@ export default async function MyLicensePage({
           amountTotalCents={request.amountTotalCents}
         />
       </div>
+      <RenewalPanel mode="account" view={renewal} />
       <LicenseFiles
         status={status}
         revokedAt={license.revokedAt}

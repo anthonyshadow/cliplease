@@ -146,7 +146,7 @@ describe("attestRights (02 §5.6; 07 D82)", () => {
         () => null,
         (error: unknown) => error,
       );
-      await waitForLockWaiter("select %for update");
+      await waitForLockWaiter("select %update");
       await insertLicense(request, {}, tx);
     });
     expect(await attempt).toEqual(new RightsLockedError("license"));

@@ -36,6 +36,14 @@ Development and test only: it refuses any other `APP_ENV`. It moves only that re
 
 The expired request's copy then names its authorization time as the deadline. An Inbox or request page open in another tab may expire it first (lazy expiry): the cron then reports `"expired":0`.
 
+### Move a license's term (the renewal dev clock)
+
+```bash
+bunx tsx scripts/dev-shift-license.ts <licenseId> --ends-in 44d
+```
+
+Development and test only: it refuses any other `APP_ENV` (exit 1). `--ends-in` takes whole days or hours, `44d`, `3h` or `-1d` (a term that ended a day ago). It moves the license so it ends that long from now, and by the same offset every other term of its renewal chain, the license snapshot's start and end (so `/l`, the PDF and `/verify` agree), the chain's open renewal row (an automatic one is charged at the new renewal date's slot), its open price proposals, its active reservation and the renewal emails about them. It never touches consent records, checkout requests, money movements or another chain, and calls no cron route. It prints one JSON line of counts, `{"licenseId":…,"shiftedMs":…,"licenses":…,"renewalRows":…,"proposals":…,"reservations":…,"emails":…}`. `NODE_ENV=test bunx tsx scripts/dev-shift-license.ts …` targets the test database.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

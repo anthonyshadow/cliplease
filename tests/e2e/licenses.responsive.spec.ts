@@ -1,12 +1,18 @@
 import { expect, test } from "@playwright/test";
 import { LICENSE_RECORD_COPY } from "../../src/lib/licensing/license-record";
+import { RENEWAL_COPY } from "../../src/lib/renewals/display";
 import {
   licenseDownloadPath,
   licensePath,
   verifyPath,
 } from "../../src/lib/urls";
 import { collectConsoleErrors } from "./helpers/console";
-import { licenseVideo, publishDemoVideo } from "./helpers/flows";
+import {
+  licenseVideo,
+  offerExclusive,
+  publishDemoVideo,
+  publishFromLibrary,
+} from "./helpers/flows";
 import {
   atEveryWidth,
   expectCreatorFrame,
@@ -17,16 +23,22 @@ import {
   expectWithinCap,
   TIERS,
 } from "./helpers/layout";
-import { ORGANIC_30_WORLDWIDE } from "./helpers/licenses";
+import {
+  ENDS_OFF_LINE,
+  licenseRows,
+  ORGANIC_30_WORLDWIDE,
+} from "./helpers/licenses";
 import { cleanCreatedVideos } from "./helpers/videos";
 
 // G.6 for a license's three pages (P20; 05 §1.6 S04, S05, S22; 04 §9.31, §10.2; 07 D144–D146, D154) on all four
-// projects, from one license a creator approved in the Inbox (publishDemoVideo, then a logged-out buyer pays and the
-// creator taps Approve): /dashboard/licenses in the creator frame, its list stacked rows below 1024 and a visible
-// <table> from 1024 (DataTable renders both, the other one display: none), View public record a 44 px target; then,
-// logged out in a fresh context at each project's own viewport (never buyLicense's 390 × 844 one), /l and /verify each
-// one centered column of at most 640 px with the card, the downloads and the facts inside it. No page-level sideways
-// scroll at any width, no console error.
+// projects, from two licenses a creator approved in the Inbox (publishDemoVideo and a standard license, then exclusive
+// licenses offered, a second video and a 1-year exclusive license on it, a renewal chain, P22b): /dashboard/licenses in
+// the creator frame, its list stacked rows below 1024 and a visible <table> from 1024 (DataTable renders both, the other
+// one display: none), the chain's Renewal pill and status line in its stacked row below 1024 and in the Renewal column
+// from 1024 (07 D146), View public record a 44 px target; then, logged out in a fresh context at each project's own
+// viewport (never buyLicense's 390 × 844 one), /l and /verify each one centered column of at most 640 px with the card,
+// the downloads, the chain's Renewal block and the facts inside it. No page-level sideways scroll at any width, no
+// console error.
 test.use({ reducedMotion: "reduce" });
 test.afterEach(cleanCreatedVideos);
 
@@ -37,7 +49,7 @@ test("G.6: /dashboard/licenses stacks its rows below 1024 and shows a table from
   browser,
   baseURL,
 }, testInfo) => {
-  test.setTimeout(600_000);
+  test.setTimeout(900_000);
   const { shareUrl } = await publishDemoVideo(page);
   const { token, code } = await licenseVideo(
     page,
@@ -45,6 +57,15 @@ test("G.6: /dashboard/licenses stacks its rows below 1024 and shows a table from
     shareUrl,
     ORGANIC_30_WORLDWIDE,
   );
+  await offerExclusive(page);
+  const { url: exclusiveUrl } = await publishFromLibrary(page, 1);
+  const chain = await licenseVideo(page, browser, exclusiveUrl, {
+    use: "paid_social",
+    term: "y1",
+    territory: "worldwide",
+    exclusive: true,
+    licensee: "Year Exclusive Media",
+  });
 
   // The creator's Licenses: one form of the list per tier.
   const errors = collectConsoleErrors(page);
@@ -55,27 +76,34 @@ test("G.6: /dashboard/licenses stacks its rows below 1024 and shows a table from
   const main = page.locator("main");
   const stacked = main.locator("[data-table-stacked]");
   const wide = main.locator("[data-table-wide]");
-  const publicRecord = main.getByRole("link", {
-    name: COPY.dashboard.viewPublicRecord,
-  });
+  const row = (c: string) => licenseRows(page).filter({ hasText: c });
+  const publicRecord = (c: string) =>
+    main.locator(`a[href="${verifyPath(c)}"]`).filter({ visible: true });
   await atEveryWidth(page, testInfo, async ({ width }) => {
     await expectCreatorFrame(page, width);
     if (width < TIERS.desktop) {
       await expect(stacked).toBeVisible();
       await expect(wide).toBeHidden();
-      await expect(stacked.locator(":scope > li")).toHaveCount(1);
-      await expect(stacked.getByText(code, { exact: true })).toBeVisible();
+      await expect(stacked.locator(":scope > li")).toHaveCount(2);
       await expectInside(stacked, main);
     } else {
       await expect(stacked).toBeHidden();
       await expect(wide.locator("table")).toBeVisible();
-      await expect(wide.locator("tbody > tr")).toHaveCount(1);
-      await expect(wide.getByText(code, { exact: true })).toBeVisible();
+      await expect(wide.locator("tbody > tr")).toHaveCount(2);
       await expectInside(wide, main);
     }
-    await expect(publicRecord).toHaveCount(1);
-    await expect(publicRecord).toHaveAttribute("href", verifyPath(code));
-    await expectTouchTarget(publicRecord);
+    await expect(row(code).getByText(code, { exact: true })).toBeVisible();
+    // The chain's Renewal cell: the pill and the status line (07 D134), in the stacked row or the Renewal column.
+    const renewal = row(chain.code);
+    await expect(
+      renewal.getByText(RENEWAL_COPY.creator.off, { exact: true }),
+    ).toBeVisible();
+    await expect(renewal).toContainText(ENDS_OFF_LINE);
+    await expect(row(code)).not.toContainText("Auto-renew");
+    for (const c of [code, chain.code]) {
+      await expect(publicRecord(c)).toHaveCount(1);
+      await expectTouchTarget(publicRecord(c));
+    }
   });
   expect(errors).toEqual([]);
 
@@ -108,6 +136,22 @@ test("G.6: /dashboard/licenses stacks its rows below 1024 and shows a table from
       await expectTouchTarget(download);
     }
     await expectTouchTarget(copyCode);
+  });
+
+  // The chain's /l: its Renewal block inside the one column, its one Manage link full width (07 D149).
+  await visitor.goto(licensePath(chain.token));
+  const block = column.getByRole("region", { name: RENEWAL_COPY.heading });
+  const manage = column.getByRole("link", {
+    name: COPY.myLicenses.manage,
+    exact: true,
+  });
+  await atEveryWidth(visitor, testInfo, async ({ width }) => {
+    await expectReadingPage(visitor, width);
+    await expectWithinCap(column, 640);
+    await expectInsideColumn(block);
+    await expect(manage).toHaveCount(1);
+    await expectInsideColumn(manage);
+    await expectTouchTarget(manage);
   });
 
   // /verify (S05): the status row, the facts and the footer inside the one column.

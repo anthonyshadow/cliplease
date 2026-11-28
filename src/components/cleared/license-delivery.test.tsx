@@ -16,6 +16,7 @@ import {
   SNAPCHAT_NO_LINK,
   US_SCOPE,
 } from "../../../tests/helpers/license-snapshot-fixtures";
+import { renewalView } from "../../../tests/helpers/renewal-view-fixtures";
 import { LicenseDelivery } from "./license-delivery";
 
 const KEY = "a".repeat(43);
@@ -46,6 +47,7 @@ const PROPS: Props = {
     verify: VERIFY_URL,
     manage: MANAGE,
   },
+  renewal: null,
   fresh: false,
   downloadFailed: false,
 };
@@ -259,5 +261,31 @@ describe("LicenseDelivery, /l (05 §4.4; 04 §10.2)", () => {
     ).filter((href) => href?.includes(KEY));
     expect(hrefs).toEqual([PROPS.links.original, PROPS.links.pdf]);
     expect(container.textContent).not.toContain(KEY);
+  });
+
+  it("gives a renewal chain its read-only Renewal block with the one Manage link, after the summary (04 §10.2 item 9a; P22b)", () => {
+    page({
+      renewal: renewalView(),
+    });
+    const manage = screen.getAllByRole("link", {
+      name: "Manage in My licenses",
+    });
+    expect(manage).toHaveLength(1);
+    expect(manage[0]?.getAttribute("data-variant")).toBe("secondary");
+    expect(manage[0]?.getAttribute("href")).toBe(MANAGE);
+    const block = screen.getByRole("region", { name: "Renewal" });
+    expect(block.textContent).toContain("Auto-renew off");
+    expect(block.textContent).toContain(
+      "Ends on 20 Nov 2027 · Auto-renewal off",
+    );
+    expect(block.textContent).toContain(
+      "CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50)",
+    );
+    // No reason line on a forwardable /l link (04 §10.2 item 9a).
+    expect(block.textContent).not.toContain("You didn't turn on");
+    expect(
+      screen.getByText("What you can do").compareDocumentPosition(block) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 });

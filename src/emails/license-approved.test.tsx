@@ -21,10 +21,13 @@ const approved: LicenseApprovedProps = {
   licensesUrl: LICENSES_URL,
   verifyUrl: VERIFY_URL,
   exclusiveEndsAt: null,
+  renewal: null,
 };
 
 const EXCLUSIVE_LINE =
   "This license is exclusive: no one else can license this video until 20 Nov 2027, 15:00 UTC.";
+const DOESNT_RENEW =
+  "This license doesn't renew automatically. You can renew it from My licenses.";
 
 const BODY =
   "@maya approved. You were charged CA$1,732.50. Your file and license are ready.";
@@ -99,9 +102,48 @@ describe("license-approved (05 §8, to the buyer; 01 J9.3; 07 D98)", () => {
     expect(html).not.toMatch(BARE_DOLLAR);
   });
 
-  it("gives a standard license no exclusive line", async () => {
+  it("gives an exclusive chain with auto-renewal off the doesn't-renew line under the exclusive one (07 D123, D133)", async () => {
+    const { text } = await renderEmail(
+      <LicenseApproved
+        {...approved}
+        amountTotalCents={519750}
+        exclusiveEndsAt={new Date("2027-11-20T15:00:00Z")}
+        renewal={{ autoRenew: false }}
+      />,
+    );
+    const order = [
+      "Amounts in Canadian dollars (CAD).",
+      EXCLUSIVE_LINE,
+      DOESNT_RENEW,
+      "First snow",
+    ];
+    const at = order.map((part) => text.indexOf(part));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  it("leaves the line out when auto-renewal is on, and for a license without a chain", async () => {
+    const on = await renderEmail(
+      <LicenseApproved
+        {...approved}
+        exclusiveEndsAt={new Date("2027-11-20T15:00:00Z")}
+        renewal={{ autoRenew: true }}
+      />,
+    );
+    expect(on.text).not.toContain(DOESNT_RENEW);
+    const chainless = await renderEmail(
+      <LicenseApproved
+        {...approved}
+        exclusiveEndsAt={new Date("2027-11-20T15:00:00Z")}
+      />,
+    );
+    expect(chainless.text).not.toContain(DOESNT_RENEW);
+  });
+
+  it("gives a standard license no exclusive line and no renewal line", async () => {
     const { text } = await renderEmail(<LicenseApproved {...approved} />);
     expect(text).not.toContain("exclusive");
+    expect(text).not.toContain("renew");
   });
 
   it("names a USD license's currency (07 D98)", async () => {

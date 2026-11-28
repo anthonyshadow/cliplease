@@ -161,8 +161,16 @@ function rowOf(l: Issued["license"], status: BuyerLicenseRow["status"]) {
     exclusive: l.exclusive,
     startsAt: l.startsAt.toISOString(),
     endsAt: l.endsAt?.toISOString() ?? null,
-    renewal: null,
-  } satisfies BuyerLicenseRow;
+    // An exclusive license is a renewal chain (P22b, 07 D133): auto-renewal off, its end the renewal date.
+    renewal: l.exclusive
+      ? expect.objectContaining({
+          planId: expect.any(String),
+          displayState: "auto_renew_off",
+          autoRenew: false,
+          renewalDate: l.endsAt?.toISOString(),
+        })
+      : null,
+  };
 }
 
 /** A request still awaiting approval and a declined one for `buyerEmail`, each on its own creator's video. */
@@ -282,8 +290,13 @@ describe("listBuyerLicenses: bought before sign-up (03 §7.11; 07 D126; Q-192)",
     const term = (l: Issued["license"]) =>
       endOf(l).getTime() - l.startsAt.getTime();
     expect(term(standard.license)).toBe(30 * DAY_MS);
-    // No amount on a row (owner answer Q-192), and nothing of Bo's.
-    const json = JSON.stringify(rows);
+    // No paid amount on a row (owner answer Q-192), and nothing of Bo's. A chain's renewal view carries its agreed
+    // renewal price (02 §5.14), not what was paid; it never holds an email or a card field.
+    const json = JSON.stringify(rows.map(({ renewal: _, ...row }) => row));
+    const renewals = JSON.stringify(rows.map((row) => row.renewal));
+    for (const hidden of ["@", "card", "stripe", "buyerEmail"]) {
+      expect(renewals).not.toContain(hidden);
+    }
     for (const hidden of [
       "amount",
       "currency",

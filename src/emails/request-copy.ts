@@ -50,6 +50,9 @@ export const REQUEST_EMAIL_COPY = {
   /** 05 §8 callout 11 (07 D113): license-approved's line for an exclusive license; `endDate` formatLicenseDate's (07 D84). */
   exclusiveApproved: (endDate: string) =>
     `This license is exclusive: no one else can license this video until ${endDate}.`,
+  /** Under the exclusive line for a chain with auto-renewal off, any length (07 D123, D133). */
+  doesntRenewAutomatically:
+    "This license doesn't renew automatically. You can renew it from My licenses.",
   /** 05 §8 callout 10, 07 D98: under the first paragraph, /l's and the PDF's line word for word. */
   amountsIn,
   licenseLine: (code: string) => `License ${code}`,

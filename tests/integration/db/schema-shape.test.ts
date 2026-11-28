@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { db } from "../../../src/db/client";
 import * as schema from "../../../src/db/schema";
 
-// 0000_init (P03): 19 tables, 27 pgEnums; CORE CHECKs: 0000_init 56 + 0002_exclusive_licenses 3 + 0004_buyer_licenses 1
-// (07 D60, D105).
+// 0000_init (P03) 19 tables and 27 pgEnums, 0005_renewals (P22b) 4 tables and 8 pgEnums; CORE CHECKs: 0000_init 56 +
+// 0002_exclusive_licenses 3 + 0004_buyer_licenses 1 + 0005_renewals 13 (07 D60, D105, D116).
 const TABLES = [
   "user",
   "session",
@@ -26,6 +26,10 @@ const TABLES = [
   "stripe_event",
   "email_log",
   "audit_event",
+  "renewal_plan",
+  "renewal_consent",
+  "renewal_price_proposal",
+  "renewal_reservation",
 ];
 
 const CORE_CHECKS = [
@@ -89,6 +93,28 @@ const CORE_CHECKS = [
   "email_log_recipient_hash",
   "email_log_key_len",
   "audit_event_action_format",
+  // 0005_renewals (P22b)
+  "license_request_auto_renew_opt_in",
+  "license_request_origin_fields",
+  "renewal_plan_amounts",
+  "renewal_plan_off_reason",
+  "renewal_plan_card_fields",
+  "renewal_consent_target",
+  "renewal_consent_text_version",
+  "renewal_price_proposal_amounts",
+  "renewal_price_proposal_direction",
+  "renewal_price_proposal_window",
+  "renewal_reservation_window",
+  "renewal_reservation_amounts",
+  "renewal_reservation_converted_fields",
+];
+
+// The four renewal [H1] CHECKs ship with P31a, never in a CORE migration (07 D60, D116).
+const RENEWAL_H1_CHECKS = [
+  "license_request_renewal_fields",
+  "license_renewal_link",
+  "renewal_plan_ended_fields",
+  "renewal_price_proposal_responded_fields",
 ];
 
 // Gone with the single-post ownership model (07 D65), the import path (D64), the H3/H6 columns (D16, D17) and the
@@ -110,15 +136,16 @@ const REMOVED_COLUMNS = [
   "creator_profile.payout_country",
 ];
 
-describe("0000_init schema shape", () => {
-  it("has exactly the 19 tables in public", async () => {
+describe("schema shape after 0005_renewals", () => {
+  it("has exactly the 23 tables in public", async () => {
     const { rows: tables } = await db.execute<{ name: string }>(
       sql`select tablename as name from pg_tables where schemaname = 'public'`,
     );
+    expect(TABLES).toHaveLength(23);
     expect(tables.map((t) => t.name).sort()).toEqual([...TABLES].sort());
   });
 
-  it("has the 27 enums with the values.ts labels, in order", async () => {
+  it("has the 35 enums with the values.ts labels, in order", async () => {
     const { rows: dbEnums } = await db.execute<{
       name: string;
       labels: string[];
@@ -135,7 +162,7 @@ describe("0000_init schema shape", () => {
     const byName = (a: { name: string }, b: { name: string }) =>
       a.name.localeCompare(b.name);
     expect(dbEnums.sort(byName)).toEqual(expected.sort(byName));
-    expect(dbEnums).toHaveLength(27);
+    expect(dbEnums).toHaveLength(35);
     const labels = Object.fromEntries(dbEnums.map((e) => [e.name, e.labels]));
     expect(labels.currency).toEqual(["cad", "usd"]);
     expect(labels.license_request_status?.slice(-3)).toEqual([
@@ -149,7 +176,7 @@ describe("0000_init schema shape", () => {
     ]);
   });
 
-  it("has the four currency columns: NOT NULL, type currency, a default only on payout_currency", async () => {
+  it("has the eight currency columns: NOT NULL, type currency, a default only on payout_currency", async () => {
     // Rows: table, column, nullable, default (every column here has the type currency).
     const { rows: columns } = await db.execute<{
       table_name: string;
@@ -180,6 +207,17 @@ describe("0000_init schema shape", () => {
         is_nullable: "NO",
         column_default: null,
       },
+      ...[
+        "renewal_consent",
+        "renewal_plan",
+        "renewal_price_proposal",
+        "renewal_reservation",
+      ].map((table_name) => ({
+        table_name,
+        column_name: "currency",
+        is_nullable: "NO",
+        column_default: null,
+      })),
       {
         table_name: "stripe_event",
         column_name: "platform_currency",
@@ -189,13 +227,16 @@ describe("0000_init schema shape", () => {
     ]);
   });
 
-  it("has exactly the 60 CORE CHECKs", async () => {
+  it("has exactly the 73 CORE CHECKs, and none of the renewal [H1] ones", async () => {
     // Filtered to public: every database also has two information_schema domain checks.
     const { rows: checks } = await db.execute<{ name: string }>(sql`
       select conname as name from pg_constraint
       where contype = 'c' and connamespace = 'public'::regnamespace`);
-    expect(CORE_CHECKS).toHaveLength(60);
+    expect(CORE_CHECKS).toHaveLength(73);
     expect(checks.map((c) => c.name).sort()).toEqual([...CORE_CHECKS].sort());
+    expect(checks.filter((c) => RENEWAL_H1_CHECKS.includes(c.name))).toEqual(
+      [],
+    );
   });
 
   it("has none of the removed columns and no date-of-birth column", async () => {
@@ -321,5 +362,116 @@ describe("0004_buyer_licenses", () => {
     expect(rows[0]?.indexdef).toContain(
       "ON public.license_request USING btree (buyer_email, created_at DESC)",
     );
+  });
+});
+
+describe("0005_renewals", () => {
+  it("adds the renewal columns with their types, nullability and defaults (07 D116)", async () => {
+    const { rows: columns } = await db.execute<{
+      table_name: string;
+      column_name: string;
+      udt_name: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(sql`
+      select table_name, column_name, udt_name, is_nullable, column_default
+      from information_schema.columns
+      where table_schema = 'public' and (
+        (table_name = 'license_request' and column_name in ('origin', 'renewal_plan_id', 'renews_license_id',
+          'renewal_reservation_id', 'auto_renew_opt_in', 'stripe_customer_id', 'renewal_due_at',
+          'renewal_next_attempt_at', 'renewal_buyer_action_at', 'renewal_last_decline_code', 'renewal_closed_at'))
+        or (table_name = 'license' and column_name in ('renewal_plan_id', 'renews_license_id'))
+        or (table_name = 'renewal_plan' and column_name in ('status', 'auto_renew'))
+        or (table_name in ('renewal_price_proposal', 'renewal_reservation') and column_name = 'status'))
+      order by 1, 2`);
+    const column = (
+      table_name: string,
+      column_name: string,
+      udt_name: string,
+      column_default: string | null = null,
+      is_nullable = "YES",
+    ) => ({ table_name, column_name, udt_name, is_nullable, column_default });
+    expect(columns).toEqual([
+      column("license", "renewal_plan_id", "uuid"),
+      column("license", "renews_license_id", "uuid"),
+      column("license_request", "auto_renew_opt_in", "bool", "false", "NO"),
+      column(
+        "license_request",
+        "origin",
+        "license_request_origin",
+        "'checkout'::license_request_origin",
+        "NO",
+      ),
+      column("license_request", "renewal_buyer_action_at", "timestamptz"),
+      column("license_request", "renewal_closed_at", "timestamptz"),
+      column("license_request", "renewal_due_at", "timestamptz"),
+      column("license_request", "renewal_last_decline_code", "text"),
+      column("license_request", "renewal_next_attempt_at", "timestamptz"),
+      column("license_request", "renewal_plan_id", "uuid"),
+      column("license_request", "renewal_reservation_id", "uuid"),
+      column("license_request", "renews_license_id", "uuid"),
+      column("license_request", "stripe_customer_id", "text"),
+      column("renewal_plan", "auto_renew", "bool", "false", "NO"),
+      column(
+        "renewal_plan",
+        "status",
+        "renewal_plan_status",
+        "'active'::renewal_plan_status",
+        "NO",
+      ),
+      column(
+        "renewal_price_proposal",
+        "status",
+        "renewal_proposal_status",
+        "'pending'::renewal_proposal_status",
+        "NO",
+      ),
+      column(
+        "renewal_reservation",
+        "status",
+        "renewal_reservation_status",
+        "'active'::renewal_reservation_status",
+        "NO",
+      ),
+    ]);
+  });
+
+  it("adds the six partial indexes with their predicates (03 §3.7.2, §3.7b; 07 D138)", async () => {
+    const { rows } = await db.execute<{
+      indexname: string;
+      indexdef: string;
+    }>(sql`
+      select indexname, indexdef from pg_indexes
+      where schemaname = 'public' and indexdef like '% WHERE %'
+        and (indexname like 'renewal_%' or indexname like 'license_request_%renewal%')
+      order by indexname`);
+    expect(
+      rows.map((r) => [r.indexname, r.indexdef.split(" WHERE ")[1]]),
+    ).toEqual([
+      [
+        "license_request_open_renewal_uidx",
+        "(status = 'renewal_pending'::license_request_status)",
+      ],
+      [
+        "license_request_renewal_due_idx",
+        "(status = 'renewal_pending'::license_request_status)",
+      ],
+      [
+        "renewal_price_proposal_due_idx",
+        "(status = 'pending'::renewal_proposal_status)",
+      ],
+      [
+        "renewal_price_proposal_open_uidx",
+        "(status = ANY (ARRAY['scheduled'::renewal_proposal_status, 'pending'::renewal_proposal_status, 'expired'::renewal_proposal_status]))",
+      ],
+      [
+        "renewal_reservation_due_idx",
+        "(status = 'active'::renewal_reservation_status)",
+      ],
+      [
+        "renewal_reservation_video_active_uidx",
+        "(status = 'active'::renewal_reservation_status)",
+      ],
+    ]);
   });
 });

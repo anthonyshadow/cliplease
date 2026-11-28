@@ -7,6 +7,8 @@ import { isOneOf, type LicenseRequestStatus } from "@/lib/domain/values";
 import {
   type LicenseRequestEvent,
   nextStatus,
+  RENEWAL_CANCELED_REASONS,
+  RENEWAL_FAILED_REASONS,
 } from "@/lib/licensing/transitions";
 import { MINUTE_MS } from "@/lib/time";
 import { type AuditEntry, writeAudit } from "../audit";
@@ -79,6 +81,10 @@ export type LicenseRequestPatch = Pick<
   | "expiredAt"
   | "captureFailedAt"
   | "statusReason"
+  | "renewalClosedAt"
+  | "renewalLastDeclineCode"
+  | "renewalNextAttemptAt"
+  | "renewalBuyerActionAt"
 > & { incrementStripeAttempt: boolean };
 
 /** The status_reason values each ending of a waiting request takes (07 §2.1, D111). */
@@ -102,7 +108,7 @@ function captureErrorReason(code: string): CaptureFailedReason {
   return `capture_error:${CAPTURE_ERROR_CODE.test(code) ? code : "unknown"}`;
 }
 
-/** Why `patch` can't go with `event` (03 T2–T10), or null. */
+/** Why `patch` can't go with `event` (03 T2–T10, T16–T19), or null. */
 function patchProblem(
   event: LicenseRequestEvent,
   patch: Partial<LicenseRequestPatch>,
@@ -148,6 +154,27 @@ function patchProblem(
         patch.expiresAt === undefined
         ? null
         : "an abandoned request is never authorized";
+    case "renewal_paid":
+      if (
+        !patch.stripePaymentIntentId ||
+        !patch.authorizedAt ||
+        !patch.approvedAt
+      ) {
+        return "needs the PaymentIntent, authorizedAt and approvedAt";
+      }
+      return patch.statusReason === undefined
+        ? null
+        : "a paid renewal has no status reason";
+    case "renewal_failed":
+      return patch.renewalClosedAt &&
+        isOneOf(RENEWAL_FAILED_REASONS, patch.statusReason ?? "")
+        ? null
+        : "needs renewalClosedAt and a renewal failure reason";
+    case "renewal_canceled":
+      return patch.renewalClosedAt &&
+        isOneOf(RENEWAL_CANCELED_REASONS, patch.statusReason ?? "")
+        ? null
+        : "needs renewalClosedAt and a renewal cancel reason";
   }
 }
 
@@ -214,6 +241,10 @@ export async function applyTransition(
       expiredAt: patch.expiredAt,
       captureFailedAt: patch.captureFailedAt,
       statusReason: patch.statusReason,
+      renewalClosedAt: patch.renewalClosedAt,
+      renewalLastDeclineCode: patch.renewalLastDeclineCode,
+      renewalNextAttemptAt: patch.renewalNextAttemptAt,
+      renewalBuyerActionAt: patch.renewalBuyerActionAt,
       stripeAttempt: patch.incrementStripeAttempt
         ? sql`${licenseRequest.stripeAttempt} + 1`
         : undefined,

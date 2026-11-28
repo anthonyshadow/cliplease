@@ -1,0 +1,643 @@
+import { describe, expect, it } from "vitest";
+import type { RenewalDisplayState } from "@/lib/domain/values";
+import {
+  AGREED_PRICE,
+  renewalView,
+} from "../../../tests/helpers/renewal-view-fixtures";
+import {
+  creatorRenewalLabel,
+  priceWithBreakdown,
+  RENEWAL_COPY,
+  type RenewalDisplayInput,
+  type RenewalView,
+  renewalDisplayCopy,
+  renewalDisplayState,
+  renewalIntervalLabel,
+  renewalStatusLine,
+} from "./display";
+import type { RenewalPrice } from "./price";
+
+// 01 §4.9; 04 §9.9, §9.37, §11.11, §11.12; 07 D117, D133, D134, D136, D138; the owner's Q-218 and Q-219. The worked
+// example: an exclusive 1-year term from 20 Nov 2026 15:00 UTC to 20 Nov 2027 15:00 UTC, read on 15 Jan 2027.
+
+const ENDS = new Date("2027-11-20T15:00:00Z");
+const NOW = new Date("2027-01-15T12:00:00Z");
+const TZ = "America/New_York";
+
+/** The worked example's chain, auto-renewal off, nothing open. */
+const input = (
+  over: Partial<RenewalDisplayInput> = {},
+): RenewalDisplayInput => ({
+  term: { termKey: "y1", exclusive: true, endsAt: ENDS, revokedAt: null },
+  plan: { status: "active", autoRenew: false },
+  openRenewal: null,
+  openProposal: null,
+  reservation: null,
+  ...over,
+});
+const on = { status: "active", autoRenew: true } as const;
+
+const INCREASED: RenewalPrice = {
+  currency: "cad",
+  licensePriceCents: 519_750,
+  platformFeeCents: 51_975,
+  totalCents: 571_725,
+};
+
+const AGREED = AGREED_PRICE;
+const view = renewalView;
+
+describe("renewalDisplayState (01 §4.9, 03 §5.6)", () => {
+  it.each<[string, Partial<RenewalDisplayInput>, RenewalDisplayState]>([
+    ["auto-renewal on", { plan: on }, "auto_renew_on"],
+    ["auto-renewal off (never on)", {}, "auto_renew_off"],
+    [
+      "a pending increase with auto-renewal on",
+      {
+        plan: on,
+        openProposal: { status: "pending", direction: "increase" },
+      },
+      "price_change_pending",
+    ],
+    [
+      "an auto renewal row waiting on the buyer",
+      {
+        plan: on,
+        openRenewal: {
+          origin: "auto_renewal",
+          renewalBuyerActionAt: new Date("2027-01-10T06:30:00Z"),
+        },
+      },
+      "payment_needed",
+    ],
+    [
+      "a reserved plan before its reservation ends",
+      {
+        plan: { status: "reserved", autoRenew: false },
+        reservation: { endsAt: new Date("2027-02-01T00:00:00Z") },
+      },
+      "reserved",
+    ],
+    ["an ended plan", { plan: { status: "ended", autoRenew: false } }, "ended"],
+    [
+      "a revoked term",
+      {
+        term: { termKey: "y1", exclusive: true, endsAt: ENDS, revokedAt: NOW },
+      },
+      "ended",
+    ],
+    [
+      "a standard 1-year license",
+      {
+        plan: null,
+        term: {
+          termKey: "y1",
+          exclusive: false,
+          endsAt: ENDS,
+          revokedAt: null,
+        },
+      },
+      "not_renewable",
+    ],
+    [
+      "a standard perpetual license",
+      {
+        plan: null,
+        term: {
+          termKey: "perpetual",
+          exclusive: false,
+          endsAt: null,
+          revokedAt: null,
+        },
+      },
+      "not_renewable",
+    ],
+    [
+      "a standard license that has ended",
+      {
+        plan: null,
+        term: {
+          termKey: "d30",
+          exclusive: false,
+          endsAt: new Date("2027-01-01T00:00:00Z"),
+          revokedAt: null,
+        },
+      },
+      "ended",
+    ],
+  ])("%s → %s", (_name, over, state) => {
+    expect(renewalDisplayState(input(over), NOW)).toBe(state);
+  });
+
+  it("orders the states: revoked beats reserved", () => {
+    expect(
+      renewalDisplayState(
+        input({
+          term: {
+            termKey: "y1",
+            exclusive: true,
+            endsAt: ENDS,
+            revokedAt: NOW,
+          },
+          plan: { status: "reserved", autoRenew: false },
+          reservation: { endsAt: new Date("2027-02-01T00:00:00Z") },
+        }),
+        NOW,
+      ),
+    ).toBe("ended");
+  });
+
+  it("orders the states: reserved beats payment_needed", () => {
+    expect(
+      renewalDisplayState(
+        input({
+          plan: { status: "reserved", autoRenew: true },
+          reservation: { endsAt: new Date("2027-02-01T00:00:00Z") },
+          openRenewal: { origin: "auto_renewal", renewalBuyerActionAt: NOW },
+        }),
+        NOW,
+      ),
+    ).toBe("reserved");
+  });
+
+  it("orders the states: payment_needed beats price_change_pending", () => {
+    expect(
+      renewalDisplayState(
+        input({
+          plan: on,
+          openRenewal: { origin: "auto_renewal", renewalBuyerActionAt: NOW },
+          openProposal: { status: "pending", direction: "increase" },
+        }),
+        NOW,
+      ),
+    ).toBe("payment_needed");
+  });
+
+  it("keeps a scheduled increase, a decrease and an off-chain pending increase out of price_change_pending", () => {
+    expect(
+      renewalDisplayState(
+        input({
+          plan: on,
+          openProposal: { status: "scheduled", direction: "increase" },
+        }),
+        NOW,
+      ),
+    ).toBe("auto_renew_on");
+    expect(
+      renewalDisplayState(
+        input({
+          plan: on,
+          openProposal: { status: "pending", direction: "decrease" },
+        }),
+        NOW,
+      ),
+    ).toBe("auto_renew_on");
+    expect(
+      renewalDisplayState(
+        input({ openProposal: { status: "pending", direction: "increase" } }),
+        NOW,
+      ),
+    ).toBe("auto_renew_off");
+  });
+
+  it("a manual renewal row never reads payment_needed", () => {
+    expect(
+      renewalDisplayState(
+        input({
+          openRenewal: { origin: "manual_renewal", renewalBuyerActionAt: NOW },
+        }),
+        NOW,
+      ),
+    ).toBe("auto_renew_off");
+  });
+
+  it("is ended at the boundaries: now = ends_at, and now = the reservation's end", () => {
+    expect(renewalDisplayState(input({ plan: on }), ENDS)).toBe("ended");
+    const reservationEnds = new Date("2027-12-20T15:00:00Z");
+    expect(
+      renewalDisplayState(
+        input({
+          plan: { status: "reserved", autoRenew: false },
+          reservation: { endsAt: reservationEnds },
+        }),
+        reservationEnds,
+      ),
+    ).toBe("ended");
+  });
+});
+
+describe("renewalStatusLine (07 D134)", () => {
+  it("reads the renewal date beside auto-renewal on", () => {
+    expect(renewalStatusLine(input({ plan: on }), NOW)).toBe(
+      "Renews on 20 Nov 2027 · Auto-renewal on",
+    );
+  });
+
+  it("reads the end date beside auto-renewal off", () => {
+    expect(renewalStatusLine(input(), NOW)).toBe(
+      "Ends on 20 Nov 2027 · Auto-renewal off",
+    );
+  });
+
+  it("is on for price_change_pending and payment_needed", () => {
+    expect(
+      renewalStatusLine(
+        input({
+          plan: on,
+          openProposal: { status: "pending", direction: "increase" },
+        }),
+        NOW,
+      ),
+    ).toBe("Renews on 20 Nov 2027 · Auto-renewal on");
+    expect(
+      renewalStatusLine(
+        input({
+          plan: on,
+          openRenewal: { origin: "auto_renewal", renewalBuyerActionAt: NOW },
+        }),
+        NOW,
+      ),
+    ).toBe("Renews on 20 Nov 2027 · Auto-renewal on");
+  });
+
+  it("is null for a standard license, a reserved chain and an ended one", () => {
+    expect(
+      renewalStatusLine(
+        input({
+          plan: null,
+          term: {
+            termKey: "y1",
+            exclusive: false,
+            endsAt: ENDS,
+            revokedAt: null,
+          },
+        }),
+        NOW,
+      ),
+    ).toBeNull();
+    expect(
+      renewalStatusLine(
+        input({
+          plan: { status: "reserved", autoRenew: false },
+          reservation: { endsAt: new Date("2027-12-20T15:00:00Z") },
+        }),
+        new Date("2027-12-01T00:00:00Z"),
+      ),
+    ).toBeNull();
+    expect(renewalStatusLine(input(), ENDS)).toBeNull();
+  });
+});
+
+describe("creatorRenewalLabel (01 §3.0, 04 §11.12)", () => {
+  it.each<[string, Partial<RenewalDisplayInput>, Date, unknown]>([
+    [
+      "on",
+      { plan: on },
+      NOW,
+      {
+        label: "Auto-renew on · renews 20 Nov 2027",
+        tone: "neutral",
+        dot: "solid",
+      },
+    ],
+    [
+      "on with a pending increase",
+      { plan: on, openProposal: { status: "pending", direction: "increase" } },
+      NOW,
+      {
+        label: "Auto-renew on · renews 20 Nov 2027",
+        tone: "neutral",
+        dot: "solid",
+      },
+    ],
+    [
+      "off",
+      {},
+      NOW,
+      { label: "Auto-renew off", tone: "neutral", dot: "hollow" },
+    ],
+    [
+      "reserved",
+      {
+        plan: { status: "reserved", autoRenew: false },
+        reservation: { endsAt: new Date("2027-12-20T15:00:00Z") },
+      },
+      new Date("2027-12-01T00:00:00Z"),
+      { label: "Reserved until 20 Dec 2027", tone: "awaiting" },
+    ],
+    ["the term over", {}, ENDS, { label: "Ended", tone: "neutral" }],
+    [
+      "revoked",
+      {
+        term: { termKey: "y1", exclusive: true, endsAt: ENDS, revokedAt: NOW },
+      },
+      NOW,
+      { label: "Ended", tone: "neutral" },
+    ],
+    [
+      "a standard license",
+      {
+        plan: null,
+        term: {
+          termKey: "y1",
+          exclusive: false,
+          endsAt: ENDS,
+          revokedAt: null,
+        },
+      },
+      NOW,
+      null,
+    ],
+  ])("%s", (_name, over, now, label) => {
+    expect(creatorRenewalLabel(input(over), now)).toEqual(label);
+  });
+});
+
+describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
+  it("auto_renew_off (never on): the pill and the status line, no repeated sentence (Q-218), the never-on line (Q-219)", () => {
+    const copy = renewalDisplayCopy(view(), { timeZone: TZ });
+    expect(copy).toEqual({
+      pill: { label: "Auto-renew off", tone: "neutral", dot: "hollow" },
+      statusLine: "Ends on 20 Nov 2027 · Auto-renewal off",
+      sentence: null,
+      reasonLine: "You didn't turn on auto-renewal.",
+      facts: [
+        { label: "Auto-renewal", value: "Off" },
+        {
+          label: "Renewal price",
+          value: "CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50)",
+        },
+        { label: "Ends", value: "20 Nov 2027" },
+      ],
+      note: null,
+    });
+  });
+
+  it('auto_renew_off reads the same for a 30-day and a 6-month chain, never "It doesn\'t renew."', () => {
+    for (const [termKey, endsAt] of [
+      ["d30", "2026-12-20T15:00:00.000Z"],
+      ["m6", "2027-05-20T15:00:00.000Z"],
+    ] as const) {
+      const copy = renewalDisplayCopy(
+        view({ termKey, endsAt, renewalDate: endsAt }),
+        { timeZone: TZ },
+      );
+      expect(copy.pill.label).toBe("Auto-renew off");
+      expect(copy.statusLine).toBe(
+        `Ends on ${termKey === "d30" ? "20 Dec 2026" : "20 May 2027"} · Auto-renewal off`,
+      );
+      expect(JSON.stringify(copy)).not.toMatch(/It doesn.t renew/);
+    }
+  });
+
+  it("auto_renew_on: the renewal date and total, the agreed price and the charge line", () => {
+    const copy = renewalDisplayCopy(
+      view({ displayState: "auto_renew_on", autoRenew: true }),
+      { timeZone: TZ },
+    );
+    expect(copy.pill).toEqual({
+      label: "Auto-renew on",
+      tone: "neutral",
+      dot: "solid",
+    });
+    expect(copy.statusLine).toBe("Renews on 20 Nov 2027 · Auto-renewal on");
+    expect(copy.sentence).toBe(
+      "Renews automatically on 20 Nov 2027 for CA$5,197.50.",
+    );
+    expect(copy.reasonLine).toBeNull();
+    expect(copy.facts).toEqual([
+      { label: "Auto-renewal", value: "On" },
+      {
+        label: "Renewal price",
+        value: "CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50)",
+      },
+      { label: "Renews on", value: "20 Nov 2027" },
+    ]);
+    expect(copy.note).toBe(
+      "We charge your card on the renewal date, before your current term ends (at most about a day before).",
+    );
+  });
+
+  it("price_change_pending: the new total and the deadline in the viewer's zone", () => {
+    const copy = renewalDisplayCopy(
+      view({
+        displayState: "price_change_pending",
+        autoRenew: true,
+        pendingChange: {
+          newPrice: INCREASED,
+          respondBy: "2027-08-31T15:00:00.000Z",
+        },
+      }),
+      { timeZone: TZ },
+    );
+    expect(copy.pill).toEqual({
+      label: "Price change waiting",
+      tone: "awaiting",
+    });
+    expect(copy.sentence).toBe(
+      "New renewal price waiting for your OK: CA$5,717.25. Answer by Tue 31 Aug, 11:00 AM EDT.",
+    );
+    expect(copy.facts[1]?.value).toBe(
+      "CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50)",
+    );
+  });
+
+  it("payment_needed: Pay by the end date, and 07 D136's variant", () => {
+    const copy = renewalDisplayCopy(
+      view({ displayState: "payment_needed", autoRenew: true }),
+      { timeZone: TZ },
+    );
+    expect(copy.pill).toEqual({ label: "Payment needed", tone: "awaiting" });
+    expect(copy.statusLine).toBe("Renews on 20 Nov 2027 · Auto-renewal on");
+    expect(copy.sentence).toBe(
+      "Your renewal payment didn't go through. Pay by 20 Nov 2027 to keep your license.",
+    );
+    expect(copy.facts.at(-1)).toEqual({
+      label: "Pay by",
+      value: "20 Nov 2027",
+    });
+    expect(copy.note).toBeNull();
+    for (const code of ["notice_guard", "accepted_after_charge_slot"]) {
+      expect(
+        renewalDisplayCopy(
+          view({
+            displayState: "payment_needed",
+            autoRenew: true,
+            renewalLastDeclineCode: code,
+          }),
+          { timeZone: TZ },
+        ).sentence,
+      ).toBe(
+        "Your renewal wasn't charged automatically. Pay CA$5,197.50 by 20 Nov 2027 to keep your license.",
+      );
+    }
+  });
+
+  it("reserved: until the reservation's end, at the price on offer", () => {
+    const copy = renewalDisplayCopy(
+      view({
+        displayState: "reserved",
+        autoRenewOffReason: "payment_failed",
+        reservationEndsAt: "2027-12-20T15:00:00.000Z",
+      }),
+      { timeZone: TZ },
+    );
+    expect(copy.pill).toEqual({ label: "Reserved for you", tone: "awaiting" });
+    expect(copy.statusLine).toBeNull();
+    expect(copy.sentence).toBe("Reserved for you until 20 Dec 2027.");
+    expect(copy.reasonLine).toBe("Your renewal payment didn't go through.");
+    expect(copy.facts).toEqual([
+      { label: "Reserved until", value: "20 Dec 2027" },
+      {
+        label: "Renewal price",
+        value: "CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50)",
+      },
+    ]);
+  });
+
+  it("ended: the end date, no status line, no reason line", () => {
+    const copy = renewalDisplayCopy(view({ displayState: "ended" }), {
+      timeZone: TZ,
+    });
+    expect(copy.pill).toEqual({ label: "Ended", tone: "neutral" });
+    expect(copy.statusLine).toBeNull();
+    expect(copy.sentence).toBe("Ended on 20 Nov 2027.");
+    expect(copy.reasonLine).toBeNull();
+    expect(copy.facts).toEqual([{ label: "Ended", value: "20 Nov 2027" }]);
+  });
+
+  it("a revoked chain: «Ended» and 04's sentence, without the duplicate reason line", () => {
+    const copy = renewalDisplayCopy(
+      view({
+        displayState: "ended",
+        revokedAt: "2027-01-10T09:00:00.000Z",
+        autoRenewOffReason: "license_revoked",
+      }),
+      { timeZone: TZ },
+    );
+    expect(copy.pill.label).toBe("Ended");
+    expect(copy.sentence).toBe("This license was revoked, so it won't renew.");
+    expect(copy.reasonLine).toBeNull();
+  });
+
+  it('a standard 1-year license: «Doesn\'t renew» "Ends on {end_date}.", no status line; perpetual "No end date."', () => {
+    const standard = view({
+      planId: null,
+      displayState: "not_renewable",
+      renewalDate: null,
+      lockDate: null,
+      agreedPrice: null,
+      currentPrice: null,
+    });
+    const copy = renewalDisplayCopy(standard, { timeZone: TZ });
+    expect(copy).toEqual({
+      pill: { label: "Doesn't renew", tone: "neutral", dot: "hollow" },
+      statusLine: null,
+      sentence: "Ends on 20 Nov 2027.",
+      reasonLine: null,
+      facts: [{ label: "Ends", value: "20 Nov 2027" }],
+      note: null,
+    });
+    const perpetual = renewalDisplayCopy(
+      { ...standard, termKey: "perpetual", endsAt: null },
+      { timeZone: TZ },
+    );
+    expect(perpetual.sentence).toBe("No end date.");
+    expect(perpetual.facts).toEqual([{ label: "Ends", value: "No end date" }]);
+  });
+
+  it.each<[RenewalView["autoRenewOffReason"], Partial<RenewalView>, string]>([
+    [
+      "buyer_turned_off",
+      { autoRenewChangedAt: "2027-01-02T10:00:00.000Z" },
+      "You turned off auto-renewal on 2 Jan 2027.",
+    ],
+    [
+      "price_increase_declined",
+      { currentPrice: INCREASED },
+      "You declined the new price, so auto-renewal turned off. You can still renew at CA$5,717.25.",
+    ],
+    [
+      "price_increase_not_answered",
+      {
+        currentPrice: INCREASED,
+        pendingChange: {
+          newPrice: INCREASED,
+          respondBy: "2027-08-31T15:00:00.000Z",
+        },
+      },
+      "You didn't answer the price change by Tue 31 Aug, 11:00 AM EDT, so auto-renewal turned off. You can still accept CA$5,717.25 to turn it back on, or decline.",
+    ],
+    ["payment_failed", {}, "Your renewal payment didn't go through."],
+    [
+      "creator_unavailable",
+      {},
+      "@maya.films can't receive payments right now, so this renewal didn't go through. You did nothing wrong.",
+    ],
+    [
+      "video_unavailable",
+      {},
+      "This video isn't available for licensing anymore.",
+    ],
+    ["license_revoked", {}, "This license was revoked."],
+  ])("the reason line for %s", (reason, over, line) => {
+    expect(
+      renewalDisplayCopy(view({ autoRenewOffReason: reason, ...over }), {
+        timeZone: TZ,
+      }).reasonLine,
+    ).toBe(line);
+  });
+
+  it("never prints a bare $", () => {
+    const states: RenewalDisplayState[] = [
+      "auto_renew_on",
+      "price_change_pending",
+      "payment_needed",
+      "auto_renew_off",
+      "not_renewable",
+      "reserved",
+      "ended",
+    ];
+    for (const displayState of states) {
+      const copy = renewalDisplayCopy(
+        view({
+          displayState,
+          pendingChange: { newPrice: INCREASED, respondBy: NOW.toISOString() },
+          reservationEndsAt: "2027-12-20T15:00:00.000Z",
+        }),
+        { timeZone: TZ },
+      );
+      expect(JSON.stringify(copy)).not.toMatch(/(^|[^A-Z])\$\d/);
+    }
+  });
+});
+
+describe("renewalIntervalLabel (07 D133)", () => {
+  it.each([
+    ["d30", "every 30 days"],
+    ["m6", "every 6 months"],
+    ["y1", "every year"],
+  ] as const)("%s → %s", (termKey, label) => {
+    expect(renewalIntervalLabel(termKey)).toBe(label);
+  });
+});
+
+describe("priceWithBreakdown", () => {
+  it("is the total with the license and the service fee", () => {
+    expect(priceWithBreakdown(AGREED)).toBe(
+      "CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50)",
+    );
+  });
+
+  it("names every pill the gallery shows", () => {
+    expect(Object.values(RENEWAL_COPY.pills).map((p) => p.label)).toEqual([
+      "Auto-renew on",
+      "Price change waiting",
+      "Payment needed",
+      "Auto-renew off",
+      "Doesn't renew",
+      "Reserved for you",
+      "Ended",
+    ]);
+  });
+});

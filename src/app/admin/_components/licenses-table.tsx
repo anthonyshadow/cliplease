@@ -79,7 +79,11 @@ export const LICENSE_COLUMNS: readonly DataColumn<AdminLicenseRow>[] = [
     header: COLUMN.status,
     cell: (l) => {
       const pill = licenseStatusPill(l.status);
-      return <StatusPill tone={pill.tone}>{pill.label}</StatusPill>;
+      return (
+        <StatusPill tone={pill.tone} dot={pill.dot}>
+          {pill.label}
+        </StatusPill>
+      );
     },
   },
   {

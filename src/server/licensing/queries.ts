@@ -175,16 +175,17 @@ function creatorRequestOf(r: CreatorRow): CreatorRequest {
 }
 
 /**
- * The request a buyer link opens (03 §7.6), or null for a wrong key, an unknown id or anything malformed. A pure read:
- * nothing is asked of Stripe. The poster only while the video is public: the route answers anyone else with a 404.
- * Of auto-approve, only whether it may still run (07 D81): never the setting or the fallback instant.
+ * The request a buyer link opens (03 §7.6), or null for a wrong key, an unknown id or anything malformed, and for a
+ * renewal row (origin auto_renewal or manual_renewal), which lives on My licenses (01 §4.8; P17's follow-up). A pure
+ * read: nothing is asked of Stripe. The poster only while the video is public: the route answers anyone else with a
+ * 404. Of auto-approve, only whether it may still run (07 D81): never the setting or the fallback instant.
  */
 export async function getBuyerStatus(
   requestId: string,
   token: string,
 ): Promise<BuyerStatus | null> {
   const request = await findRequestForBuyer(requestId, token);
-  if (!request) return null;
+  if (request?.origin !== "checkout") return null;
   const [r] = await db
     .select(BUYER_FACTS)
     .from(licenseRequest)
