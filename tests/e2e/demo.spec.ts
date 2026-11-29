@@ -3,6 +3,7 @@ import {
   type Browser,
   type BrowserContextOptions,
   expect,
+  type Page,
   test,
 } from "@playwright/test";
 import {
@@ -47,6 +48,8 @@ import {
   optionTile,
   payButton,
   requestButton,
+  termsBox,
+  tickTerms,
 } from "./helpers/buyer";
 import {
   accountCard,
@@ -165,6 +168,15 @@ const ANY_WARNING = /Make sure it's the same video\.$/;
 const COUNTDOWN = /^Expires in 2 d 23 h$/;
 /** S7: a storage key's prefix, a signed URL's signature, the local driver's signed route. */
 const STORAGE_LEAKS = ["originals/", "X-Amz-Signature", "/api/dev/storage/"];
+
+/**
+ * Parks the creator's window on about:blank once its link prefetches have landed: WebKit leaves a body cut by the
+ * navigation unread and reports no failure, which S5 would count.
+ */
+async function park(page: Page) {
+  await page.waitForLoadState("networkidle");
+  await page.goto("about:blank");
+}
 
 /**
  * 01 §7's three windows, created in one place: the creator, signed out, at the project's own device, with the
@@ -560,10 +572,8 @@ test("S1: the 5-minute demo, 01 §7 steps 1–23 and 28–29, with the S5 and S7
   const requestId =
     await test.step("18 · J7 Your details and the terms, then the fake checkout's two lines and Pay CA$1,732.50", async () => {
       await fillDetails(buyer, { email: samEmail, licensee: E2E_LICENSEE });
-      const terms = buyer.getByRole("checkbox");
-      await terms.focus();
-      await terms.press("Space");
-      await expect(terms).toBeChecked();
+      await tickTerms(buyer);
+      await expect(termsBox(buyer)).toBeChecked();
       await expect(requestButton(buyer)).toHaveAccessibleName(
         LICENSE_PAGE_COPY.request(TOTAL),
       );
@@ -635,7 +645,7 @@ test("S1: the 5-minute demo, 01 §7 steps 1–23 and 28–29, with the S5 and S7
       const code = await issuedCode(inboxRow);
       await expectNoBareDollar(creator, "body");
       // Off the Inbox before its next refresh (WebKit cancels a refresh in flight).
-      await creator.goto("about:blank");
+      await park(creator);
       // The transfer runs after the approval's response (07 D74, D75): stored, of the license price, then History.
       const transfer = await expectMovementSucceeded(
         requestId,
@@ -652,7 +662,7 @@ test("S1: the 5-minute demo, 01 §7 steps 1–23 and 28–29, with the S5 and S7
         row.getByText(PAYOUT_LINE_COPY.paidOut, { exact: true }),
       ).toBeVisible();
       await expectNoBareDollar(creator, "body");
-      await creator.goto("about:blank");
+      await park(creator);
       return code;
     });
 
@@ -718,9 +728,8 @@ test("S1: the 5-minute demo, 01 §7 steps 1–23 and 28–29, with the S5 and S7
       row.getByText("Downloaded 2 times", { exact: true }),
     ).toBeVisible();
     await expectNoBareDollar(creator, "body");
-    // The creator's last page: parked, so none of its link prefetches is still loading when S5 closes the window
-    // (WebKit leaves such a body unread).
-    await creator.goto("about:blank");
+    // The creator's last page: parked, so none of its link prefetches is still loading when S5 closes the window.
+    await park(creator);
   });
 
   await test.step("23 · J10 /verify: Valid license, the licensee, Maya R. (@handle), the scope, UTC dates, the badge; no amount", async () => {

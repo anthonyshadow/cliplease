@@ -126,6 +126,37 @@ describe("licenseSummary (01 §4.7)", () => {
     expect(rows["You can"]).toEqual(rowsOf(PAID_WORLDWIDE)["You can"]);
   });
 
+  it("adds the Renewal row under Exclusivity while auto-renewal is on (04 §9.5; 07 D142)", () => {
+    const renewing = {
+      ...PAID_WORLDWIDE,
+      exclusive: true,
+      renewal: { totalCents: 519_750, currency: "cad", termKey: "y1" },
+    } as const;
+    expect(rowsOf(renewing)["You get"]).toEqual([
+      "Exclusivity — @maya won't license this video to anyone else, for any use or place, for 1 year from approval.",
+      "Renewal — Renews every year for CA$5,197.50 unless you turn it off. A higher price needs your OK.",
+    ]);
+    expect(
+      rowsOf({ ...renewing, renewal: { ...renewing.renewal, termKey: "d30" } })[
+        "You get"
+      ]?.[1],
+    ).toContain("Renews every 30 days for CA$5,197.50");
+  });
+
+  it("never shows the Renewal row without auto-renewal, or for a standard license", () => {
+    const renewal = {
+      totalCents: 519_750,
+      currency: "cad",
+      termKey: "y1",
+    } as const;
+    expect(
+      rowsOf({ ...PAID_WORLDWIDE, exclusive: true, renewal: null })["You get"],
+    ).toHaveLength(1);
+    expect(licenseSummary({ ...PAID_WORLDWIDE, renewal })).toEqual(
+      licenseSummary(PAID_WORLDWIDE),
+    );
+  });
+
   it("names the type in an exclusive heading and links the Exclusive licenses section", () => {
     const summary = licenseSummary({ ...PAID_WORLDWIDE, exclusive: true });
     expect(summary.heading).toBe(

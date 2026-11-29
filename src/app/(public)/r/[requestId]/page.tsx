@@ -117,6 +117,11 @@ export default async function RequestStatusPage(
           {COPY.exclusiveWaiting(request.handle, autoApproving)}
         </p>
       ) : null}
+      {(waiting || autoApproving) && request.autoRenewOptIn ? (
+        <p className="text-footnote text-ink-2">
+          {COPY.autoRenewPending(request.handle)}
+        </p>
+      ) : null}
       {VIEW_COPY[view].backLink ? (
         <Button asChild variant="secondary">
           <Link href={videoUrl(request.handle, request.slug)}>

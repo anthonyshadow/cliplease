@@ -15,6 +15,7 @@ import { MAX_TOTAL_CENTS } from "../pricing/presets";
 import {
   chosenMultipliers,
   defaultSelection,
+  isAutoRenewEligible,
   licenseDeltaCents,
   licenseLineLabel,
   licenseTypeOptions,
@@ -23,6 +24,7 @@ import {
   repairSelection,
   type Selection,
   scopeLabel,
+  selectionKey,
   selectLicenseType,
   type TileKeys,
   termMovedMessage,
@@ -893,5 +895,46 @@ describe("scopeLabel and territoryInSentence", () => {
     expect(territoryInSentence("country", null)).toBe("one country");
     expect(territoryInSentence("region", null)).toBe("one region");
     expect(territoryInSentence("worldwide", null)).toBe("any country");
+  });
+});
+
+describe("auto-renewal eligibility and the tick's key (07 D114, D133)", () => {
+  const base = {
+    use: "paid_social",
+    term: "y1",
+    territory: "worldwide",
+    territoryCode: null,
+    exclusive: true,
+  } as const;
+
+  it.each(["d30", "m6", "y1"] as const)("Exclusive + %s can renew", (term) => {
+    expect(isAutoRenewEligible({ ...base, term })).toBe(true);
+  });
+
+  it.each(["d30", "m6", "y1", "perpetual"] as const)(
+    "Standard + %s can't",
+    (term) => {
+      expect(isAutoRenewEligible({ ...base, term, exclusive: false })).toBe(
+        false,
+      );
+    },
+  );
+
+  it("can't for an Exclusive left on Perpetual", () => {
+    expect(isAutoRenewEligible({ ...base, term: "perpetual" })).toBe(false);
+  });
+
+  it("changes with every field, so any change unticks the box", () => {
+    const key = selectionKey(base);
+    expect(selectionKey({ ...base })).toBe(key);
+    for (const change of [
+      { use: "organic_social" },
+      { term: "m6" },
+      { territory: "country", territoryCode: "US" },
+      { territoryCode: "CA" },
+      { exclusive: false },
+    ] as const) {
+      expect(selectionKey({ ...base, ...change })).not.toBe(key);
+    }
   });
 });

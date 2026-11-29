@@ -29,6 +29,7 @@ const demoForm = (videoId: string): FormData =>
     videoId,
     territoryCode: "",
     exclusive: "false",
+    autoRenew: "false",
     acceptTerms: "on",
     submissionId: randomUUID(),
     expectedTotalCents: String(DEMO_REQUEST.expectedTotalCents),

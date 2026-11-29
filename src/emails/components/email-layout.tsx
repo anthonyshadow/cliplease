@@ -33,7 +33,8 @@ export function EmailLayout({
   footerLines = [],
 }: {
   headline: string;
-  paragraphs: readonly string[];
+  /** Text, or text with a link (license-approved's renewal links). */
+  paragraphs: readonly ReactNode[];
   context: readonly string[];
   button: { label: string; url: string };
   audience: EmailAudience;
@@ -48,9 +49,10 @@ export function EmailLayout({
           <Heading as="h1" style={s.heading}>
             {headline}
           </Heading>
-          {paragraphs.map((text) => (
-            <Text key={text} style={s.paragraph}>
-              {text}
+          {paragraphs.map((paragraph, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list, never reordered
+            <Text key={i} style={s.paragraph}>
+              {paragraph}
             </Text>
           ))}
           <Section style={{ margin: "12px 0 24px" }}>

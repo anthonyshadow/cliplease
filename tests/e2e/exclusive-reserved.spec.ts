@@ -21,6 +21,7 @@ import {
   optionTile,
   radio,
   requestButton,
+  tickTerms,
 } from "./helpers/buyer";
 import { holdClock, holdReady } from "./helpers/checkout-hold";
 import { collectConsoleErrors } from "./helpers/console";
@@ -67,13 +68,6 @@ const TERM_MOVED_TO_6_MONTHS =
 /** The polite line in the License type group, read after a move. */
 const termMoved = (page: Page) =>
   licenseTypeGroup(page).locator('[aria-live="polite"]');
-
-/** Ticks the terms by keyboard, as a buyer who has filled in the details. */
-async function tickTerms(page: Page) {
-  const terms = page.getByRole("checkbox");
-  await terms.focus();
-  await terms.press("Space");
-}
 
 /** "Exclusive request. If you approve, no one else can license this video until 20 Nov 2027." */
 const APPROVE_LINE =

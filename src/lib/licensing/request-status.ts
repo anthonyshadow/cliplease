@@ -52,6 +52,9 @@ export const REQUEST_STATUS_COPY = {
    */
   exclusiveWaiting: (handle: string, autoApproving: boolean) =>
     autoApproving ? "Exclusive request." : exclusiveWhileDeciding(handle),
+  /** An opted-in request while it waits (07 D114; 05 §4.3 callout 11): /r and request-received, after the exclusive line. */
+  autoRenewPending: (handle: string) =>
+    `Auto-renewal will be on once @${handle} approves.`,
   /** 05 §4.3 callouts 8–9 (proposed): /r while the automatic approval runs; no deadline. */
   autoApprovingBody: (handle: string, total: string) =>
     sentences(

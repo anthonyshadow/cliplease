@@ -6,6 +6,7 @@ import { creatorProfile, licenseRequest, video } from "@/db/schema";
 import type { LicenseRequest, NewLicenseRequest } from "@/db/schema/types";
 import type {
   Currency,
+  RenewableTermKey,
   SocialProviderId,
   VideoStatus,
 } from "@/lib/domain/values";
@@ -20,6 +21,7 @@ import {
   chosenMultipliers,
   exclusiveBpsOf,
   feeTerms,
+  isAutoRenewEligible,
   licenseLineLabel,
   quoteFor,
   scopeLabel,
@@ -35,12 +37,18 @@ import {
   HOLD_TOO_SHORT_MS,
 } from "@/lib/payments/expires-at";
 import { isExclusiveTermKey } from "@/lib/pricing/exclusive";
+import { RENEWAL_TERMS_VERSION } from "@/lib/renewals/constants";
+import {
+  buildRenewalConsentLine,
+  estimateRenewalDate,
+} from "@/lib/renewals/opt-in";
 import type { StartCheckoutInput } from "@/lib/validation/checkout";
 import { normalizeEmail } from "@/lib/validation/email";
 import { normalizeTimeZone } from "@/lib/validation/time-zone";
 import { writeAudit } from "../audit";
 import { type Actor, LAZY, WEBHOOK } from "../auth/actor";
-import { enabledCurrencies, env } from "../env";
+import type { SessionUser } from "../auth/session";
+import { appHost, enabledCurrencies, env } from "../env";
 import { errorName, logEvent } from "../log";
 import {
   type CancelReason,
@@ -61,6 +69,8 @@ import {
   VIDEO_PRICING_COLUMNS,
   videoPricingOf,
 } from "../pricing/rate-card";
+import { detachSavedCard } from "../renewals/auto-renew";
+import { recordRenewalConsent } from "../renewals/consent";
 import type { RequestContext } from "../request-context";
 import { enabledPlatforms } from "../social/registry";
 import { findRequestForBuyer, generateBuyerToken } from "../tokens/buyer-token";
@@ -111,8 +121,15 @@ export type CreateLicenseRequestResult =
         | "over_max"
         | "checkout_failed"
         | "already_submitted"
+        | "auto_renew_not_allowed"
+        | "auth_required"
         | AvailabilityRefusal;
     };
+
+/** Where a checkout comes from: the client's evidence, and the signed-in user an auto-renewal opt-in needs (07 D114). */
+export type CheckoutContext = RequestContext & {
+  sessionUser: SessionUser | null;
+};
 
 type Refusal = Extract<CreateLicenseRequestResult, { ok: false }>;
 
@@ -191,7 +208,7 @@ function priceRequest(
  */
 export async function createLicenseRequest(
   i: StartCheckoutInput,
-  ctx: RequestContext,
+  ctx: CheckoutContext,
   platforms: readonly SocialProviderId[] = enabledPlatforms(),
 ): Promise<CreateLicenseRequestResult> {
   const [row] = await db
@@ -211,6 +228,9 @@ export async function createLicenseRequest(
   if (i.exclusive && !isExclusiveTermKey(i.termKey)) {
     return { ok: false, reason: "option_disabled" };
   }
+  // The opt-in (07 D114, D133): exclusive only, and a session for the buyer's own email; refused before any write.
+  const renewal = i.autoRenew ? optIn(i, ctx.sessionUser) : null;
+  if (renewal && "ok" in renewal) return renewal;
   const options = effectiveOptions(
     await getRateCard(row.creatorId),
     videoPricingOf(row),
@@ -245,12 +265,13 @@ export async function createLicenseRequest(
     territoryKey: i.territoryKey,
     territoryCode: i.territoryCode,
     exclusive: i.exclusive,
+    autoRenewOptIn: i.autoRenew,
     termsVersion: i.termsVersion,
     termsAcceptedIp: ctx.ip,
     termsAcceptedUserAgent: ctx.userAgent,
     checkoutSubmissionId: i.submissionId,
   };
-  const saved = await saveRequest(i, values, currency);
+  const saved = await saveRequest(i, values, currency, renewal);
   if (saved.kind === "existing") return resubmitted(saved.request, values);
   if (saved.kind === "refused") return saved.result;
 
@@ -270,6 +291,16 @@ export async function createLicenseRequest(
         exclusive: i.exclusive,
       }),
       checkoutExpiresAt: saved.checkoutExpiresAt,
+      saveCardForRenewal: renewal !== null,
+      renewalConsentLine: renewal
+        ? buildRenewalConsentLine({
+            totalCents: saved.columns.amountTotalCents,
+            currency,
+            renewalDate: renewal.renewalDate,
+            termKey: renewal.termKey,
+            appHost: appHost(),
+          })
+        : null,
     });
   } catch (error) {
     logEvent("warn", "license_request.checkout_failed", {
@@ -291,6 +322,32 @@ export async function createLicenseRequest(
     .returning({ id: licenseRequest.id });
   if (!stored) return { ok: false, reason: "checkout_failed" };
   return { ok: true, checkoutUrl: session.url };
+}
+
+/** An opt-in that may go ahead: who consents, and the renewal date it shows (the term's estimated end, 07 D134). */
+type OptIn = {
+  userId: string;
+  termKey: RenewableTermKey;
+  renewalDate: Date;
+};
+
+/** The opt-in's refusal (07 D114, D133; the page's own rule), or what its consent records; `now` read once per request. */
+function optIn(
+  i: StartCheckoutInput,
+  user: SessionUser | null,
+): Refusal | OptIn {
+  const choice = { exclusive: i.exclusive, term: i.termKey };
+  if (!isAutoRenewEligible(choice)) {
+    return { ok: false, reason: "auto_renew_not_allowed" };
+  }
+  if (!user || normalizeEmail(user.email) !== normalizeEmail(i.buyerEmail)) {
+    return { ok: false, reason: "auth_required" };
+  }
+  return {
+    userId: user.id,
+    termKey: choice.term,
+    renewalDate: estimateRenewalDate(new Date(), choice.term),
+  };
 }
 
 /**
@@ -328,6 +385,7 @@ async function saveRequest(
   i: StartCheckoutInput,
   values: NewRequest,
   currency: Currency,
+  renewal: OptIn | null,
 ): Promise<
   | { kind: "created"; checkoutExpiresAt: Date; columns: PricedColumns }
   | { kind: "existing"; request: LicenseRequest }
@@ -410,6 +468,26 @@ async function saveRequest(
           data: { videoId: values.videoId, creatorId: values.creatorId },
         },
       );
+      // The opt-in's consent (07 D114; 03 T1): the server's quote, which is what the page showed (else price_changed).
+      if (renewal) {
+        await recordRenewalConsent(tx, {
+          kind: "auto_renew_on",
+          textVersion: RENEWAL_TERMS_VERSION,
+          renewalPlanId: null,
+          licenseRequestId: inserted.id,
+          renewalPriceProposalId: null,
+          currency,
+          shownLicensePriceCents: columns.licensePriceCents,
+          shownPlatformFeeCents: columns.platformFeeCents,
+          shownAmountTotalCents: columns.amountTotalCents,
+          shownRenewalDate: renewal.renewalDate,
+          userId: renewal.userId,
+          ip: values.termsAcceptedIp ?? null,
+          userAgent: values.termsAcceptedUserAgent ?? null,
+          stripeCheckoutSessionId: null,
+          cardLast4: null,
+        });
+      }
       return {
         kind: "created",
         checkoutExpiresAt: inserted.checkoutExpiresAt,
@@ -440,6 +518,7 @@ const RESUBMIT_KEYS = [
   "territoryKey",
   "territoryCode",
   "exclusive",
+  "autoRenewOptIn",
 ] as const;
 
 /**
@@ -522,7 +601,13 @@ export async function markAuthorized(
     platforms,
   );
   runEffects(result.effects);
-  if (result.changed && reason) await releaseHold(result.row, reason, actor);
+  if (result.changed && reason) {
+    await releaseHold(result.row, reason, actor);
+    // After the cancel: an abandoned opt-in's saved card goes too (07 D115; 03 T3).
+    if (result.row.autoRenewOptIn) {
+      afterResponse(() => detachSavedCard({ requestId: result.row.id }));
+    }
+  }
   if (
     result.changed &&
     result.to === "awaiting_approval" &&
@@ -930,6 +1015,8 @@ async function decideAuthorization(
         authorizedAt,
         captureBefore: auth.captureBefore,
         expiresAt,
+        // The opt-in's Customer, which every renewal of the chain charges (07 D115).
+        ...(row.autoRenewOptIn ? { stripeCustomerId: auth.customerId } : {}),
       };
       const result = await applyTransition(
         tx,

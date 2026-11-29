@@ -6,6 +6,7 @@ import type { LicenseRequest, NewLicenseRequest } from "@/db/schema/types";
 import { isOneOf, type LicenseRequestStatus } from "@/lib/domain/values";
 import {
   type LicenseRequestEvent,
+  NOT_CHARGED,
   nextStatus,
   RENEWAL_CANCELED_REASONS,
   RENEWAL_FAILED_REASONS,
@@ -23,6 +24,8 @@ import { licenseApprovedSubject } from "../email/subjects";
 import { errorName, logEvent } from "../log";
 import { cancel, getAuthorization } from "../payments";
 import type { StripeCallOutcome } from "../payments/driver";
+import { detachSavedCard } from "../renewals/auto-renew";
+import type { SavedCardForPlan } from "../renewals/plan";
 import {
   assertStillLicensable,
   declineReasonFor,
@@ -81,6 +84,7 @@ export type LicenseRequestPatch = Pick<
   | "expiredAt"
   | "captureFailedAt"
   | "statusReason"
+  | "stripeCustomerId"
   | "renewalClosedAt"
   | "renewalLastDeclineCode"
   | "renewalNextAttemptAt"
@@ -113,6 +117,9 @@ function patchProblem(
   event: LicenseRequestEvent,
   patch: Partial<LicenseRequestPatch>,
 ): string | null {
+  if (event !== "authorized" && patch.stripeCustomerId !== undefined) {
+    return "only an authorization stores the Customer";
+  }
   switch (event) {
     case "captured":
       if (!patch.approvedAt) return "needs approvedAt";
@@ -241,6 +248,7 @@ export async function applyTransition(
       expiredAt: patch.expiredAt,
       captureFailedAt: patch.captureFailedAt,
       statusReason: patch.statusReason,
+      stripeCustomerId: patch.stripeCustomerId,
       renewalClosedAt: patch.renewalClosedAt,
       renewalLastDeclineCode: patch.renewalLastDeclineCode,
       renewalNextAttemptAt: patch.renewalNextAttemptAt,
@@ -607,14 +615,6 @@ export async function reconcileIfStuck(
 /** What reconcileFromStripe did: wrote an ending, released the caller's claim, or nothing. */
 export type ReconcileOutcome = "finished" | "released" | "unchanged";
 
-/** Endings that never charge: Stripe saying a PaymentIntent of theirs succeeded is money moved late (OQ-12). */
-const NOT_CHARGED: ReadonlySet<LicenseRequestStatus> = new Set([
-  "declined",
-  "expired",
-  "capture_failed",
-  "abandoned",
-]);
-
 /**
  * Reads the request's PaymentIntent and makes the row agree with it (07 D25): after every non-ok capture or cancel, for
  * stuck claims, and for payment_intent.succeeded. `succeeded` on a waiting request → T5 (finishCapture), whatever was
@@ -652,7 +652,12 @@ export async function reconcileFromStripe(
   switch (pi.status) {
     case "succeeded":
       if (waiting) {
-        const done = await finishCapture(requestId, { claim, actor });
+        // The authorization just read carries an opt-in's saved card (07 D115).
+        const done = await finishCapture(requestId, {
+          claim,
+          actor,
+          saved: pi,
+        });
         return done ? "finished" : "unchanged";
       }
       if (row.status === "approved") scheduleCreatorTransfer(requestId, actor);
@@ -762,13 +767,25 @@ async function lockHeld(
  */
 export async function finishCapture(
   requestId: string,
-  { claim, actor }: { claim: PaymentClaim | null; actor: Actor },
+  {
+    claim,
+    actor,
+    saved = null,
+  }: {
+    claim: PaymentClaim | null;
+    actor: Actor;
+    /** An auto-renewal opt-in's saved card, read from the authorization before the transaction (07 D114, D115). */
+    saved?: SavedCardForPlan | null;
+  },
 ): Promise<{ licenseCode: string } | null> {
   const startsAt = claim?.action === "capture" ? claim.claimedAt : new Date();
   const finished = await db
     .transaction(async (tx) => {
       if (!(await lockHeld(tx, requestId, claim))) return null;
-      const issued = await issueLicense(tx, requestId, startsAt, { actor });
+      const issued = await issueLicense(tx, requestId, startsAt, {
+        actor,
+        saved,
+      });
       const result = await applyTransition(
         tx,
         requestId,
@@ -836,8 +853,8 @@ export function canceledEventFor(
  * exclusive_conflict, else `declineReason` or creator); an expiry, expired (deadline); a capture, capture_failed
  * (`statusReason`, else pi_canceled_during_capture); no claim, expired (hold_released). A decline that ends as
  * exclusive_conflict is audited `license_request.exclusive_conflict` in the same transaction, the admin Events flag (07
- * D127). Every ending of a waiting request that isn't an approval goes through here, so later work hooks in once
- * (P22c's saved card). Null when another actor resolved the request first.
+ * D127). Every ending of a waiting request that isn't an approval goes through here, so an opted-in request's saved
+ * card is detached once, after the commit (P22c). Null when another actor resolved the request first.
  */
 export async function finishCanceled(
   requestId: string,
@@ -878,6 +895,10 @@ export async function finishCanceled(
   if (!result) return null;
   if (!result.changed) throw new Error("finishCanceled: no transition");
   runEffects(result.effects);
+  // The hold is canceled by now: an opted-in request's saved card goes too (07 D115; 03 T7–T10, T14).
+  if (result.row.autoRenewOptIn) {
+    afterResponse(() => detachSavedCard({ requestId }));
+  }
   return result;
 }
 

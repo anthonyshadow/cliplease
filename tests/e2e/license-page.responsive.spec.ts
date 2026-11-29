@@ -19,9 +19,12 @@ import {
   openSuccessUrl,
   optionTile,
   radio,
+  renewalBox,
   requestButton,
   requestDemoLicense,
   requestWithStaleTotal,
+  sendCodeButton,
+  tickTerms,
 } from "./helpers/buyer";
 import {
   extendButton,
@@ -54,6 +57,7 @@ import {
   pressAndSettleIn,
   pressLocator,
 } from "./helpers/press";
+import { uniqueEmail } from "./helpers/sign-in";
 import { cleanCreatedVideos } from "./helpers/videos";
 
 // G.6 for the license page (P15; 05 §1.6 S01; 07 D145–D149, D153, D154) on all four projects, logged out at each
@@ -67,7 +71,8 @@ import { cleanCreatedVideos } from "./helpers/videos";
 // finishing checkout and waiting for the creator, a handle long enough to need wrapping at 320 px. P19f (07 D110; owner
 // answers Q-169, Q-176): the License type tiles filling their group, open and with Exclusive chosen; a reserved page with
 // no bar, its notice under the poster below 1024 and first in the right column from 1024; the Exclusive tile off while a
-// standard license runs; and the fake checkout's clock and Extend in the reading column.
+// standard license runs; and the fake checkout's clock and Extend in the reading column. P22c (07 D148, D154): the
+// auto-renewal box and its code step filling the option column, the focused code field clear of the PriceBar.
 test.use({ reducedMotion: "reduce" });
 test.afterEach(cleanCreatedVideos);
 
@@ -230,9 +235,7 @@ test("G.6, 07 D145, D148: the license page's banner and pending states, the fake
   await hydrated(buyer);
   await chooseDemoSelection(buyer);
   await fillDetails(buyer);
-  const terms = buyer.getByRole("checkbox");
-  await terms.focus();
-  await terms.press("Space");
+  await tickTerms(buyer);
   const bar = buyer.locator("[data-pricebar]");
   const button = requestButton(buyer);
 
@@ -456,6 +459,77 @@ test("G.6, 07 D110, D148, owner answer Q-169: the License type tiles on an open 
     await buyer.evaluate(() => window.scrollTo(0, 0));
     await expect(availabilityNotice(buyer)).toBeInViewport();
   }
+
+  await context.close();
+  expect(errors).toEqual([]);
+  expect(creatorErrors).toEqual([]);
+});
+
+test("G.6, 07 D148, D154: the auto-renewal box and its code step fill the option column, and the focused code field stays clear of the PriceBar, at every tier", async ({
+  page,
+  browser,
+  baseURL,
+}, testInfo) => {
+  test.setTimeout(600_000);
+  const creatorErrors = collectConsoleErrors(page);
+  const { shareUrl } = await publishDemoVideo(page);
+  await offerExclusive(page);
+  const context = await browser.newContext({ baseURL });
+  const buyer = await context.newPage();
+  const errors = collectConsoleErrors(buyer);
+  await buyer.goto(shareUrl);
+  await hydrated(buyer);
+
+  // Exclusive + 1 year, the box ticked and a code sent: InlineEmailCode at its Code step (no code entered).
+  await chooseDemoSelection(buyer);
+  await choose(buyer, "exclusive", "true");
+  await fillDetails(buyer, { email: uniqueEmail(testInfo, "buyer") });
+  await renewalBox(buyer).check();
+  await sendCodeButton(buyer).click();
+  const code = buyer.getByLabel("6-digit code", { exact: true });
+  await expect(code).toBeFocused();
+
+  const side = buyer.locator("[data-license-side]");
+  const columns = side.locator("..");
+  const poster = side.locator("img");
+  const optIn = buyer.locator("[data-renewal-opt-in]");
+  const group = licenseTypeGroup(buyer);
+  const bar = buyer.locator("[data-pricebar]");
+  await atEveryWidth(buyer, testInfo, async ({ width }) => {
+    await expectNoHorizontalScroll(buyer);
+    await expectNoBareDollar(buyer);
+    // The box and its text span the option column, as the License type group does; the code step stays inside it.
+    await expectFullWidth(optIn, group);
+    await expectInside(code, optIn);
+    for (const control of [
+      buyer.getByRole("button", { name: "Confirm", exact: true }),
+      buyer.getByRole("button", { name: "Use a different email" }),
+    ]) {
+      await expectInside(control, optIn);
+      await expectTouchTarget(control);
+    }
+    if (width < TIERS.desktop) {
+      await expectWithinCap(columns, 640);
+    } else {
+      await expectLeftOf(poster, optIn);
+      await expectInside(optIn, columns);
+    }
+    // Focus moved to the field lands clear of the bar: above it below 1024 (fixed at the bottom), below it from 1024.
+    await code.evaluate((el) => (el as HTMLElement).blur());
+    await buyer.evaluate((desktop) => {
+      window.scrollTo(0, desktop ? document.documentElement.scrollHeight : 0);
+    }, width >= TIERS.desktop);
+    await code.focus();
+    // WebKit can scroll a moment after focus() returns: wait for the field to settle.
+    await expect
+      .poll(async () => {
+        const [field, barBox] = await Promise.all([boxOf(code), boxOf(bar)]);
+        return width < TIERS.desktop
+          ? field.bottom <= barBox.top
+          : field.top >= barBox.bottom;
+      })
+      .toBe(true);
+  });
 
   await context.close();
   expect(errors).toEqual([]);

@@ -32,7 +32,8 @@ export const maxDuration = 60;
 
 /**
  * S28, the fake driver's checkout (05 §10; 07 D35), development and test only: the request's snapshot laid out like
- * Stripe's two line items, the unpaid hold's clock with Pay under it, then Cancel and Let it expire (02 §5.8), which stay
+ * Stripe's two line items (and, for an auto-renewal opt-in, its submit line under the total, 07 D142), the unpaid hold's
+ * clock with Pay under it, then Cancel and Let it expire (02 §5.8), which stay
  * whatever the clock says (owner answer Q-176). 05 §10 draws no NavBar, so the page brings its own <main> in the reading
  * column. A request past checkout goes to its /r page. Like Stripe's, these three buttons show no pending label: each
  * answers with a redirect.
@@ -78,6 +79,11 @@ export default async function FakeCheckoutPage({
             </div>
           ))}
         </dl>
+        {checkout.renewalConsentLine ? (
+          <p className="text-footnote text-ink-2 tabular-nums">
+            {checkout.renewalConsentLine}
+          </p>
+        ) : null}
         <CheckoutHoldClock
           holdUntil={checkout.holdUntil.toISOString()}
           sessionEndsAt={checkout.sessionEndsAt.toISOString()}

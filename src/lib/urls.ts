@@ -50,3 +50,6 @@ export const myLicenseDownloadFailedPath = (licenseId: string) =>
 
 /** A license's public record (02 §4.1; P20). */
 export const verifyPath = (code: string) => `/verify/${code}`;
+
+/** The Terms' "Exclusive licenses and auto-renewal" section (07 D113, D142): the opt-in's and the emails' Renewal terms. */
+export const renewalTermsPath = "/legal/terms#auto-renewal";

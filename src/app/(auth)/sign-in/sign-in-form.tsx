@@ -12,16 +12,16 @@ import {
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { INLINE_LINK } from "@/components/ui/inline-link";
+import { MaskedAddress } from "@/components/ui/masked-address";
 import { PRIMARY_WIDTH } from "@/components/ui/primary-width";
 import { TextField } from "@/components/ui/text-field";
+import { useResendTimer } from "@/components/ui/use-resend-timer";
 import { authClient } from "@/lib/auth-client";
 import { MY_LICENSES_COPY } from "@/lib/licensing/my-licenses-copy";
 import {
   FORM_LEVEL_ERRORS,
   isBuyerSignIn,
-  maskEmail,
   normalizeOtpInput,
-  OTP_RESEND_DELAY_MS,
   SIGN_IN_COPY,
   type SignInErrorKey,
   shouldAutoSubmit,
@@ -66,21 +66,6 @@ function failureViews(failure: Failure | null) {
 }
 
 /**
- * "m…@domain." as one block on its own line when it fits. The ellipsis is a line-break opportunity, so "m…@" is kept
- * together; a domain wider than the column still wraps (07 D153).
- */
-function MaskedAddress({ email }: { email: string }) {
-  const masked = maskEmail(email);
-  const at = masked.indexOf("@") + 1;
-  return (
-    <span className="inline-block max-w-full">
-      <span className="whitespace-nowrap">{masked.slice(0, at)}</span>
-      {masked.slice(at)}.
-    </span>
-  );
-}
-
-/**
  * S10 (05 §5.1): step 1 asks for the email, step 2 for the 6-digit code. Enter submits each step. Six digits that arrive
  * in one change (paste, autofill) submit once by themselves; typing keeps the Sign in button in control. On success, a
  * full navigation back to /sign-in with the same `next` (none when it is null), whose server render sends the session on
@@ -99,9 +84,7 @@ export function SignInForm({
   const [code, setCode] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
   const [pending, setPending] = useState<"send" | "verify" | null>(null);
-  // Codes sent so far, and the send whose 30 s have passed: "Send a new code" shows 30 s after the latest send (01 J1.1).
-  const [sends, setSends] = useState(0);
-  const [resendReadyFor, setResendReadyFor] = useState(0);
+  const resendTimer = useResendTimer();
   // Bumped to move focus to the step's field after the next render: on a step change and on every failure.
   const [focusTick, setFocusTick] = useState(0);
   const fieldRef = useRef<HTMLInputElement>(null); // the step's one field
@@ -109,16 +92,6 @@ export function SignInForm({
   const lastTried = useRef<string | null>(null);
   const leaving = useRef(false);
   const codeHintId = useId();
-  const canResend = sends > 0 && resendReadyFor === sends;
-
-  useEffect(() => {
-    if (sends === 0) return;
-    const timer = setTimeout(
-      () => setResendReadyFor(sends),
-      OTP_RESEND_DELAY_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [sends]);
 
   useEffect(() => {
     if (focusTick > 0) fieldRef.current?.focus();
@@ -160,7 +133,7 @@ export function SignInForm({
       }
       setCode("");
       lastTried.current = null;
-      setSends((count) => count + 1);
+      resendTimer.sent();
       return true;
     } catch {
       fail(networkFailure());
@@ -333,7 +306,7 @@ export function SignInForm({
         Sign in
       </Button>
       <div className="flex flex-col items-start gap-1">
-        {canResend ? (
+        {resendTimer.canResend ? (
           <Button
             variant="tertiary"
             className="px-0"

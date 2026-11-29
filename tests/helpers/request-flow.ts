@@ -12,19 +12,20 @@ import { StartCheckoutSchema } from "../../src/lib/validation/checkout";
 import { type Actor, WEBHOOK } from "../../src/server/auth/actor";
 import { approveLicenseRequest } from "../../src/server/licensing/approve";
 import {
+  type CheckoutContext,
   createLicenseRequest,
   markAuthorized,
 } from "../../src/server/licensing/requests";
 import { saveRateCard } from "../../src/server/pricing/rate-card";
-import type { RequestContext } from "../../src/server/request-context";
 import { approvingCreatorWithVideo } from "./approval-fixtures";
 import { DEMO_REQUEST } from "./checkout-fixtures";
 import { requestRow } from "./factories";
 import { cardWith } from "./rate-card-fixtures";
 
-export const REQUEST_CTX: RequestContext = {
+export const REQUEST_CTX: CheckoutContext = {
   ip: "203.0.113.7",
   userAgent: "Mozilla/5.0 (test)",
+  sessionUser: null,
 };
 
 /** The J4.7 quote at the rate card's CA$150, standard: CA$1,575.00 + CA$157.50 = CA$1,732.50. */
@@ -63,9 +64,10 @@ export const checkoutInput = (
 export async function requested(
   videoId: string,
   change: Record<string, unknown> = {},
+  ctx: CheckoutContext = REQUEST_CTX,
 ): Promise<LicenseRequest> {
   const input = checkoutInput(videoId, change);
-  const result = await createLicenseRequest(input, REQUEST_CTX);
+  const result = await createLicenseRequest(input, ctx);
   if (!result.ok) throw new Error(`refused: ${result.reason}`);
   const [row] = await db
     .select()

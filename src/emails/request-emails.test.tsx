@@ -32,6 +32,7 @@ const received: RequestReceivedProps = {
   timeZone: "America/New_York",
   autoApprove: false,
   exclusive: false,
+  autoRenewOptIn: false,
   url: BUYER_URL,
 };
 const requestNew: RequestNewProps = {
@@ -126,6 +127,32 @@ describe("request-received (05 §8, to the buyer)", () => {
       "First snow",
     ]);
     expect(text).not.toContain("no one else can request");
+  });
+
+  it.each([false, true])(
+    "an opted-in request adds the auto-renewal line after the exclusive one (auto-approve %s; 07 D114)",
+    async (autoApprove) => {
+      const { text } = await renderEmail(
+        <RequestReceived
+          {...received}
+          exclusive
+          autoRenewOptIn
+          autoApprove={autoApprove}
+        />,
+      );
+      expectInARow(text, [
+        autoApprove ? "Exclusive request." : EXCLUSIVE_WHILE_DECIDING,
+        "Auto-renewal will be on once @maya approves.",
+        "First snow",
+      ]);
+    },
+  );
+
+  it("a request that didn't opt in has no auto-renewal line", async () => {
+    const { text } = await renderEmail(
+      <RequestReceived {...received} exclusive />,
+    );
+    expect(text).not.toContain("Auto-renewal");
   });
 
   it.each([false, true])(

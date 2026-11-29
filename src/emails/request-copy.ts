@@ -35,6 +35,8 @@ export const REQUEST_EMAIL_COPY = {
     ),
   /** Owner answer Q-173: request-received's line for an exclusive request; with auto-approve on, only its kind (as /r). */
   exclusiveReceived: REQUEST_STATUS_COPY.exclusiveWaiting,
+  /** An opted-in request's line after it, in both wordings (07 D114): /r's, word for word. */
+  autoRenewReceived: REQUEST_STATUS_COPY.autoRenewPending,
   /** license-approved (05 §8): the subject names the code, never a link or key (07 D34). */
   approvedSubject: (code: string) => `Approved: your license ${code} is ready`,
   /** /r's approved sentence, word for word (01 §4.8). */

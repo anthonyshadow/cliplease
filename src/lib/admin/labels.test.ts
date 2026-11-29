@@ -24,7 +24,7 @@ describe("isAdminEventFlag (05 §7; design §4.9)", () => {
     expect(isAdminEventFlag(action)).toBe(true);
   });
 
-  it("has P21's six flags, the three the code also writes, and P21b's refund and take-back failures", () => {
+  it("has P21's six flags, the three the code also writes, P21b's refund and take-back failures, and P22c's failed card detach", () => {
     expect(ADMIN_EVENT_FLAGS).toEqual([
       "license_request.money_moved_late",
       "license_request.cancel_failed",
@@ -37,6 +37,7 @@ describe("isAdminEventFlag (05 §7; design §4.9)", () => {
       "connect.negative_balance_debits_failed",
       "license.refund_failed",
       "license.reversal_failed",
+      "renewal_plan.pm_detach_failed",
     ]);
   });
 

@@ -22,6 +22,7 @@ import {
   requestButton,
   requestDemoLicense,
   requestWithStaleTotal,
+  termsBox,
 } from "./helpers/buyer";
 import { holdReady } from "./helpers/checkout-hold";
 import { collectConsoleErrors, type ExpectedFailure } from "./helpers/console";
@@ -220,7 +221,7 @@ test("J6.4, J7.1–J7.6, J7.20, J7.21: a logged-out buyer sees the video, who ow
       return field.bottom <= barBox.top + 0.5;
     })
     .toBe(true);
-  const terms = buyer.getByRole("checkbox");
+  const terms = termsBox(buyer);
   await terms.scrollIntoViewIfNeeded();
   if (isMobile) await terms.tap();
   else await terms.click();
@@ -376,7 +377,7 @@ test("J7.7–J7.13: Request license validates on press, prices on the server, op
   // Checked on press: the unticked terms take focus, with their inline error.
   await chooseDemoSelection(buyer);
   await fillDetails(buyer);
-  const terms = buyer.getByRole("checkbox");
+  const terms = termsBox(buyer);
   await pressLocator(button);
   await expect(terms).toBeFocused();
   await expect(

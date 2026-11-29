@@ -16,6 +16,8 @@ export type RequestReceivedProps = {
   autoApprove: boolean;
   /** An exclusive request: adds its line under the body (owner answer Q-173). */
   exclusive: boolean;
+  /** The buyer turned on auto-renewal (07 D114): adds its line after the exclusive one. */
+  autoRenewOptIn: boolean;
   /** The buyer's /r link, with its key: never logged. */
   url: string;
 };
@@ -32,6 +34,7 @@ export function RequestReceived(p: RequestReceivedProps) {
       paragraphs={[
         body(p.handle, total, deadline),
         p.exclusive ? COPY.exclusiveReceived(p.handle, p.autoApprove) : null,
+        p.autoRenewOptIn ? COPY.autoRenewReceived(p.handle) : null,
       ].filter((paragraph) => paragraph !== null)}
       context={[p.title, p.scope]}
       button={{ label: COPY.seeRequestStatus, url: p.url }}

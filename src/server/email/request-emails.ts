@@ -50,6 +50,7 @@ export async function requestEmailFacts(
       territoryKey: licenseRequest.territoryKey,
       territoryCode: licenseRequest.territoryCode,
       exclusive: licenseRequest.exclusive,
+      autoRenewOptIn: licenseRequest.autoRenewOptIn,
       licensePriceCents: licenseRequest.licensePriceCents,
       amountTotalCents: licenseRequest.amountTotalCents,
       currency: licenseRequest.currency,
@@ -145,6 +146,7 @@ export async function composeRequestEmail(
           timeZone: f.buyerTimeZone,
           autoApprove: f.autoApprove,
           exclusive: f.exclusive,
+          autoRenewOptIn: f.autoRenewOptIn,
           url: `${env.APP_URL}${requestStatusPath(f.id, revealBuyerToken(f))}`,
         }),
       };

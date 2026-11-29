@@ -59,8 +59,9 @@ const FACTS = {
   // displayStatus's and isAutoApproving's (07 D81): never mapped into the shared DTO as they are.
   autoApprove: licenseRequest.autoApprove,
   autoApproveFallbackAt: licenseRequest.autoApproveFallbackAt,
-  // An exclusive request (07 D111): the creator's tag, /r's waiting line (owner answer Q-178).
+  // An exclusive request (07 D111): the creator's tag, /r's waiting line (owner answer Q-178); and its opt-in (07 D114).
   exclusive: licenseRequest.exclusive,
+  autoRenewOptIn: licenseRequest.autoRenewOptIn,
   useKey: licenseRequest.useKey,
   termKey: licenseRequest.termKey,
   territoryKey: licenseRequest.territoryKey,
@@ -133,6 +134,7 @@ function factsOf(r: FactsRow, posterUrl: string | null) {
     displayStatus: displayStatus(r),
     statusReason: r.statusReason,
     exclusive: r.exclusive,
+    autoRenewOptIn: r.autoRenewOptIn,
     scope: scopeLabel(r),
     licensePriceCents: r.licensePriceCents,
     amountTotalCents: r.amountTotalCents,

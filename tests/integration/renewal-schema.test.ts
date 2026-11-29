@@ -631,7 +631,7 @@ describe("T5 starts a renewal chain for every first exclusive term (07 D133)", (
     },
   );
 
-  it("refuses an opted-in request: no plan without its consent before P22c (I36)", async () => {
+  it("refuses an opted-in request without its saved card: never auto-renewal on with no card (I36; P22c)", async () => {
     const first = await insertExclusiveTerm(await freshVideo());
     await db
       .update(licenseRequest)
@@ -641,7 +641,7 @@ describe("T5 starts a renewal chain for every first exclusive term (07 D133)", (
       db.transaction((tx) =>
         createRenewalPlan(tx, first.license.id, { actor: LAZY }),
       ),
-    ).rejects.toThrow("consent");
+    ).rejects.toThrow("saved card is missing");
     expect(await plansStartedBy(first.request.id)).toEqual([]);
   });
 });

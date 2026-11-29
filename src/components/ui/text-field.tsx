@@ -149,6 +149,8 @@ export type TextFieldProps = Omit<ComponentProps<"input">, "prefix"> &
     prefix?: string;
     /** The label is for screen readers only (FieldLabel `hidden`). */
     hideLabel?: boolean;
+    /** Classes for the input itself (`className` sizes the whole field), e.g. a code's `tabular-nums tracking-code`. */
+    inputClassName?: string;
   };
 
 /** 04 §9.6: label above, helper and error linked by aria-describedby. */
@@ -159,6 +161,7 @@ export function TextField({
   error,
   prefix,
   hideLabel,
+  inputClassName,
   "aria-describedby": describedBy,
   id,
   className,
@@ -197,6 +200,7 @@ export function TextField({
             "px-3.5",
             prefix && "pl-12",
             error && FIELD_ERROR,
+            inputClassName,
           )}
           {...props}
         />

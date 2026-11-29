@@ -14,6 +14,7 @@ export default function RequestReceivedPreview() {
       timeZone="America/Toronto"
       autoApprove={false}
       exclusive={false}
+      autoRenewOptIn={false}
       url="http://localhost:3000/r/00000000-0000-4000-8000-000000000201?t=preview"
     />
   );

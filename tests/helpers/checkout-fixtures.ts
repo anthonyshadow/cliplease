@@ -8,6 +8,7 @@ export const DEMO_REQUEST = {
   territoryKey: "worldwide",
   territoryCode: null,
   exclusive: false,
+  autoRenew: false,
   licenseeName: "Daily Laughs Media LLC",
   contactName: "Sam Lee",
   buyerEmail: "sam@dailylaughs.com",

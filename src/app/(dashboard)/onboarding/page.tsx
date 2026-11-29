@@ -21,7 +21,7 @@ import {
 import { myLicensesPath } from "@/lib/urls";
 import { getCreatorForApi, requireUser, toActor } from "@/server/auth/session";
 import { payoutsStatusForPage } from "@/server/creators/profile";
-import { env } from "@/server/env";
+import { appHost } from "@/server/env";
 import { listAccountSummaries } from "@/server/library/queries";
 import { enabledPlatforms } from "@/server/social/registry";
 import { PayoutsStep } from "./payouts-step";
@@ -98,7 +98,7 @@ export default async function OnboardingPage({
     // A buyer who reached onboarding can still find their licenses (04 §9.30, §11.11).
     body = (
       <>
-        <ProfileStepForm linkHost={new URL(env.APP_URL).host} />
+        <ProfileStepForm linkHost={appHost()} />
         <Button asChild variant="link" className="self-start">
           <Link href={myLicensesPath}>{MY_LICENSES_COPY.onboardingLink}</Link>
         </Button>

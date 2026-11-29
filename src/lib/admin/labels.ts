@@ -20,7 +20,8 @@ import { PAYOUTS_STATUS_LABEL } from "../payouts";
 /**
  * The audit actions Events shows flagged (05 §7; 07 D68, D75, D81, D86, D111, D127): money that moved or failed to (a
  * revoke's refund or take-back among them), a fallback, a conflict, a license not written after the money was taken.
- * `video_posting.released` reads as a normal row. P22h adds the renewal flags here.
+ * `video_posting.released` reads as a normal row. A saved card that couldn't be detached is flagged since P22c (07
+ * D115); P22h adds the other renewal flags here.
  */
 export const ADMIN_EVENT_FLAGS = [
   "license_request.money_moved_late",
@@ -34,6 +35,7 @@ export const ADMIN_EVENT_FLAGS = [
   "connect.negative_balance_debits_failed",
   "license.refund_failed",
   "license.reversal_failed",
+  "renewal_plan.pm_detach_failed",
 ] as const;
 
 /** Whether Events shows audit action `action` flagged (red, a warning icon and "Flagged" for screen readers). */

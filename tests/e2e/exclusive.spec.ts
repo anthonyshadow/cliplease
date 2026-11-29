@@ -15,6 +15,7 @@ import {
   fillDetails,
   hydrated,
   requestButton,
+  tickTerms,
 } from "./helpers/buyer";
 import { holdReady } from "./helpers/checkout-hold";
 import { collectConsoleErrors } from "./helpers/console";
@@ -80,9 +81,7 @@ test("J12.7, J12.9–J12.12, J12.15: an exclusive license approved with one tap 
   );
   const buyerEmail = `buyer+${randomUUID().slice(0, 8)}@example.com`;
   await fillDetails(a, { email: buyerEmail });
-  const terms = a.getByRole("checkbox");
-  await terms.focus();
-  await terms.press("Space");
+  await tickTerms(a);
   await pressLocator(requestButton(a));
   await a.waitForURL(FAKE_CHECKOUT_URL);
   await expect(a.getByText(/^Exclusive license · /)).toBeVisible();

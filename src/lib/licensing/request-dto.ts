@@ -17,6 +17,8 @@ type RequestFacts = {
   statusReason: string | null;
   /** An exclusive request (07 D111): the creator's tag and License type fact, /r's waiting line (owner answer Q-178). */
   exclusive: boolean;
+  /** The buyer turned on auto-renewal at checkout (07 D114): /r's line and the creator's Renewal fact while it waits. */
+  autoRenewOptIn: boolean;
   /** "Paid social ads · 1 year · France" (scopeLabel), built on the server: the pages' client code loads no countries. */
   scope: string;
   licensePriceCents: number;

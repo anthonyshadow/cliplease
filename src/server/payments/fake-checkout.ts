@@ -1,13 +1,24 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import { creatorProfile, licenseRequest, video } from "@/db/schema";
-import type { Currency, LicenseRequestStatus } from "@/lib/domain/values";
+import {
+  creatorProfile,
+  licenseRequest,
+  renewalConsent,
+  video,
+} from "@/db/schema";
+import {
+  type Currency,
+  isOneOf,
+  type LicenseRequestStatus,
+  RENEWABLE_TERM_KEYS,
+} from "@/lib/domain/values";
 import { licenseLineLabel, scopeLabel } from "@/lib/licensing/selection";
+import { buildRenewalConsentLine } from "@/lib/renewals/opt-in";
 import { requestStatusPath, videoUrl } from "@/lib/urls";
 import { isUuid } from "@/lib/validation/uuid";
-import { type Env, env, isDevAppEnv } from "../env";
+import { appHost, type Env, env, isDevAppEnv } from "../env";
 import { revealBuyerToken } from "../tokens/buyer-token";
 import type { PaymentsEvent } from "./driver";
 import { onWebhookEvent } from "./events";
@@ -41,6 +52,8 @@ export type FakeCheckout = {
   licensePriceCents: number;
   platformFeeCents: number;
   amountTotalCents: number;
+  /** The opt-in's submit line under the total (07 D142), from the request's auto_renew_on consent; null without one. */
+  renewalConsentLine: string | null;
   /** The unpaid hold's end (owner answer Q-170), its session's end, and the database's clock for the page's countdown. */
   holdUntil: Date;
   sessionEndsAt: Date;
@@ -81,10 +94,19 @@ export async function openFakeCheckout(
       title: video.title,
       slug: video.slug,
       handle: creatorProfile.handle,
+      shownTotalCents: renewalConsent.shownAmountTotalCents,
+      shownRenewalDate: renewalConsent.shownRenewalDate,
     })
     .from(licenseRequest)
     .innerJoin(video, eq(video.id, licenseRequest.videoId))
     .innerJoin(creatorProfile, eq(creatorProfile.id, video.creatorId))
+    .leftJoin(
+      renewalConsent,
+      and(
+        eq(renewalConsent.licenseRequestId, licenseRequest.id),
+        eq(renewalConsent.kind, "auto_renew_on"),
+      ),
+    )
     .where(eq(licenseRequest.id, requestId));
   if (!row?.sessionId) return null;
   const token = revealBuyerToken(row);
@@ -105,6 +127,18 @@ export async function openFakeCheckout(
     licensePriceCents: row.licensePriceCents,
     platformFeeCents: row.platformFeeCents,
     amountTotalCents: row.amountTotalCents,
+    renewalConsentLine:
+      row.shownTotalCents !== null &&
+      row.shownRenewalDate !== null &&
+      isOneOf(RENEWABLE_TERM_KEYS, row.termKey)
+        ? buildRenewalConsentLine({
+            totalCents: row.shownTotalCents,
+            currency: row.currency,
+            renewalDate: row.shownRenewalDate,
+            termKey: row.termKey,
+            appHost: appHost(),
+          })
+        : null,
     holdUntil: row.holdUntil,
     sessionEndsAt: row.sessionEndsAt,
     now: row.now,

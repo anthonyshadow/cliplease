@@ -33,6 +33,8 @@ export type LicenseFormValues = {
   territoryCode: string;
   /** The License type group's choice; startCheckout reads "true" as exclusive. */
   exclusive: boolean;
+  /** The auto-renewal box ticked and its email confirmed (04 §9.36); startCheckout reads "true" as the opt-in. */
+  autoRenew: boolean;
   submissionId: string;
   expectedTotalCents: number;
   /** The viewer's IANA zone once the page has mounted; "" before (the server then uses UTC, 07 D84). */
@@ -67,17 +69,26 @@ function LegalLink({ href, children }: { href: string; children: ReactNode }) {
  * option tiles sit outside it, so each choice is posted once, by its hidden input. A field shows its error on blur once
  * the buyer has typed in it (an untouched field stays quiet while tabbing past), with the server schema's rules and
  * words (owner answer Q-109 a), and after the tap that blurred it has landed (useAfterPress); the page checks every
- * field on press. The errors are the page's, so the press, the server and a blur all write to one place.
+ * field on press. The errors are the page's, so the press, the server and a blur all write to one place. The Email is
+ * the page's too: the auto-renewal block edits the same value, and once it is confirmed the field is read-only (still
+ * posted) with the session's address (owner answer Q-222).
  */
 export function LicenseDetails({
   handle,
   values,
+  email,
+  onEmailChange,
+  emailLocked,
   errors,
   onError,
   onSubmit,
 }: {
   handle: string;
   values: LicenseFormValues;
+  email: string;
+  onEmailChange: (email: string) => void;
+  /** Confirmed for auto-renewal: the session's address, read-only. */
+  emailLocked: boolean;
   errors: FormErrors;
   /** A field's message (undefined: none) after a blur or a fix. */
   onError: (field: FormField, message: string | undefined) => void;
@@ -98,6 +109,7 @@ export function LicenseDetails({
       afterPress(() => onError(name, error));
     },
   });
+  const emailField = field("buyerEmail");
   return (
     <form
       id={LICENSE_FORM_ID}
@@ -133,7 +145,13 @@ export function LicenseDetails({
           autoComplete="email"
           helper={COPY.emailHelper}
           required
-          {...field("buyerEmail")}
+          {...emailField}
+          value={email}
+          readOnly={emailLocked}
+          onChange={(event) => {
+            emailField.onChange();
+            onEmailChange(event.target.value);
+          }}
         />
       </div>
       <TextArea
@@ -169,6 +187,7 @@ export function LicenseDetails({
       <input type="hidden" name="territoryKey" value={values.territoryKey} />
       <input type="hidden" name="territoryCode" value={values.territoryCode} />
       <input type="hidden" name="exclusive" value={String(values.exclusive)} />
+      <input type="hidden" name="autoRenew" value={String(values.autoRenew)} />
       <input type="hidden" name="termsVersion" value={LICENSE_V1_VERSION} />
       <input type="hidden" name="submissionId" value={values.submissionId} />
       <input

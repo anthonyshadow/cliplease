@@ -16,11 +16,16 @@ import {
   deriveAvailability,
   type PublicVideoAvailability,
 } from "../../lib/licensing/availability";
-import type { LicensePageDTO } from "../../lib/licensing/license-page";
+import type {
+  LicenseOfferDTO,
+  LicensePageDTO,
+} from "../../lib/licensing/license-page";
 import { defaultSelection } from "../../lib/licensing/selection";
 import { fromPriceCents } from "../../lib/pricing/from-price";
 import { PLATFORM_FEE_MIN_CENTS } from "../../lib/pricing/presets";
+import { normalizeEmail } from "../../lib/validation/email";
 import { type BadgeInput, publicBadge } from "../../lib/videos/ownership";
+import { getSessionUser } from "../auth/session";
 import { env } from "../env";
 import {
   availabilityFactsByVideo,
@@ -195,7 +200,7 @@ export async function readLicensePageData(
   handle: string,
   slug: string,
   platforms: readonly SocialProviderId[] = enabledPlatforms(),
-): Promise<LicensePageDTO | null> {
+): Promise<LicenseOfferDTO | null> {
   const [row] = await db
     .select({
       ...OFFER_COLUMNS,
@@ -263,7 +268,23 @@ export async function readLicensePageData(
   };
 }
 
-/** readLicensePageData once per request, shared by the page and its generateMetadata (not `'use cache'`). */
-export const getLicensePageData = cache((handle: string, slug: string) =>
-  readLicensePageData(handle, slug),
+/**
+ * readLicensePageData once per request, shared by the page and its generateMetadata (not `'use cache'`), with the
+ * request's own facts: the session's email (P22c's opt-in; the read never sets a cookie, so J7.20 holds), read only where
+ * an exclusive can be requested, the opt-in's one place, and the render time. Read here, not in readLicensePageData,
+ * which tests call outside a request.
+ */
+export const getLicensePageData = cache(
+  async (handle: string, slug: string): Promise<LicensePageDTO | null> => {
+    const page = await readLicensePageData(handle, slug);
+    if (!page) return null;
+    const user = page.availability.canRequestExclusive
+      ? await getSessionUser()
+      : null;
+    return {
+      ...page,
+      sessionEmail: user ? normalizeEmail(user.email) : null,
+      renderedAt: new Date().toISOString(),
+    };
+  },
 );

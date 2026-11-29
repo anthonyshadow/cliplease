@@ -30,7 +30,7 @@ import { isUuid } from "@/lib/validation/uuid";
 import { writeAudit } from "../audit";
 import { type Actor, type AdminActor, requireAdminActor } from "../auth/actor";
 import { generateLicenseCode } from "../codes/license-code";
-import { createRenewalPlan } from "../renewals/plan";
+import { createRenewalPlan, type SavedCardForPlan } from "../renewals/plan";
 import { afterResponse } from "./effects";
 import {
   cancelUnsentTransfer,
@@ -94,7 +94,7 @@ export async function issueLicense(
   tx: Tx,
   requestId: string,
   startsAt: Date,
-  opts: { actor: Actor },
+  opts: { actor: Actor; saved?: SavedCardForPlan | null },
 ): Promise<IssuedLicense> {
   const { exclusive, ...issued } = await licenseFor(
     tx,
@@ -102,7 +102,8 @@ export async function issueLicense(
     startsAt,
     opts,
   );
-  // Only an exclusive license can start a chain: a standard capture skips the plan's read under the locks.
+  // Only an exclusive license can start a chain: a standard capture skips the plan's read under the locks. An opt-in's
+  // saved card comes in `opts.saved`, read before the transaction (07 D114, D115).
   if (exclusive) await createRenewalPlan(tx, issued.licenseId, opts);
   await ensureCreatorTransfer(tx, requestId);
   return issued;

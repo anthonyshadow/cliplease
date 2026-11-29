@@ -8,7 +8,8 @@ import { isAutoApproving } from "@/lib/licensing/transitions";
 import { type Actor, AUTO_APPROVE, LAZY } from "../auth/actor";
 import { type PayoutsRow, refreshPayoutsStatus } from "../creators/profile";
 import { errorName, logEvent } from "../log";
-import { capture } from "../payments";
+import { capture, getAuthorization } from "../payments";
+import type { SavedCardForPlan } from "../renewals/plan";
 import { overdueColumn } from "./deadline";
 import { afterResponse } from "./effects";
 import { declineLicenseRequest, expireLicenseRequest } from "./requests";
@@ -242,15 +243,17 @@ async function captureClaimed(
     action: claimed.paymentAction,
     claimedAt: claimed.paymentActionAt,
   };
-  const outcome = await capture(
-    claimed.currency,
-    id,
-    stripePaymentIntentId,
-    claimed.stripeAttempt,
-  );
-  if (outcome.ok) {
+  // An opt-in's saved card, read beside the capture and outside any transaction: the authorization fixed it (07 D114,
+  // D115). A read that fails leaves the finish to reconcile.
+  const [outcome, saved] = await Promise.all([
+    capture(claimed.currency, id, stripePaymentIntentId, claimed.stripeAttempt),
+    claimed.autoRenewOptIn
+      ? readSavedCard(claimed, stripePaymentIntentId)
+      : null,
+  ]);
+  if (outcome.ok && saved !== undefined) {
     try {
-      const done = await finishCapture(id, { claim, actor });
+      const done = await finishCapture(id, { claim, actor, saved });
       if (done) return { ok: true, licenseCode: done.licenseCode };
     } catch (error) {
       // Captured, but the license wasn't written: the claim stays, and the stuck-claim reconcile issues it.
@@ -292,4 +295,23 @@ async function captureClaimed(
   return unclaimed && !outcome.ok
     ? { ok: false, reason: "retry", status: after.status }
     : { ok: false, reason: "not_actionable", status: after.status };
+}
+
+/**
+ * The card an auto-renewal opt-in saved, for T5 (07 D114, D115), or undefined when the read failed: the capture's finish
+ * then goes to reconcileFromStripe, which reads it again.
+ */
+async function readSavedCard(
+  claimed: ClaimedRequest,
+  paymentIntentId: string,
+): Promise<SavedCardForPlan | undefined> {
+  try {
+    return await getAuthorization(claimed.currency, paymentIntentId);
+  } catch (error) {
+    logEvent("warn", "license_request.saved_card_read_failed", {
+      requestId: claimed.id,
+      error: errorName(error),
+    });
+    return undefined;
+  }
 }

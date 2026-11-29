@@ -15,6 +15,14 @@ export type PiStatus =
   | "succeeded"
   | "canceled";
 
+/** A saved card's display facts (07 D115): never a number; the card itself lives at Stripe. */
+export type SavedCard = {
+  brand: string;
+  last4: string;
+  expMonth: number;
+  expYear: number;
+};
+
 export type Authorization = {
   paymentIntentId: string;
   status: PiStatus;
@@ -40,6 +48,11 @@ export type Authorization = {
   authorizedAt: Date | null;
   captureBefore: Date | null;
   requestId: string | null;
+  /** The auto-renewal opt-in's saved card (07 D115, D125): the chain's Customer and the card saved for later use. */
+  customerId: string | null;
+  paymentMethodId: string | null;
+  setupFutureUsage: "off_session" | "on_session" | null;
+  card: SavedCard | null;
 };
 
 /** One of a request's transfers as findTransfers lists it (02 §5.8). */
@@ -85,6 +98,9 @@ export type CreateCheckoutInput = {
   platformFeeCents: number;
   licenseLabel: string;
   checkoutExpiresAt: Date;
+  /** The auto-renewal opt-in (07 D114): save the card for off-session renewals, with its consent line under the total. */
+  saveCardForRenewal: boolean;
+  renewalConsentLine: string | null;
 };
 
 export type PaymentsEvent = {
@@ -185,6 +201,11 @@ export interface PaymentsDriver {
     transferId: string;
     idempotencyKey: string;
   }): Promise<{ ok: true; reversalId: string } | MoneyCallFailure>;
+  /** Detaches a saved card (07 D115, D125): one already detached is `{ ok: true }`. */
+  detachPaymentMethod(
+    paymentMethodId: string,
+    idempotencyKey: string,
+  ): Promise<StripeCallOutcome>;
   /** Async (07 D107). */
   parseWebhook(rawBody: string, signature: string): Promise<PaymentsEvent>;
 }

@@ -992,6 +992,25 @@ describe("RequestFacts (04 §9.11; owner answer Q-128 a)", () => {
     expect(labels[labels.indexOf("Scope") + 1]).toBe("License type");
   });
 
+  it("an opted-in request says auto-renewal starts once approved, after License type, only while it waits (07 D114)", () => {
+    const optedIn = { ...WAITING_EXCLUSIVE_REQUEST, autoRenewOptIn: true };
+    const { container, rerender } = render(<RequestFacts request={optedIn} />);
+    const facts = factsOf(container);
+    expect(facts.Renewal).toBe(
+      "The buyer turned on auto-renewal. It starts once you approve.",
+    );
+    const labels = Object.keys(facts);
+    expect(labels[labels.indexOf("License type") + 1]).toBe("Renewal");
+    rerender(
+      <RequestFacts
+        request={{ ...optedIn, status: "approved", displayStatus: "approved" }}
+      />,
+    );
+    expect(factsOf(container)).not.toHaveProperty("Renewal");
+    rerender(<RequestFacts request={WAITING_EXCLUSIVE_REQUEST} />);
+    expect(factsOf(container)).not.toHaveProperty("Renewal");
+  });
+
   it("keeps it once decided, a video's own premium included", () => {
     const { container } = render(
       <RequestFacts

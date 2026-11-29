@@ -14,7 +14,8 @@ const FACT = INBOX_COPY.facts;
  * D47). What the hold means and the deadline only while the request waits, and what the creator gets only while it
  * waits or once approved: after a decision, or past the deadline before the expiry is stored (it reads Expired, owner
  * answer Q-142 a), they would no longer be true (owner answer Q-128 a). The deadline is in the viewer's zone, after
- * mount. An exclusive request names its premium after its scope (04 §11.5); a standard one has no such row.
+ * mount. An exclusive request names its premium after its scope (04 §11.5); a standard one has no such row. An opted-in
+ * request adds that auto-renewal starts once approved, also only while it waits: after that it is no longer news.
  */
 export function RequestFacts({ request }: { request: CreatorRequest }) {
   const deadline = useViewerDeadline(request.expiresAt);
@@ -36,6 +37,10 @@ export function RequestFacts({ request }: { request: CreatorRequest }) {
         formatMultiplier(request.exclusiveMultiplierBps),
       ),
     });
+  }
+  // After License type (04 §11.5).
+  if (waiting && request.autoRenewOptIn) {
+    facts.push({ label: FACT.renewal, value: INBOX_COPY.renewalFact });
   }
   if (waiting || request.status === "approved") {
     facts.push({

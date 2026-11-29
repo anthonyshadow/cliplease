@@ -19,7 +19,7 @@ import {
   snapshotPostings,
 } from "@/lib/licensing/license-record";
 import type { LicenseSnapshotV1 } from "@/lib/licensing/snapshot";
-import { licenseSummary } from "@/lib/licensing/summary";
+import { licenseSummary, summaryRenewal } from "@/lib/licensing/summary";
 import type { RenewalView } from "@/lib/renewals/display";
 import { ClearedSeal } from "./cleared-seal";
 import { CopyText } from "./copy-text";
@@ -160,7 +160,10 @@ export function LicenseDelivery({
       ) : null}
       <Disclosure label={COPY.whatYouCanDo}>
         <LicenseSummary
-          summary={licenseSummary(licenseSummaryInput(snapshot, territoryCode))}
+          summary={licenseSummary({
+            ...licenseSummaryInput(snapshot, territoryCode),
+            renewal: summaryRenewal(renewal),
+          })}
         />
       </Disclosure>
       {renewal ? (

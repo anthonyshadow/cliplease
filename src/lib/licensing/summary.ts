@@ -1,13 +1,23 @@
 // The license summary as a buyer reads it (01 §4.7; 04 §9.5): License v1's summary template filled from a choice and the
 // video's flags. Pure, so the license page fills it live and /l and the PDF (P20) fill it from a snapshot.
 import { APP_NAME } from "../app-name";
-import type { TermKey, TerritoryKey, UseKey } from "../domain/values";
+import {
+  type Currency,
+  isOneOf,
+  RENEWABLE_TERM_KEYS,
+  type RenewableTermKey,
+  type TermKey,
+  type TerritoryKey,
+  type UseKey,
+} from "../domain/values";
+import { formatMoney } from "../format";
 import {
   fillLicenseV1,
   LICENSE_V1_EXCLUSIVE_SECTION_ID,
   LICENSE_V1_SUMMARY,
   type LicenseSummaryRow,
 } from "../legal/license-v1-summary";
+import { type RenewalView, renewalIntervalLabel } from "../renewals/display";
 import { rateOptionLabel, rateOptionOneLiner } from "./options";
 import { territoryInSentence, territoryLabel } from "./selection";
 
@@ -25,6 +35,15 @@ export type SummaryInput = {
   termPhrase?: string;
   /** An exclusive license: "You get · Exclusivity" in place of "Not included · Exclusivity" (07 D113). */
   exclusive?: boolean;
+  /** Auto-renewal on (an exclusive license only): "You get · Renewal" at the renewal's total (04 §9.5; 07 D142). */
+  renewal?: SummaryRenewal | null;
+};
+
+/** What the Renewal row states: the interval of the term and the total each renewal charges. */
+export type SummaryRenewal = {
+  totalCents: number;
+  currency: Currency;
+  termKey: RenewableTermKey;
 };
 
 export type FilledSummary = {
@@ -33,6 +52,19 @@ export type FilledSummary = {
   /** "This summary is not the license." and the link that names the legal text. */
   footer: { note: string; link: { text: string; href: string } };
 };
+
+/** A chain's Renewal row while auto-renewal is on, at the agreed price (/l, 04 §10.2 item 9a); else null. */
+export function summaryRenewal(
+  view: RenewalView | null,
+): SummaryRenewal | null {
+  if (!view?.autoRenew || !view.agreedPrice) return null;
+  if (!isOneOf(RENEWABLE_TERM_KEYS, view.termKey)) return null;
+  return {
+    totalCents: view.agreedPrice.totalCents,
+    currency: view.agreedPrice.currency,
+    termKey: view.termKey,
+  };
+}
 
 /** "for 1 year from approval" · "with no end date" (01 §4.7's {for {term_label} from approval | with no end date}). */
 export const termPhrase = (termKey: TermKey) =>
@@ -44,13 +76,14 @@ export const termPhrase = (termKey: TermKey) =>
 const FOOTER = /^(.+?\.) (.+): (\/\S+)$/;
 
 /**
- * The summary for a standard or exclusive license (the renewal row is P22c's): rows show when they have no condition,
- * match the license's kind, or match the video's music or people flag; a group with no rows is left out. An exclusive
+ * The summary for a standard or exclusive license: rows show when they have no condition, match the license's kind,
+ * match the video's music or people flag, or (the Renewal row) auto-renewal is on; a group with no rows is left out. An exclusive
  * summary names its type in the heading, opens with "You get" and links the legal text's "Exclusive licenses" section
  * (04 §9.5; 07 D113).
  */
 export function licenseSummary(input: SummaryInput): FilledSummary {
   const phrase = input.termPhrase ?? termPhrase(input.termKey);
+  const renewal = input.exclusive ? (input.renewal ?? null) : null;
   const values = {
     app_name: APP_NAME,
     use_label: rateOptionLabel(input.useKey),
@@ -63,10 +96,17 @@ export function licenseSummary(input: SummaryInput): FilledSummary {
     exclusive_phrase: phrase,
     creator_handle: `@${input.handle}`,
     credit_line: `“${input.creditLine}”`,
+    ...(renewal
+      ? {
+          renewal_interval: renewalIntervalLabel(renewal.termKey),
+          renewal_total: formatMoney(renewal.totalCents, renewal.currency),
+        }
+      : {}),
   };
   const shown = ({ when }: LicenseSummaryRow) =>
     when === undefined ||
     when === (input.exclusive ? "exclusive" : "standard") ||
+    (when === "auto_renew" && renewal !== null) ||
     (when === "contains_music" && input.containsMusic) ||
     (when === "identifiable_people" && input.identifiablePeople);
   const fill = (text: string) => fillLicenseV1(text, values);

@@ -30,6 +30,7 @@ export const WAITING_REQUEST: CreatorRequest = {
   intendedUse: "Instagram + TikTok ads, Q4 campaign",
   createdAt: "2026-10-27T19:10:00.000Z",
   exclusive: false,
+  autoRenewOptIn: false,
   exclusiveMultiplierBps: 10000,
   approveEndsAt: null,
   transferStatus: null,

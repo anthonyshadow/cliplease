@@ -7,6 +7,7 @@ const row = {
   id: "7f6b5a3e-2d1c-4b0a-9e8f-1a2b3c4d5e6f",
   amountTotalCents: 173250,
   currency: "cad",
+  autoRenewOptIn: false,
 } as const;
 
 const held: Authorization = {
@@ -27,6 +28,10 @@ const held: Authorization = {
   authorizedAt: new Date("2026-10-27T10:00:00Z"),
   captureBefore: new Date("2026-11-03T10:00:00Z"),
   requestId: row.id,
+  customerId: null,
+  paymentMethodId: null,
+  setupFutureUsage: null,
+  card: null,
 };
 
 describe("authorizationMismatches (07 D32, D74, D95)", () => {
@@ -63,5 +68,33 @@ describe("authorizationMismatches (07 D32, D74, D95)", () => {
         "usd",
       ),
     ).toEqual(["amountCents", "sessionCurrency", "destination"]);
+  });
+
+  it("needs an opt-in's card saved off-session with its Customer, and no card saved for any other row (07 D115, D125)", () => {
+    const optedIn = { ...row, autoRenewOptIn: true };
+    const saved = {
+      ...held,
+      customerId: `cus_fake_${row.id}`,
+      paymentMethodId: `pm_fake_${row.id}`,
+      setupFutureUsage: "off_session" as const,
+      card: { brand: "visa", last4: "4242", expMonth: 12, expYear: 2030 },
+    };
+    expect(authorizationMismatches(optedIn, saved, "cad")).toEqual([]);
+    expect(
+      authorizationMismatches(
+        optedIn,
+        {
+          ...saved,
+          setupFutureUsage: null,
+          customerId: null,
+          paymentMethodId: null,
+        },
+        "cad",
+      ),
+    ).toEqual(["setupFutureUsage", "customerId", "paymentMethodId"]);
+    expect(authorizationMismatches(row, saved, "cad")).toEqual([
+      "setupFutureUsage",
+    ]);
+    expect(authorizationMismatches(row, held, "cad")).toEqual([]);
   });
 });

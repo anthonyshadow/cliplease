@@ -97,6 +97,8 @@ describe("the fake driver (07 D35)", () => {
       platformFeeCents: 15750,
       licenseLabel: "First snow · Paid social ads · 1 year · Worldwide",
       checkoutExpiresAt: new Date(),
+      saveCardForRenewal: false,
+      renewalConsentLine: null,
     };
     await expect(fake.createCheckout(input)).resolves.toEqual({
       sessionId: `cs_fake_${REQUEST}`,

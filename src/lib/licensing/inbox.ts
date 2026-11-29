@@ -62,7 +62,10 @@ export const INBOX_COPY = {
     youGet: "You get",
     payment: "Payment",
     answerBy: "Answer by",
+    renewal: "Renewal",
   },
+  /** An opted-in request while it waits (04 §11.5; 07 D114). */
+  renewalFact: "The buyer turned on auto-renewal. It starts once you approve.",
   /** `multiplier` as the rate card prints it: "Exclusive (×3.00 premium)". */
   licenseTypeFact: (multiplier: string) => `Exclusive (${multiplier} premium)`,
   youGetFact: (price: string, total: string) =>

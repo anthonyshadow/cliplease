@@ -21,12 +21,14 @@ import {
 } from "@/lib/licensing/license-page";
 import { rateOptionLabel, rateOptionOneLiner } from "@/lib/licensing/options";
 import {
+  isAutoRenewEligible,
   licenseDeltaCents,
   licenseTypeOptions,
   offeredOptions,
   quoteFor,
   repairSelection,
   type Selection,
+  selectionKey,
   selectLicenseType,
   type TileKeys,
   termMovedMessage,
@@ -35,14 +37,18 @@ import {
 } from "@/lib/licensing/selection";
 import { licenseSummary } from "@/lib/licensing/summary";
 import type { Quote } from "@/lib/pricing/compute-quote";
+import { RENEWAL_OPT_IN_COPY } from "@/lib/renewals/opt-in";
 import { formText, GENERIC_ERROR_MESSAGE } from "@/lib/result";
 import { SIGN_IN_COPY } from "@/lib/sign-in";
 import { HOUR_MS } from "@/lib/time";
+import { normalizeEmail } from "@/lib/validation/email";
+import { InlineEmailCode } from "./inline-email-code";
 import { HoldCopy, LicenseDetails, twoTone } from "./license-details";
 import { LicenseSummary } from "./license-summary";
 import { LicenseTypeGroup } from "./license-type-group";
 import { OptionGroup, OptionTile } from "./option-group";
 import { PriceBar } from "./price-bar";
+import { RenewalOptIn } from "./renewal-opt-in";
 import {
   CountriesSheet,
   TERRITORY_SELECT_ID,
@@ -59,8 +65,17 @@ type Refusal = Awaited<ReturnType<typeof startCheckout>>;
  */
 type PageNotice = { tone: "info" | "error"; text: string; priced?: boolean };
 
-/** Where focus goes once the page has re-rendered: the first field in error, the banner, or a moved option group. */
-type FocusTarget = "invalid" | "notice" | "gone";
+/**
+ * Where focus goes once the page has re-rendered: the first field in error, the banner, a moved option group, or the
+ * auto-renewal block's next step (the code field, else Send code).
+ */
+type FocusTarget = "invalid" | "notice" | "gone" | "optIn";
+
+/**
+ * The auto-renewal box, ticked for the choice `for` names (selectionKey): any other choice clears it (04 §9.7).
+ * `confirmed`: the email is confirmed. `required`: "Confirm your email…" is due.
+ */
+type OptIn = { for: string; confirmed: boolean; required: boolean };
 
 /** The posted details, for the press-time check. */
 const detailsOf = (data: FormData) => ({
@@ -110,6 +125,11 @@ function useViewerClock() {
  * to an option still offered and says so, the buyer's details kept; an Exclusive the video can't take any more: back to
  * Standard, saying so; a video reserved or licensed exclusively meanwhile: the server's notice in place of this part; a
  * video gone: the 404).
+ *
+ * Auto-renewal (P22c; 04 §9.36; owner answers Q-222, Q-225): an exclusive term shows RenewalOptIn under the License type
+ * group. Ticking it opens InlineEmailCode on the page's one Email value; a session with that email confirms it at once.
+ * The form posts `autoRenew` only while the box is ticked and confirmed. A press with it ticked and unconfirmed asks for
+ * the code; `auth_required` (the session ended) reopens the block at Send; a new price unticks it and says so.
  */
 export function LicensePageClient({
   page,
@@ -143,6 +163,17 @@ export function LicensePageClient({
   const [notice, setNotice] = useState<PageNotice | null>(null);
   const [pending, setPending] = useState(false);
   const [focus, setFocus] = useState<FocusTarget | null>(null);
+  const [email, setEmail] = useState("");
+  const [session, setSession] = useState(page.sessionEmail);
+  const [optIn, setOptIn] = useState<OptIn | null>(null);
+  // A new key starts InlineEmailCode over at Send (after `auth_required`).
+  const [codeRound, setCodeRound] = useState(0);
+  const eligible = isAutoRenewEligible(selection);
+  const choiceKey = selectionKey(selection);
+  const ticked = eligible && optIn?.for === choiceKey;
+  // Any change of choice, a refresh's repair included, clears the box before it paints (04 §9.7, §9.36).
+  if (optIn !== null && !ticked) setOptIn(null);
+  const confirmed = ticked && optIn.confirmed;
   // The refresh moved the choice that total answered: it goes before it paints, and the moved group speaks instead.
   if (notice?.priced && gone.length > 0) {
     setNotice(null);
@@ -157,7 +188,12 @@ export function LicensePageClient({
     if (!focus) return;
     const find = (selector: string) =>
       main.current?.querySelector<HTMLElement>(selector);
-    if (focus === "gone") {
+    if (focus === "optIn") {
+      (
+        find("[data-renewal-opt-in] [data-inline-code]") ??
+        find("[data-renewal-opt-in] [data-send-code]")
+      )?.focus();
+    } else if (focus === "gone") {
       // Waits for the refresh that brings the new options.
       if (!goneGroup) return;
       // An Exclusive gone with the whole group (the offer off) has no radio: the banner says it.
@@ -235,6 +271,20 @@ export function LicensePageClient({
     setNotice({ tone, text, priced });
     setFocus("notice");
   };
+  const tick = (checked: boolean) => {
+    if (!checked) {
+      setOptIn(null);
+      return;
+    }
+    const signedIn = session !== null && normalizeEmail(email) === session;
+    setOptIn({ for: choiceKey, confirmed: signedIn, required: false });
+    if (signedIn) setEmail(session);
+  };
+  const emailConfirmed = (address: string) => {
+    setSession(address);
+    setEmail(address);
+    setOptIn((current) => current && { ...current, confirmed: true });
+  };
 
   async function submit(form: HTMLFormElement) {
     if (pending) return;
@@ -246,9 +296,16 @@ export function LicensePageClient({
     // Read before any state changes: a re-render resets the hidden inputs to their props.
     const data = new FormData(form);
     const problems = detailsErrors(detailsOf(data));
-    if (Object.keys(problems).length > 0) {
+    // The box ticked without a confirmed email: nothing is sent; the block asks for the code, first in the page's order.
+    const unconfirmed = ticked && !confirmed;
+    if (unconfirmed || Object.keys(problems).length > 0) {
       setErrors(problems);
-      setFocus("invalid");
+      if (unconfirmed) {
+        setOptIn({ ...optIn, required: true });
+        setFocus("optIn");
+      } else {
+        setFocus("invalid");
+      }
       return;
     }
     setErrors({});
@@ -281,19 +338,33 @@ export function LicensePageClient({
         setFocus("invalid");
         return;
       }
-      case "price_changed":
+      case "price_changed": {
+        // The consent was for the old price: the box unticks, and the banner says so (owner answer Q-225).
+        const changed = COPY.pricesChanged(
+          formatMoney(result.totalCents ?? quote.totalCents, options.currency),
+        );
+        setOptIn(null);
         say(
           "info",
-          COPY.pricesChanged(
-            formatMoney(
-              result.totalCents ?? quote.totalCents,
-              options.currency,
-            ),
-          ),
+          ticked ? `${changed} ${RENEWAL_OPT_IN_COPY.priceUnticked}` : changed,
           true,
         );
         router.refresh();
         return;
+      }
+      case "auth_required":
+        // The session ended since the code: confirm again, from Send.
+        setSession(null);
+        setCodeRound((round) => round + 1);
+        setOptIn(
+          (current) =>
+            current && { ...current, confirmed: false, required: true },
+        );
+        setFocus("optIn");
+        router.refresh();
+        return;
+      case "auto_renew_not_allowed":
+        return say("error", RENEWAL_OPT_IN_COPY.notAllowed);
       case "option_disabled":
       case "exclusive_unavailable":
         setFocus("gone");
@@ -333,6 +404,14 @@ export function LicensePageClient({
     containsMusic: video.containsMusic,
     identifiablePeople: video.identifiablePeople,
     exclusive: selection.exclusive,
+    renewal:
+      confirmed && eligible
+        ? {
+            totalCents: quote.totalCents,
+            currency: quote.currency,
+            termKey: selection.term,
+          }
+        : null,
   });
   // With no group to show it under (the offer went off), an Exclusive gone says so in the banner's place.
   const banner: PageNotice | null =
@@ -454,6 +533,27 @@ export function LicensePageClient({
             termMoved={termMoved}
           />
         ) : null}
+        {eligible ? (
+          <RenewalOptIn
+            termKey={selection.term}
+            price={quote}
+            renderedAt={page.renderedAt}
+            checked={ticked}
+            onCheckedChange={tick}
+          >
+            {ticked ? (
+              <InlineEmailCode
+                key={codeRound}
+                email={email}
+                onEmailChange={setEmail}
+                sessionEmail={session}
+                confirmed={confirmed}
+                required={optIn.required}
+                onConfirmed={emailConfirmed}
+              />
+            ) : null}
+          </RenewalOptIn>
+        ) : null}
         <LicenseSummary summary={summary} currency={options.currency} />
         {banner ? (
           <div data-license-notice tabIndex={-1} className="rounded-md">
@@ -464,6 +564,9 @@ export function LicensePageClient({
         ) : null}
         <LicenseDetails
           handle={creator.handle}
+          email={email}
+          onEmailChange={setEmail}
+          emailLocked={confirmed}
           errors={errors}
           onError={setError}
           onSubmit={submit}
@@ -474,6 +577,7 @@ export function LicensePageClient({
             territoryKey: selection.territory,
             territoryCode: selection.territoryCode ?? "",
             exclusive: selection.exclusive,
+            autoRenew: confirmed,
             submissionId: currentSubmissionId,
             expectedTotalCents: quote.totalCents,
             timeZone: viewer?.timeZone ?? "",

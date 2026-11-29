@@ -14,6 +14,8 @@ import {
 } from "@/lib/renewals/plan-transitions";
 import { writeAudit } from "../audit";
 import type { Actor } from "../auth/actor";
+import type { Authorization } from "../payments/driver";
+import { completeRenewalConsent } from "./consent";
 
 // The renewal plan (02 §5.13; 03 §3.7b, §5.6, T5; 07 D116, D117, D133): created at T5 for every first exclusive term,
 // then moved only by applyPlanTransition, the only code that writes renewal_plan.status, ended_at and
@@ -124,18 +126,27 @@ export async function applyPlanTransition(
   return { changed: true, from, to };
 }
 
+/** The opt-in's saved card as T5 receives it, read from the authorization outside the transaction (07 D114, D115). */
+export type SavedCardForPlan = Pick<
+  Authorization,
+  "customerId" | "paymentMethodId" | "card"
+>;
+
 /**
- * T5's renewal plan for license `licenseId` (07 D116, D133): every first exclusive term (a checkout row, d30, m6 or y1)
- * starts a chain; anything else returns null. The plan is active with auto-renewal off (the opt-in is P22c's) and the
- * agreed renewal price is the first term's price and fee snapshot. Idempotent: a replayed T5 finds the plan its first
- * run made (ON CONFLICT on the first request), and the license is linked only while unlinked. A request that opted in
- * can't exist before P22c, so it throws rather than make a plan without its consent (I36). Audits renewal_plan.created
- * as `opts.actor`, only when it inserts.
+ * T5's renewal plan for license `licenseId` (07 D114–D116, D133): every first exclusive term (a checkout row, d30, m6 or
+ * y1) starts a chain; anything else returns null. The agreed renewal price is the first term's price and fee snapshot
+ * (what an opt-in's consent showed). Auto-renewal is off unless the request opted in; then it is on with the card
+ * `opts.saved` (whose Customer T2 stored on the request), and the consent is completed and linked. A card for a row that
+ * didn't opt in is ignored. An opted-in request without its card throws: never a plan with auto-renewal on and no card
+ * (I36), and the transaction rolls back with the claim kept for reconcile. Idempotent: a replayed T5 finds the plan its
+ * first run made (ON CONFLICT on the first request), and the license is linked only while unlinked. Audits
+ * renewal_plan.created, then renewal_plan.auto_renew_on { consentId } for an opt-in, as `opts.actor`, only when it
+ * inserts.
  */
 export async function createRenewalPlan(
   tx: Tx,
   licenseId: string,
-  opts: { actor: Actor },
+  opts: { actor: Actor; saved?: SavedCardForPlan | null },
 ): Promise<{ planId: string } | null> {
   const [facts] = await tx
     .select({
@@ -144,6 +155,8 @@ export async function createRenewalPlan(
       exclusive: licenseRequest.exclusive,
       termKey: licenseRequest.termKey,
       autoRenewOptIn: licenseRequest.autoRenewOptIn,
+      stripeCustomerId: licenseRequest.stripeCustomerId,
+      stripeCheckoutSessionId: licenseRequest.stripeCheckoutSessionId,
       creatorId: licenseRequest.creatorId,
       videoId: licenseRequest.videoId,
       currency: licenseRequest.currency,
@@ -165,11 +178,7 @@ export async function createRenewalPlan(
   ) {
     return null;
   }
-  if (facts.autoRenewOptIn) {
-    throw new Error(
-      "createRenewalPlan: an opted-in request needs its consent (P22c)",
-    );
-  }
+  const card = facts.autoRenewOptIn ? optedInCard(facts, opts.saved) : null;
   const [inserted] = await tx
     .insert(renewalPlan)
     .values({
@@ -180,12 +189,19 @@ export async function createRenewalPlan(
       currency: facts.currency,
       buyerEmail: facts.buyerEmail,
       status: "active",
-      autoRenew: false,
+      autoRenew: card !== null,
+      autoRenewChangedAt: card ? new Date() : null,
       renewalLicensePriceCents: facts.licensePriceCents,
       renewalPlatformFeeCents: facts.platformFeeCents,
       renewalAmountTotalCents: facts.amountTotalCents,
       renewalPlatformFeeBps: facts.platformFeeBps,
       renewalPlatformFeeMinCents: facts.platformFeeMinCents,
+      stripeCustomerId: card?.customerId ?? null,
+      stripePaymentMethodId: card?.paymentMethodId ?? null,
+      cardBrand: card?.card?.brand ?? null,
+      cardLast4: card?.card?.last4 ?? null,
+      cardExpMonth: card?.card?.expMonth ?? null,
+      cardExpYear: card?.card?.expYear ?? null,
     })
     .onConflictDoNothing({ target: renewalPlan.firstLicenseRequestId })
     .returning({ planId: renewalPlan.id });
@@ -194,19 +210,52 @@ export async function createRenewalPlan(
     .update(license)
     .set({ renewalPlanId: planId })
     .where(and(eq(license.id, licenseId), isNull(license.renewalPlanId)));
-  if (inserted) {
+  if (!inserted) return { planId };
+  await writeAudit(tx, opts.actor, {
+    action: "renewal_plan.created",
+    entityType: "renewal_plan",
+    entityId: planId,
+    data: {
+      licenseId,
+      autoRenew: card !== null,
+      renewalAmountTotalCents: facts.amountTotalCents,
+    },
+  });
+  if (card) {
+    const { consentId } = await completeRenewalConsent(tx, {
+      licenseRequestId: facts.requestId,
+      renewalPlanId: planId,
+      stripeCheckoutSessionId: facts.stripeCheckoutSessionId,
+      cardLast4: card.card?.last4 ?? null,
+    });
     await writeAudit(tx, opts.actor, {
-      action: "renewal_plan.created",
+      action: "renewal_plan.auto_renew_on",
       entityType: "renewal_plan",
       entityId: planId,
-      data: {
-        licenseId,
-        autoRenew: false,
-        renewalAmountTotalCents: facts.amountTotalCents,
-      },
+      data: { consentId },
     });
   }
   return { planId };
+}
+
+/**
+ * An opted-in request's card (07 D114, D115): its Customer must be the one T2 stored on the request, with a payment
+ * method. T2 asserted both, so a miss is a bug: it throws.
+ */
+function optedInCard(
+  request: { stripeCustomerId: string | null },
+  saved: SavedCardForPlan | null | undefined,
+): SavedCardForPlan {
+  if (
+    !saved?.customerId ||
+    !saved.paymentMethodId ||
+    saved.customerId !== request.stripeCustomerId
+  ) {
+    throw new Error(
+      "createRenewalPlan: an opted-in request's saved card is missing or not its Customer's",
+    );
+  }
+  return saved;
 }
 
 /** The plan that request `requestId` started (an ON CONFLICT replay). */

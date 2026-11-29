@@ -280,3 +280,11 @@ describe("exclusiveWaiting (owner answers Q-173, Q-178)", () => {
     expect(COPY.exclusiveWaiting("maya", true)).toBe("Exclusive request.");
   });
 });
+
+describe("autoRenewPending (07 D114; 05 §4.3 callout 11)", () => {
+  it("names the creator who approves", () => {
+    expect(COPY.autoRenewPending("maya")).toBe(
+      "Auto-renewal will be on once @maya approves.",
+    );
+  });
+});

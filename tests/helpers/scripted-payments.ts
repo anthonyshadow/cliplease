@@ -83,15 +83,20 @@ export type PaymentScripts = {
   getAuthorization?: Partial<Authorization> | Error;
   cancel?: StripeCallOutcome | Error;
   fetchPayoutsStatus?: Partial<PayoutsAnswer> | Error;
+  /** A saved card's detach (P22c): its answer, or an Error it throws. */
+  detachPaymentMethod?: StripeCallOutcome | Error;
 };
 
 export type ScriptedCall = {
   method: PaymentsMethod;
   currency: Currency;
   args: readonly unknown[];
-  /** For a capture, a cancel, a createTransfer, a refund or a reverseTransfer: its idempotency key. */
+  /** For a capture, a cancel, a createTransfer, a refund, a reverseTransfer or a detach: its idempotency key. */
   key?: string;
-  /** For a capture or a cancel: the request's committed status when it was called (07 D24: the claim commits first). */
+  /**
+   * For a capture, a cancel or a detach: the request's committed status when it was called (07 D24: the claim commits
+   * first; a detach runs after the ending commits).
+   */
   status?: LicenseRequestStatus | null;
 };
 
@@ -1212,6 +1217,24 @@ export function createScriptedPayments() {
           key,
           reason,
         }),
+      // Logged with the request's committed status (read on the pool), then the script's answer or the fake's.
+      detachPaymentMethod: async (paymentMethodId, key) => {
+        const requestId = /^pm_fake_(.+)$/.exec(paymentMethodId)?.[1];
+        const committed =
+          requestId && isUuid(requestId)
+            ? await committedClaim(requestId)
+            : null;
+        log.push({
+          method: "detachPaymentMethod",
+          currency,
+          args: [paymentMethodId, key],
+          key,
+          status: committed?.status ?? null,
+        });
+        const script = scripts.detachPaymentMethod;
+        if (script instanceof Error) throw script;
+        return script ?? fake.detachPaymentMethod(paymentMethodId, key);
+      },
     };
     drivers.set(currency, driver);
     return driver;
@@ -1319,6 +1342,13 @@ export function createScriptedPayments() {
     driverFor,
     log,
     callsOf,
+    /** The saved-card detaches, in order: the card, its key and the request's committed status at the call. */
+    detaches: () =>
+      callsOf("detachPaymentMethod").map(({ args, key, status }) => ({
+        paymentMethodId: args[0],
+        key,
+        status,
+      })),
     /** A mark in the log: the returned function gives the methods called since, in order (P19b; P19c reuses it). */
     callsFromNow(): () => PaymentsMethod[] {
       const from = log.length;

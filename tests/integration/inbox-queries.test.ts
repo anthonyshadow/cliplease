@@ -48,6 +48,7 @@ const CREATOR_KEYS = [
   "approveEndsAt",
   "autoApproveFallbackAt",
   "autoApproved",
+  "autoRenewOptIn",
   "contactName",
   "createdAt",
   "currency",
@@ -76,11 +77,12 @@ const CREATOR_KEYS = [
 
 /**
  * The keys /r's request carries, and nothing else: of auto-approve, only whether it may still run (P19c); whether it is
- * exclusive, for its waiting line (owner answer Q-178).
+ * exclusive, for its waiting line (owner answer Q-178), and whether it opted in to auto-renewal, for its line (P22c).
  */
 const BUYER_KEYS = [
   "amountTotalCents",
   "autoApproving",
+  "autoRenewOptIn",
   "currency",
   "displayStatus",
   "exclusive",

@@ -42,6 +42,8 @@ const fields = z.object({
   territoryKey: z.enum(TERRITORY_KEYS),
   territoryCode: z.string().max(40).nullable(),
   exclusive: z.boolean(),
+  /** The auto-renewal opt-in (07 D114): exclusive only, and only with a session for the buyer's email (the server checks). */
+  autoRenew: z.boolean(),
   licenseeName: name(DETAILS_COPY.licenseeEmpty).refine(
     (licensee) => !WEB_ADDRESS_RE.test(licensee),
     { error: DETAILS_COPY.licenseeWebAddress },

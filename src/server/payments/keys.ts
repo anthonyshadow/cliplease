@@ -50,6 +50,11 @@ export function transferReversalKey(
   return `transfer-reversal:${requestId}:${attempt}`;
 }
 
+/** A saved card's detach (07 §9.2): one per payment method, whatever retries it. */
+export function pmDetachKey(paymentMethodId: string): string {
+  return `pm-detach:${paymentMethodId}`;
+}
+
 /** The charge's and the creator transfer's transfer_group (separate charges and transfers, 07 D74). */
 export const transferGroupFor = (requestId: string) =>
   `license-request:${requestId}`;

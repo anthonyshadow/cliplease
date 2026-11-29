@@ -81,6 +81,17 @@ export function isTerminal(status: LicenseRequestStatus): boolean {
   return TERMINAL.has(status);
 }
 
+/**
+ * The endings that never charge and leave no license (03 T3, T7–T10, T14): Stripe saying their PaymentIntent succeeded
+ * is money moved late (OQ-12), and a card they saved for auto-renewal is detached (07 D115).
+ */
+export const NOT_CHARGED: ReadonlySet<LicenseRequestStatus> = new Set([
+  "declined",
+  "expired",
+  "capture_failed",
+  "abandoned",
+]);
+
 /** status_reason of a renewal_failed row (07 D117): text, not a pgEnum. */
 export const RENEWAL_FAILED_REASONS = [
   "payment_failed",

@@ -11,6 +11,7 @@ import {
   type CancelReason,
   cancelKey,
   captureKey,
+  pmDetachKey,
   refundKey,
   stripeCancelReason,
   transferKey,
@@ -44,6 +45,20 @@ export async function getAuthorization(
   paymentIntentId: string,
 ): Promise<Authorization> {
   return paymentsDriver(currency).getAuthorization(paymentIntentId);
+}
+
+/**
+ * Detaches a saved card (07 D115, D125) with its one key, `pm-detach:<id>`; never throws (a throw is a transient
+ * failure). Best effort, after commit: the caller audits a failure, never changes a status.
+ */
+export async function detachPaymentMethod(
+  currency: Currency,
+  paymentMethodId: string,
+): Promise<StripeCallOutcome> {
+  const driver = paymentsDriver(currency);
+  return settled(() =>
+    driver.detachPaymentMethod(paymentMethodId, pmDetachKey(paymentMethodId)),
+  );
 }
 
 /** Captures the hold; `attempt` is the request's stripe_attempt of this claim. */

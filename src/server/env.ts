@@ -203,3 +203,6 @@ export function enabledCurrencies(
 export function ownerEmail(e: Pick<Env, "ADMIN_EMAILS"> = env): string | null {
   return e.ADMIN_EMAILS[0] ?? null;
 }
+
+/** APP_URL's host, for copy that names the site ("…at cliplease.com/licenses"; 04 §9.32): never hard-coded. */
+export const appHost = () => new URL(env.APP_URL).host;

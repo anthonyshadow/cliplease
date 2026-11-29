@@ -50,7 +50,20 @@ export type LicensePageDTO = {
    */
   availability: AvailabilityDisplay &
     Pick<LicenseAvailability, "canRequestExclusive" | "canRequestNonExclusive">;
+  /**
+   * The signed-in user's email (stored form), or null: an auto-renewal opt-in with it is confirmed at once (04 §9.36).
+   * The read sets no cookie.
+   */
+  sessionEmail: string | null;
+  /** When the server rendered the page (ISO): the opt-in's estimated dates, the same in the browser (07 D134). */
+  renderedAt: string;
 };
+
+/** The license page's data before the request's own facts (the session, the render time) are added. */
+export type LicenseOfferDTO = Omit<
+  LicensePageDTO,
+  "sessionEmail" | "renderedAt"
+>;
 
 /** The buyer-facing people notice (04 §11.2); the Rights step shows it to the creator after "Buyers will see:". */
 export const PEOPLE_NOTICE =

@@ -10,6 +10,8 @@ import {
   type RateDimension,
   type RateOptionKey,
   REGION_KEYS,
+  RENEWABLE_TERM_KEYS,
+  type RenewableTermKey,
   type TermKey,
   type TerritoryKey,
   type UseKey,
@@ -265,6 +267,30 @@ export function repairSelection(
         : groupsMoved,
   };
 }
+
+/**
+ * Whether `selection` can carry auto-renewal (07 D114, D133): Exclusive with any exclusive term. Its term key is then a
+ * renewable one.
+ */
+export function isAutoRenewEligible(
+  selection: Pick<Selection, "exclusive" | "term">,
+): selection is Pick<Selection, "exclusive"> & { term: RenewableTermKey } {
+  return selection.exclusive && isOneOf(RENEWABLE_TERM_KEYS, selection.term);
+}
+
+/**
+ * Every field of `selection`, as one string: the license page keeps the auto-renewal tick for the key it was ticked
+ * under, so any change of Use, Term, Territory, the country or region, or License type (the buyer's or a repair's)
+ * unticks it (07 D114; 04 §9.36).
+ */
+export const selectionKey = (selection: Selection) =>
+  [
+    selection.use,
+    selection.term,
+    selection.territory,
+    selection.territoryCode ?? "",
+    selection.exclusive ? "exclusive" : "standard",
+  ].join("|");
 
 /** Where a term an exclusive license can't last moves when the buyer picks Exclusive: the longest one on (OQ-57). */
 const EXCLUSIVE_TERMS_LONGEST_FIRST = [

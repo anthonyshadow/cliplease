@@ -3,6 +3,7 @@ import {
   cancelKey,
   captureKey,
   checkoutSessionKey,
+  pmDetachKey,
   refundKey,
   stripeCancelReason,
   transferGroupFor,
@@ -34,6 +35,10 @@ describe("payment keys (07 §2.4, D74)", () => {
     // A new claim, a new key: never the transfer's.
     expect(refundKey(ID, 2)).not.toBe(refundKey(ID, 1));
     expect(transferReversalKey(ID, 1)).not.toBe(transferKey(ID, 1));
+  });
+
+  it("keys a saved card's detach by the card alone (07 §9.2)", () => {
+    expect(pmDetachKey("pm_fake_abc")).toBe("pm-detach:pm_fake_abc");
   });
 
   it("tells Stripe a decline was the customer's choice, and every other cancel abandoned", () => {

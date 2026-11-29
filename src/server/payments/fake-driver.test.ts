@@ -67,3 +67,72 @@ describe("fake refund and reverseTransfer (07 D76, D86, D95)", () => {
     ).rejects.toThrow("not a request id");
   });
 });
+
+describe("the fake's saved card (07 D115; P22c)", () => {
+  it("is the opt-in's: cus_fake_ and pm_fake_ + the request, off-session, a Visa ending 4242 that expires 12/2030", async () => {
+    const { savedCardOf } = await import("./fake-card");
+    expect(
+      savedCardOf({ id: REQUEST, origin: "checkout", autoRenewOptIn: true }),
+    ).toEqual({
+      customerId: `cus_fake_${REQUEST}`,
+      paymentMethodId: `pm_fake_${REQUEST}`,
+      setupFutureUsage: "off_session",
+      card: { brand: "visa", last4: "4242", expMonth: 12, expYear: 2030 },
+    });
+  });
+
+  it.each([
+    { origin: "checkout", autoRenewOptIn: false },
+    { origin: "auto_renewal", autoRenewOptIn: true },
+  ] as const)(
+    "is none for $origin with opt-in $autoRenewOptIn",
+    async (row) => {
+      const { NO_SAVED_CARD, savedCardOf } = await import("./fake-card");
+      expect(savedCardOf({ id: REQUEST, ...row })).toEqual(NO_SAVED_CARD);
+    },
+  );
+
+  it("detaches a pm_fake_ card (twice is fine), and refuses any other id", async () => {
+    const pm = `pm_fake_${REQUEST}`;
+    await expect(
+      fake.detachPaymentMethod(pm, `pm-detach:${pm}`),
+    ).resolves.toEqual({
+      ok: true,
+    });
+    await expect(
+      fake.detachPaymentMethod(pm, `pm-detach:${pm}`),
+    ).resolves.toEqual({
+      ok: true,
+    });
+    await expect(fake.detachPaymentMethod("pm_real", "k")).rejects.toThrow(
+      "unknown pm_fake id",
+    );
+  });
+
+  it("refuses an opt-in without its consent line, and a line without the opt-in", async () => {
+    const input = {
+      currency: "cad" as const,
+      requestId: REQUEST,
+      buyerToken: "t".repeat(43),
+      buyerEmail: "sam@dailylaughs.com",
+      licensePriceCents: 472500,
+      platformFeeCents: 47250,
+      licenseLabel: "x",
+      checkoutExpiresAt: new Date(),
+    };
+    await expect(
+      fake.createCheckout({
+        ...input,
+        saveCardForRenewal: true,
+        renewalConsentLine: null,
+      }),
+    ).rejects.toThrow("consent line");
+    await expect(
+      fake.createCheckout({
+        ...input,
+        saveCardForRenewal: false,
+        renewalConsentLine: "x",
+      }),
+    ).rejects.toThrow("consent line");
+  });
+});

@@ -492,6 +492,7 @@ describe("createLicenseRequest: snapshots (07 D81, D84)", () => {
       await createLicenseRequest(input(live.id), {
         ip: null,
         userAgent: clientUserAgent("x".repeat(600)),
+        sessionUser: null,
       }),
     );
     const row = await onlyRequest(live.id);
@@ -709,6 +710,7 @@ describe("the buyer's pages: the fake checkout and /r (05 §4.3, §10; owner ans
       statusReason: null,
       // Its waiting line's one fact (owner answer Q-178).
       exclusive: false,
+      autoRenewOptIn: false,
       scope: "Paid social ads · 1 year · Worldwide",
       licensePriceCents: 157500,
       amountTotalCents: DEMO_TOTAL,
@@ -765,6 +767,8 @@ describe("createLicenseRequest: another currency's account (07 D94, D95)", () =>
           platformFeeCents: 15750,
           licenseLabel: "x",
           checkoutExpiresAt: new Date(),
+          saveCardForRenewal: false,
+          renewalConsentLine: null,
         }),
       ).rejects.toThrow("a usd checkout on the cad account");
       const creator = await insertCreator({ payoutCurrency: "usd" });

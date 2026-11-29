@@ -263,6 +263,28 @@ describe("LicenseDelivery, /l (05 §4.4; 04 §10.2)", () => {
     expect(container.textContent).not.toContain(KEY);
   });
 
+  it("adds the summary's Renewal row while auto-renewal is on, at the agreed price (04 §10.2 item 9a; P22c)", async () => {
+    const renewing =
+      "Renews every year for CA$5,197.50 unless you turn it off.";
+    const exclusive = { ...SNAPSHOT, exclusive: true };
+    const openSummary = () =>
+      act(async () =>
+        fireEvent.click(
+          screen.getByRole("button", { name: "What you can do" }),
+        ),
+      );
+    const { container, unmount } = page({
+      snapshot: exclusive,
+      renewal: renewalView({ autoRenew: true, displayState: "auto_renew_on" }),
+    });
+    await openSummary();
+    expect(container.textContent).toContain(renewing);
+    unmount();
+    const off = page({ snapshot: exclusive, renewal: renewalView() });
+    await openSummary();
+    expect(off.container.textContent).not.toContain(renewing);
+  });
+
   it("gives a renewal chain its read-only Renewal block with the one Manage link, after the summary (04 §10.2 item 9a; P22b)", () => {
     page({
       renewal: renewalView(),

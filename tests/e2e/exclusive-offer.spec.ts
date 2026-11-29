@@ -18,6 +18,7 @@ import {
   radio,
   requestButton,
   requestLicense,
+  tickTerms,
 } from "./helpers/buyer";
 import { collectConsoleErrors } from "./helpers/console";
 import { signUpCreator } from "./helpers/creator";
@@ -376,9 +377,7 @@ test("AD-67: a press the video can't take any more, at 1280 × 720: the page tur
   await hydrated(buyer);
   await choose(buyer, "territory", "worldwide");
   await fillDetails(buyer);
-  const terms = buyer.getByRole("checkbox");
-  await terms.focus();
-  await terms.press("Space");
+  await tickTerms(buyer);
 
   // Another buyer's Exclusive reaches the fake checkout first, and stays there: its unpaid hold reserves the video.
   const otherContext = await browser.newContext({

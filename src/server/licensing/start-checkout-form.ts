@@ -27,6 +27,7 @@ export function startCheckoutFields(formData: FormData) {
     // The page posts "" until a country or region is chosen, and for Worldwide.
     territoryCode: text("territoryCode") || null,
     exclusive: formData.get("exclusive") === "true",
+    autoRenew: formData.get("autoRenew") === "true",
     licenseeName: text("licenseeName"),
     contactName: text("contactName"),
     buyerEmail: text("buyerEmail"),

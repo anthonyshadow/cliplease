@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { licenseApprovedSubject } from "@/server/email/subjects";
 import { BARE_DOLLAR } from "../../tests/helpers/money";
-import { LicenseApproved, type LicenseApprovedProps } from "./license-approved";
+import { AGREED_PRICE } from "../../tests/helpers/renewal-view-fixtures";
+import {
+  type EnrolledRenewal,
+  LicenseApproved,
+  type LicenseApprovedProps,
+} from "./license-approved";
 import { renderEmail } from "./render";
 
 const TOKEN = "A".repeat(43);
@@ -23,6 +28,23 @@ const approved: LicenseApprovedProps = {
   exclusiveEndsAt: null,
   renewal: null,
 };
+
+const MANAGE_URL =
+  "http://localhost:3100/licenses/5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f";
+const TERMS_URL = "http://localhost:3100/legal/terms#auto-renewal";
+
+/** A 1-year exclusive license approved Fri 20 Nov 2026 at 15:00 UTC, auto-renewal on, its buyer in New York. */
+const ENROLLED: EnrolledRenewal = {
+  autoRenew: true,
+  price: AGREED_PRICE,
+  termKey: "y1",
+  endsAt: new Date("2027-11-20T15:00:00Z"),
+  timeZone: "America/New_York",
+  lockedFromStart: false,
+  manageUrl: MANAGE_URL,
+  termsUrl: TERMS_URL,
+};
+const RENEWAL_DATE = "Sat 20 Nov 2027, 10:00 AM EST (15:00 UTC)";
 
 const EXCLUSIVE_LINE =
   "This license is exclusive: no one else can license this video until 20 Nov 2027, 15:00 UTC.";
@@ -122,12 +144,73 @@ describe("license-approved (05 §8, to the buyer; 01 J9.3; 07 D98)", () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 
+  it("confirms the enrollment under the exclusive line: the terms as agreed, then its two links (owner answer Q-223)", async () => {
+    const { html, text } = await renderEmail(
+      <LicenseApproved
+        {...approved}
+        amountTotalCents={519750}
+        exclusiveEndsAt={new Date("2027-11-20T15:00:00Z")}
+        renewal={ENROLLED}
+      />,
+    );
+    const order = [
+      EXCLUSIVE_LINE,
+      "Auto-renewal is on.",
+      `Renews on ${RENEWAL_DATE} · Auto-renewal on`,
+      `We'll charge your card CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50) on ${RENEWAL_DATE}, the day this term ends, and every year after that, until you turn auto-renewal off.`,
+      "We charge your card on the renewal date, before your current term ends (at most about a day before).",
+      "We email you 30 days, 7 days and 48 hours before each renewal.",
+      "A higher price is never charged unless you accept it; if you don't, auto-renewal turns off.",
+      "Turn it off any time in My licenses; your license stays valid until 20 Nov 2027, 15:00 UTC.",
+      "Manage or turn off auto-renewal in My licenses",
+      `Renewal terms: ${TERMS_URL}`,
+      "First snow",
+    ];
+    const at = order.map((part) => text.indexOf(part));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    const hrefs = [...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
+    expect(hrefs).toContain(MANAGE_URL);
+    expect(hrefs).toContain(TERMS_URL);
+    expect(text).not.toContain("is locked at");
+    expect(text).not.toContain(DOESNT_RENEW);
+    // The amounts only: never the card (04 §9.37).
+    expect(text).not.toMatch(/4242|Visa|•/);
+    expect(text).not.toMatch(BARE_DOLLAR);
+  });
+
+  it("a 30-day term: every 30 days, two reminders, and its price locked for the renewal date", async () => {
+    const { text } = await renderEmail(
+      <LicenseApproved
+        {...approved}
+        amountTotalCents={519750}
+        exclusiveEndsAt={new Date("2026-12-20T15:00:00Z")}
+        renewal={{
+          ...ENROLLED,
+          termKey: "d30",
+          endsAt: new Date("2026-12-20T15:00:00Z"),
+          lockedFromStart: true,
+        }}
+      />,
+    );
+    const date = "Sun 20 Dec 2026, 10:00 AM EST (15:00 UTC)";
+    expect(text).toContain(
+      `on ${date}, the day this term ends, and every 30 days after that`,
+    );
+    expect(text).toContain(
+      "We email you 7 days and 48 hours before each renewal.",
+    );
+    expect(text).toContain(
+      `Your renewal price for ${date} is locked at CA$5,197.50.`,
+    );
+  });
+
   it("leaves the line out when auto-renewal is on, and for a license without a chain", async () => {
     const on = await renderEmail(
       <LicenseApproved
         {...approved}
         exclusiveEndsAt={new Date("2027-11-20T15:00:00Z")}
-        renewal={{ autoRenew: true }}
+        renewal={ENROLLED}
       />,
     );
     expect(on.text).not.toContain(DOESNT_RENEW);

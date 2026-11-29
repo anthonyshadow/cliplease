@@ -2,6 +2,8 @@ import { expect, type Page, type Route } from "@playwright/test";
 import type { RateOptionKey } from "../../../src/lib/domain/values";
 import { CHECKOUT_COPY } from "../../../src/lib/licensing/checkout-copy";
 import { LICENSE_PAGE_COPY } from "../../../src/lib/licensing/license-page";
+import { normalizeEmail } from "../../../src/lib/validation/email";
+import { readSignInCode } from "../../helpers/read-latest-email";
 import {
   isServerAction,
   pressAndSettle,
@@ -59,6 +61,24 @@ export const E2E_LICENSEE = "Daily Laughs Media LLC";
 export const buyerStatusUrl = (page: Page) =>
   page.url().replace(/&session_id=[^&]*$/, "");
 
+/** The license form ("Your details", #license-form): its Email, apart from the auto-renewal block's own (Q-222). */
+export const detailsForm = (page: Page) => page.locator("#license-form");
+
+/** Your details' Email field. */
+export const detailsEmail = (page: Page) =>
+  detailsForm(page).getByLabel("Email", { exact: true });
+
+/** The terms checkbox: an exclusive page also has the auto-renewal box (P22c). */
+export const termsBox = (page: Page) =>
+  page.locator('input[name="acceptTerms"]');
+
+/** Ticks the terms by keyboard, as a buyer who has filled in the details. */
+export async function tickTerms(page: Page) {
+  const terms = termsBox(page);
+  await terms.focus();
+  await terms.press("Space");
+}
+
 /** Fills "Your details" with a valid `licensee`, name and `email`; the terms stay unticked. */
 export async function fillDetails(
   page: Page,
@@ -69,7 +89,37 @@ export async function fillDetails(
 ) {
   await page.getByLabel("Licensed to", { exact: true }).fill(licensee);
   await page.getByLabel("Your name", { exact: true }).fill("Sam Lee");
-  await page.getByLabel("Email", { exact: true }).fill(email);
+  await detailsEmail(page).fill(email);
+}
+
+/** RenewalOptIn's box, whatever the term's interval (04 §9.36). */
+export const renewalBox = (page: Page) =>
+  page.getByRole("checkbox", { name: /^Renew automatically / });
+
+/** InlineEmailCode's Send code. */
+export const sendCodeButton = (page: Page) =>
+  page.getByRole("button", { name: "Send code", exact: true });
+
+/**
+ * Sends the inline code to the Email already typed and enters it as one fill (a paste): the 6th digit verifies, and the
+ * block reads "Email confirmed · {address}". `email` is the address as typed; the code goes to its stored form.
+ */
+export async function confirmInlineEmail(page: Page, email: string) {
+  const address = normalizeEmail(email);
+  const since = Date.now();
+  await sendCodeButton(page).click();
+  const code = page.getByLabel("6-digit code", { exact: true });
+  await expect(code).toBeFocused();
+  await code.fill(await readSignInCode(address, since));
+  await expect(
+    page.getByText(`Email confirmed · ${address}`, { exact: true }),
+  ).toBeVisible();
+}
+
+/** Ticks the auto-renewal box and confirms `email` (P22c): the box on, Your details' Email locked to the session's. */
+export async function turnOnAutoRenew(page: Page, email: string) {
+  await renewalBox(page).check();
+  await confirmInlineEmail(page, email);
 }
 
 /** The fake checkout's page for a new request (07 D35). */
@@ -120,6 +170,8 @@ export type LicenseChoice = {
   email?: string;
   /** Who the license is for (E2E_LICENSEE unless given): a spec with several requests tells its rows apart by it. */
   licensee?: string;
+  /** Ticks auto-renewal and confirms the email with its code (an exclusive term; needs `email`). */
+  autoRenew?: boolean;
 };
 
 /**
@@ -129,7 +181,16 @@ export type LicenseChoice = {
 export async function requestLicense(
   page: Page,
   shareUrl: string,
-  { use, term, territory, country, exclusive, email, licensee }: LicenseChoice,
+  {
+    use,
+    term,
+    territory,
+    country,
+    exclusive,
+    email,
+    licensee,
+    autoRenew,
+  }: LicenseChoice,
 ) {
   await page.goto(shareUrl);
   await hydrated(page);
@@ -145,9 +206,11 @@ export async function requestLicense(
       .selectOption(country);
   }
   await fillDetails(page, { email, licensee });
-  const terms = page.getByRole("checkbox");
-  await terms.focus();
-  await terms.press("Space");
+  if (autoRenew) {
+    if (!email) throw new Error("requestLicense: auto-renewal needs an email");
+    await turnOnAutoRenew(page, email);
+  }
+  await tickTerms(page);
   await pressLocator(requestButton(page));
   await page.waitForURL(FAKE_CHECKOUT_URL);
   return page.url().split("/").at(-1) ?? "";

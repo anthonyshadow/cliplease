@@ -11,15 +11,16 @@ import type {
   PaymentsDriver,
   PiStatus,
 } from "./driver";
+import { savedCardOf } from "./fake-card";
 import { transferGroupFor } from "./keys";
 
 /** A card hold lasts 7 days (07 D35). */
 const HOLD_MS = 7 * DAY_MS;
 
-const FAKE_ID = /^(cs|pi)_fake_(.+)$/;
+const FAKE_ID = /^(cs|pi|pm)_fake_(.+)$/;
 
-/** The request behind a fake id (`cs_fake_<id>`, `pi_fake_<id>`); anything else throws before any query. */
-function requestIdOf(kind: "cs" | "pi", fakeId: string): string {
+/** The request behind a fake id (`cs_fake_<id>`, `pi_fake_<id>`, `pm_fake_<id>`); anything else throws before any query. */
+function requestIdOf(kind: "cs" | "pi" | "pm", fakeId: string): string {
   const match = FAKE_ID.exec(fakeId);
   const requestId = match?.[2];
   if (match?.[1] !== kind || !requestId || !isUuid(requestId)) {
@@ -41,6 +42,8 @@ async function requestRow(requestId: string, currency: Currency) {
       amountTotalCents: licenseRequest.amountTotalCents,
       paymentIntentId: licenseRequest.stripePaymentIntentId,
       authorizedAt: licenseRequest.authorizedAt,
+      origin: licenseRequest.origin,
+      autoRenewOptIn: licenseRequest.autoRenewOptIn,
     })
     .from(licenseRequest)
     .where(eq(licenseRequest.id, requestId));
@@ -188,6 +191,12 @@ export function createFakeDriver({
         );
       }
       if (!isUuid(i.requestId)) throw new Error("fake driver: bad request id");
+      // A programming error: the opt-in always comes with its consent line, and only with it (07 D114).
+      if (i.saveCardForRenewal !== (i.renewalConsentLine !== null)) {
+        throw new Error(
+          "fake driver: saveCardForRenewal without its consent line, or the reverse",
+        );
+      }
       return {
         sessionId: `cs_fake_${i.requestId}`,
         url: checkoutUrl(i.requestId),
@@ -241,6 +250,7 @@ export function createFakeDriver({
           ? new Date(authorizedAt.getTime() + HOLD_MS)
           : null,
         requestId: row.id,
+        ...savedCardOf(row),
       };
     },
     async capture(paymentIntentId) {
@@ -276,6 +286,11 @@ export function createFakeDriver({
       if (!isUuid(requestId)) throw new Error("fake driver: not a request id");
       await requestRow(requestId, currency);
       return { ok: true, reversalId: `trr_fake_${requestId}` };
+    },
+    async detachPaymentMethod(paymentMethodId) {
+      // Stateless: a detach always succeeds, a second one too (Stripe's already-detached is ok, 07 D125).
+      requestIdOf("pm", paymentMethodId);
+      return { ok: true };
     },
     async parseWebhook() {
       // Webhooks come only from Stripe; the fake never accepts one (02 §5.8).

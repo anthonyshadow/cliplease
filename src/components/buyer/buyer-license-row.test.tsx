@@ -121,6 +121,21 @@ describe("BuyerLicenseRow (04 §9.37; 05 §4.9)", () => {
     expect(link().textContent).not.toContain("Auto-renewal is off.");
   });
 
+  it("reads an opted-in chain's Line 4 as Renews on {date} · Auto-renewal on, with the solid-dot pill (P22c)", () => {
+    row({
+      exclusive: true,
+      endsAt: "2027-11-20T15:00:00.000Z",
+      renewal: renewalView({ autoRenew: true, displayState: "auto_renew_on" }),
+    });
+    expect(
+      screen.getByRole("link", {
+        name: "First snow, CL-7K3M-9QXA, Valid, Auto-renew on",
+        description: /Renews on 20 Nov 2027 · Auto-renewal on/,
+      }),
+    ).toBe(link());
+    expect(link().textContent).not.toMatch(/4242|Visa/);
+  });
+
   it("gives a standard license no Line 4", () => {
     row();
     expect(link().textContent).not.toMatch(/renew/i);

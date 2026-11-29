@@ -1,23 +1,27 @@
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { db } from "../../src/db/client";
 import { socialPost, video, videoPosting } from "../../src/db/schema";
 import type { Video } from "../../src/db/schema/types";
 import type { PayoutsStatus } from "../../src/lib/domain/values";
 import { DAY_MS } from "../../src/lib/time";
 import { MUSIC_DISABLED_USES } from "../../src/lib/videos/rights";
+import { saveRateCard } from "../../src/server/pricing/rate-card";
 import {
   getLicensePageData,
   readLicensePageData,
 } from "../../src/server/videos/public";
+import { mockNextHeaders, signInWithOtp } from "../helpers/auth";
 import {
   insertLicense,
   insertLicenseRequest,
   insertVideoPosting,
   publishVideo,
+  randomHex,
 } from "../helpers/factories";
 import { OBJECT_KEY } from "../helpers/object-key";
 import { postingsOf } from "../helpers/postings";
+import { cardWith } from "../helpers/rate-card-fixtures";
 import {
   pricedCreator,
   readyLibraryVideo,
@@ -31,11 +35,11 @@ import { storedPayouts } from "../helpers/transfer-fixtures";
 // the video's availability, never a renewal plan's id.
 const MOCK_ON = ["mock"] as const;
 
-/** A creator's published Library video (its verified Demo source posting) and the creator. */
+/** A creator's published Library video (its verified Demo source posting), the creator and its actor. */
 async function liveLibraryVideo(off: Parameters<typeof pricedCreator>[0] = []) {
-  const { creator } = await pricedCreator(off);
+  const { creator, actor } = await pricedCreator(off);
   const live = await publishVideo(await readyLibraryVideo(creator.id));
-  return { creator, live };
+  return { creator, actor, live };
 }
 
 const read = (
@@ -43,6 +47,9 @@ const read = (
   v: Pick<Video, "slug">,
   platforms: readonly ("mock" | "instagram")[] = MOCK_ON,
 ) => readLicensePageData(handle, v.slug, platforms);
+
+// getLicensePageData reads the session (P22c): its request headers, with no cookie unless a test signs in.
+vi.mock("next/headers", () => import("../helpers/next-headers"));
 
 describe("readLicensePageData", () => {
   it("gives a published Library video's page: the poster route, the Demo badge, its posting and the CAD options", async () => {
@@ -280,10 +287,29 @@ describe("readLicensePageData", () => {
 
 describe("getLicensePageData", () => {
   // React's cache() shares one read between generateMetadata and the page only inside a server request; here it is the
-  // plain read with the server's own enabled platforms (mock, in tests).
-  it("reads with the server's enabled platforms", async () => {
+  // plain read with the server's own enabled platforms (mock, in tests), and a request's facts: no session cookie here.
+  it("reads with the server's enabled platforms, the session's email and the render time (P22c)", async () => {
+    mockNextHeaders(null);
     const { creator, live } = await liveLibraryVideo();
+    const before = Date.now();
     const page = await getLicensePageData(creator.handle, live.slug);
     expect(page?.video.id).toBe(live.id);
+    expect(page?.sessionEmail).toBeNull();
+    const renderedAt = Date.parse(page?.renderedAt ?? "");
+    expect(renderedAt).toBeGreaterThanOrEqual(before);
+    expect(renderedAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("gives a signed-in viewer's email in its stored form where an exclusive can be requested, else none", async () => {
+    const email = `Buyer-${randomHex(4)}@Example.com`;
+    mockNextHeaders(await signInWithOtp(email));
+    const { creator, actor, live } = await liveLibraryVideo();
+    const standardOnly = await getLicensePageData(creator.handle, live.slug);
+    expect(standardOnly?.availability.canRequestExclusive).toBe(false);
+    expect(standardOnly?.sessionEmail).toBeNull();
+    await saveRateCard(actor, cardWith(true, 30000));
+    const page = await getLicensePageData(creator.handle, live.slug);
+    expect(page?.availability.canRequestExclusive).toBe(true);
+    expect(page?.sessionEmail).toBe(email.toLowerCase());
   });
 });

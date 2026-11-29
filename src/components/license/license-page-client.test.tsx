@@ -55,6 +55,8 @@ afterEach(() => {
 });
 
 const SUBMISSION_ID = "6f4c8d7e-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
+/** The server render's time: the opt-in's estimated renewal dates (07 D134). */
+const RENDERED_AT = "2026-11-20T15:00:00.000Z";
 
 const OTHERS_RUNNING = {
   state: "non_exclusive_only",
@@ -121,6 +123,8 @@ function page(
     platformFeeMinCents: 200,
     selection,
     availability,
+    sessionEmail: null,
+    renderedAt: RENDERED_AT,
   };
 }
 
@@ -869,5 +873,194 @@ describe("Request license (P16a; 05 §4.1 Submit)", () => {
       expectStaysStandard(refresh);
       expect(hidden("territoryCode")).toBe("FR");
     });
+  });
+});
+
+describe("Auto-renewal opt-in (P22c; 04 §9.36; owner answers Q-222, Q-225)", () => {
+  const SAM = "sam@dailylaughs.com";
+  const BOX = "Renew automatically every year";
+  const box = () => screen.queryByRole("checkbox", { name: BOX });
+  const form = () => document.getElementById("license-form") as HTMLElement;
+  const detailsEmail = () =>
+    within(form()).getByLabelText("Email") as HTMLInputElement;
+  const confirmedLine = () => screen.queryByText(`Email confirmed · ${SAM}`);
+  const notice = () =>
+    document.querySelector("[data-license-notice]")?.textContent;
+  const press = () =>
+    act(async () => {
+      fireEvent.click(within(bar() as HTMLElement).getByRole("button"));
+    });
+  const refusal = (code: string, extra: Record<string, unknown> = {}) => ({
+    ok: false,
+    error: { code, message: "Something went wrong. Try again." },
+    ...extra,
+  });
+
+  /** Paid social ads · 1 year · Worldwide · Exclusive, with valid details and the terms ticked. */
+  function exclusiveYear(dto: LicensePageDTO = offering()) {
+    const shown = show(dto);
+    choose("use", "paid_social");
+    choose("term", "y1");
+    choose("territory", "worldwide");
+    choose("exclusive", "true");
+    const type = (label: string, value: string) =>
+      fireEvent.change(within(form()).getByLabelText(label), {
+        target: { value },
+      });
+    type("Licensed to", "Daily Laughs Media LLC");
+    type("Your name", "Sam Lee");
+    type("Email", SAM);
+    fireEvent.click(
+      form().querySelector("input[name=acceptTerms]") as HTMLElement,
+    );
+    return shown;
+  }
+  const tick = () => fireEvent.click(box() as HTMLElement);
+  const signedIn = () => ({ ...offering(), sessionEmail: SAM });
+
+  it("shows no box for Standard, and an unticked one for every exclusive term, labelled by its interval", () => {
+    show(offering());
+    choose("use", "paid_social");
+    choose("term", "y1");
+    expect(box()).toBeNull();
+    choose("exclusive", "true");
+    expect(box()?.getAttribute("aria-checked")).toBe("false");
+    choose("term", "d30");
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Renew automatically every 30 days",
+      }),
+    ).toBeTruthy();
+    expect(hidden("autoRenew")).toBe("false");
+  });
+
+  it("prints the 07 D142 disclosure at the quote's amounts, from the render's date", () => {
+    exclusiveYear();
+    const id = box()?.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(id)?.textContent).toContain(
+      "We'll charge this card CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50) on 20 Nov 2027, the day this term ends",
+    );
+  });
+
+  it("ticking opens the email code on the same Email, both ways, and posts nothing until confirmed", () => {
+    exclusiveYear();
+    tick();
+    const inline = within(
+      document.querySelector("[data-renewal-opt-in]") as HTMLElement,
+    ).getByLabelText("Email") as HTMLInputElement;
+    expect(inline.value).toBe(SAM);
+    fireEvent.change(inline, { target: { value: "ana@studio.com" } });
+    expect(detailsEmail().value).toBe("ana@studio.com");
+    fireEvent.change(detailsEmail(), { target: { value: SAM } });
+    expect(inline.value).toBe(SAM);
+    expect(hidden("autoRenew")).toBe("false");
+    expect(document.body.textContent).not.toContain("Renews every year");
+  });
+
+  it("any change of choice clears the box, and choosing back doesn't tick it again", () => {
+    exclusiveYear();
+    tick();
+    choose("term", "m6");
+    expect(
+      screen
+        .getByRole("checkbox", { name: "Renew automatically every 6 months" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+    choose("term", "y1");
+    expect(box()?.getAttribute("aria-checked")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Send code" })).toBeNull();
+  });
+
+  it("a session with the same email confirms at once: Email locked, the summary's Renewal row, autoRenew posted", async () => {
+    mocks.startCheckout.mockReturnValue(new Promise(() => {}));
+    exclusiveYear(signedIn());
+    fireEvent.change(detailsEmail(), {
+      target: { value: " Sam@DailyLaughs.com" },
+    });
+    tick();
+    expect(confirmedLine()).not.toBeNull();
+    expect(detailsEmail().readOnly).toBe(true);
+    expect(detailsEmail().value).toBe(SAM);
+    expect(document.body.textContent).toContain(
+      "Renews every year for CA$5,197.50 unless you turn it off. A higher price needs your OK.",
+    );
+    expect(hidden("autoRenew")).toBe("true");
+    await press();
+    const data = mocks.startCheckout.mock.lastCall?.[0] as FormData;
+    expect(data.get("autoRenew")).toBe("true");
+    expect(data.get("buyerEmail")).toBe(SAM);
+  });
+
+  it("unticking after confirming keeps the session but frees the Email again", () => {
+    exclusiveYear(signedIn());
+    tick();
+    tick();
+    expect(detailsEmail().readOnly).toBe(false);
+    expect(hidden("autoRenew")).toBe("false");
+    tick();
+    expect(confirmedLine()).not.toBeNull();
+  });
+
+  it("a press with the box ticked and no code asks for one at Send code, and sends nothing", async () => {
+    exclusiveYear();
+    tick();
+    await press();
+    const send = screen.getByRole("button", { name: "Send code" });
+    expect(document.activeElement).toBe(send);
+    expect(
+      screen.getByText("Confirm your email to turn on auto-renewal."),
+    ).toBeTruthy();
+    expect(mocks.startCheckout).not.toHaveBeenCalled();
+  });
+
+  it("auth_required: back to Send with the same words, the Email free again, and a refresh", async () => {
+    mocks.startCheckout.mockResolvedValue(refusal("auth_required"));
+    exclusiveYear(signedIn());
+    tick();
+    await press();
+    expect(confirmedLine()).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Send code" }),
+    );
+    expect(
+      screen.getByText("Confirm your email to turn on auto-renewal."),
+    ).toBeTruthy();
+    expect(detailsEmail().readOnly).toBe(false);
+    expect(hidden("autoRenew")).toBe("false");
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("a new price unticks the box and the banner says so (Q-225)", async () => {
+    mocks.startCheckout.mockResolvedValue(
+      refusal("price_changed", { totalCents: 540000 }),
+    );
+    exclusiveYear(signedIn());
+    tick();
+    await press();
+    expect(notice()).toBe(
+      "Prices changed since you opened this page. New total CA$5,400.00. Auto-renewal was unticked. Tick it again to agree to the new price.",
+    );
+    expect(box()?.getAttribute("aria-checked")).toBe("false");
+    expect(detailsEmail().readOnly).toBe(false);
+  });
+
+  it("a new price with the box unticked keeps the plain banner", async () => {
+    mocks.startCheckout.mockResolvedValue(
+      refusal("price_changed", { totalCents: 540000 }),
+    );
+    exclusiveYear();
+    await press();
+    expect(notice()).toBe(
+      "Prices changed since you opened this page. New total CA$5,400.00.",
+    );
+  });
+
+  it("auto_renew_not_allowed reads in the banner", async () => {
+    mocks.startCheckout.mockResolvedValue(refusal("auto_renew_not_allowed"));
+    exclusiveYear();
+    await press();
+    expect(notice()).toBe(
+      "Auto-renewal is only for exclusive licenses. Untick it or change your choice.",
+    );
   });
 });
