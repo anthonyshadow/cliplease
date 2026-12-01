@@ -197,7 +197,9 @@ export function InboxRow({
             <span className="text-footnote text-ink tracking-code">
               {request.licenseCode}
             </span>
-            <ViewLicenseLink />
+            <ViewLicenseLink
+              licenseId={renewed ? (request.licenseId ?? undefined) : undefined}
+            />
           </>
         ) : null}
       </div>

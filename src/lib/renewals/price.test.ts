@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { AutoRenewOffReason } from "@/lib/domain/values";
 import { formatMoney } from "@/lib/format";
+import { MAX_TOTAL_CENTS } from "@/lib/pricing/presets";
 import {
-  currentRenewalPrice,
+  decideRenewalPriceChange,
+  isOpenIncrease,
+  isUnclaimedRenewalRow,
+  type ProposalAmounts,
   type ProposalPrice,
+  planRenewalPrice,
+  proposalNewPrice,
+  proposalOldPrice,
   type RenewalPlanPrice,
+  renewalPriceFor,
+  validateRenewalPrice,
 } from "./price";
 
 // 07 D119, D138; the 1-year worked example: license CA$4,725.00 + service fee CA$472.50 = CA$5,197.50.
@@ -14,93 +22,243 @@ const PLAN: RenewalPlanPrice = {
   renewalPlatformFeeCents: 47_250,
   renewalAmountTotalCents: 519_750,
 };
-/** An increase to a CA$5,197.50 license: its own fee snapshot CA$519.75, total CA$5,717.25. */
-const increase = (status: ProposalPrice["status"]): ProposalPrice => ({
-  status,
-  direction: "increase",
-  newLicensePriceCents: 519_750,
-  newPlatformFeeCents: 51_975,
-  newAmountTotalCents: 571_725,
-});
 const AGREED = {
   currency: "cad",
   licensePriceCents: 472_500,
   platformFeeCents: 47_250,
   totalCents: 519_750,
 };
-const INCREASED = {
+/** An increase to a CA$5,197.50 license at its own fee snapshot (10 %, the CA$2.00 floor): total CA$5,717.25. */
+const PROPOSAL: ProposalAmounts = {
   currency: "cad",
-  licensePriceCents: 519_750,
-  platformFeeCents: 51_975,
-  totalCents: 571_725,
+  oldLicensePriceCents: 472_500,
+  newLicensePriceCents: 519_750,
+  newPlatformFeeCents: 51_975,
+  newAmountTotalCents: 571_725,
+  platformFeeBps: 1000,
+  platformFeeMinCents: 200,
 };
 
-describe("currentRenewalPrice (07 D119, D138)", () => {
-  it("is the plan's agreed price with no proposal: CA$5,197.50", () => {
-    const price = currentRenewalPrice(PLAN, null, null);
+describe("planRenewalPrice and a proposal's prices (07 D119; Q-239)", () => {
+  it("is the plan's agreed price: CA$5,197.50, in the plan's currency", () => {
+    const price = planRenewalPrice(PLAN);
     expect(price).toEqual(AGREED);
     expect(formatMoney(price.totalCents, price.currency)).toBe("CA$5,197.50");
+    expect(planRenewalPrice({ ...PLAN, currency: "usd" }).currency).toBe("usd");
   });
 
-  it("is a pending increase's price: CA$5,717.25", () => {
-    const price = currentRenewalPrice(PLAN, increase("pending"), null);
-    expect(price).toEqual(INCREASED);
-    expect(formatMoney(price.totalCents, price.currency)).toBe("CA$5,717.25");
-  });
-
-  it.each<AutoRenewOffReason | null>(["price_increase_not_answered", null])(
-    "is an unanswered (expired, still open) increase's price, reason %s",
-    (reason) => {
-      expect(currentRenewalPrice(PLAN, increase("expired"), reason)).toEqual(
-        INCREASED,
-      );
-    },
-  );
-
-  it("is a declined increase's price when the decline turned auto-renewal off", () => {
+  it("reads a proposal's new price as stored, and its old one at the proposal's own fee snapshot", () => {
+    expect(proposalNewPrice(PROPOSAL)).toEqual({
+      currency: "cad",
+      licensePriceCents: 519_750,
+      platformFeeCents: 51_975,
+      totalCents: 571_725,
+    });
+    expect(proposalOldPrice(PROPOSAL)).toEqual(AGREED);
+    // A floor above 10 % shows: the snapshot's, not today's.
     expect(
-      currentRenewalPrice(
-        PLAN,
-        increase("declined"),
-        "price_increase_declined",
-      ),
-    ).toEqual(INCREASED);
+      proposalOldPrice({
+        ...PROPOSAL,
+        oldLicensePriceCents: 1_000,
+        platformFeeMinCents: 500,
+      }).platformFeeCents,
+    ).toBe(500);
   });
 
-  it.each<[ProposalPrice["status"], AutoRenewOffReason | null]>([
-    ["declined", null],
-    ["declined", "buyer_turned_off"],
-    ["scheduled", null],
-    ["accepted", null],
-    ["applied", null],
-    ["superseded", null],
-  ])(
-    "stays the plan's price for a %s increase (reason %s)",
-    (status, reason) => {
-      expect(currentRenewalPrice(PLAN, increase(status), reason)).toEqual(
-        AGREED,
-      );
-    },
-  );
+  it.each<[ProposalPrice["status"], boolean]>([
+    ["pending", true],
+    ["expired", true],
+    ["declined", false],
+    ["scheduled", false],
+    ["applied", false],
+    ["superseded", false],
+  ])("isOpenIncrease for a %s increase: %s", (status, open) => {
+    expect(isOpenIncrease({ status, direction: "increase" })).toBe(open);
+    expect(isOpenIncrease({ status, direction: "decrease" })).toBe(false);
+  });
+});
 
-  it("stays the plan's price for a decrease, even pending", () => {
-    const decrease: ProposalPrice = {
+describe("renewalPriceFor and validateRenewalPrice (07 D119; P12's rules)", () => {
+  it("adds the service fee at 10 % with its CA$2.00 floor", () => {
+    expect(renewalPriceFor(525_000, "cad", 1000)).toEqual({
+      currency: "cad",
+      licensePriceCents: 525_000,
+      platformFeeCents: 52_500,
+      totalCents: 577_500,
+    });
+    expect(renewalPriceFor(400_000, "cad", 1000).totalCents).toBe(440_000);
+    expect(renewalPriceFor(1000, "cad", 1000)).toMatchObject({
+      platformFeeCents: 200,
+      totalCents: 1200,
+    });
+  });
+
+  it("refuses part of a dollar, less than the minimum and a total over one payment", () => {
+    expect(validateRenewalPrice(999, "cad", 1000)).toEqual({
+      ok: false,
+      reason: "below_min",
+    });
+    expect(validateRenewalPrice(900, "cad", 1000)).toEqual({
+      ok: false,
+      reason: "below_min",
+    });
+    expect(validateRenewalPrice(525_050, "cad", 1000)).toEqual({
+      ok: false,
+      reason: "not_whole",
+    });
+    // The largest whole-dollar price whose total fits, and the next dollar up.
+    const fits = Math.floor(MAX_TOTAL_CENTS.cad / 1.1 / 100) * 100;
+    expect(validateRenewalPrice(fits, "cad", 1000).ok).toBe(true);
+    expect(validateRenewalPrice(fits + 100, "cad", 1000)).toEqual({
+      ok: false,
+      reason: "over_max",
+    });
+    expect(validateRenewalPrice(525_000, "cad", 1000)).toMatchObject({
+      ok: true,
+      price: { totalCents: 577_500 },
+    });
+  });
+});
+
+describe("decideRenewalPriceChange (owner answers Q-239, Q-240; 07 D119 rules 1, 3, 4)", () => {
+  // The worked chain: a 1-year term ending Sat 20 Nov 2027 15:00 UTC, locked from 6 Oct 2027 15:00 UTC, agreed 472500.
+  const TERM = {
+    startsAt: new Date("2026-11-20T15:00:00Z"),
+    endsAt: new Date("2027-11-20T15:00:00Z"),
+    termKey: "y1",
+  } as const;
+  const decide = (
+    next: number,
+    now: string,
+    o: {
+      autoRenew?: boolean;
+      planStatus?: "active" | "reserved" | "ended";
+      currentTerm?: {
+        startsAt: Date;
+        endsAt: Date;
+        termKey: "d30" | "m6" | "y1";
+      };
+    } = {},
+  ) =>
+    decideRenewalPriceChange({
+      planStatus: o.planStatus ?? "active",
+      autoRenew: o.autoRenew ?? true,
+      agreedLicensePriceCents: 472_500,
+      nextLicensePriceCents: next,
+      currentTerm: o.currentTerm ?? TERM,
+      now: new Date(now),
+    });
+
+  it("an increase with 45 days' notice or more is pending until the renewal, with no extension", () => {
+    expect(decide(525_000, "2027-07-01T15:00:00Z")).toEqual({
+      ok: true,
       status: "pending",
-      direction: "decrease",
-      newLicensePriceCents: 400_000,
-      newPlatformFeeCents: 40_000,
-      newAmountTotalCents: 440_000,
-    };
-    expect(currentRenewalPrice(PLAN, decrease, null)).toEqual(AGREED);
+      direction: "increase",
+      insideLock: false,
+      windowStartsAt: new Date("2027-07-01T15:00:00Z"),
+      respondBy: TERM.endsAt,
+      extendTo: null,
+      email: "renewal-price-proposed",
+    });
+    // Exactly 45 days before the renewal: still enough notice.
+    expect(decide(525_000, "2027-10-06T15:00:00Z")).toMatchObject({
+      status: "pending",
+      extendTo: null,
+      respondBy: TERM.endsAt,
+    });
   });
 
-  it("carries the plan's currency", () => {
+  it("an increase with less notice extends the term to now + 45 days (the owner's 35-days-left example)", () => {
+    expect(decide(525_000, "2027-10-16T15:00:00Z")).toMatchObject({
+      status: "pending",
+      insideLock: true,
+      extendTo: new Date("2027-11-30T15:00:00Z"),
+      respondBy: new Date("2027-11-30T15:00:00Z"),
+    });
+    // One millisecond inside the 45 days.
+    expect(decide(525_000, "2027-10-06T15:00:00.001Z")).toMatchObject({
+      extendTo: new Date("2027-11-20T15:00:00.001Z"),
+    });
+  });
+
+  it("a 30-day term is always inside: any increase extends it to now + 45 days", () => {
+    const d30 = {
+      startsAt: new Date("2026-11-20T15:00:00Z"),
+      endsAt: new Date("2026-12-20T15:00:00Z"),
+      termKey: "d30",
+    } as const;
     expect(
-      currentRenewalPrice(
-        { ...PLAN, currency: "usd" },
-        increase("pending"),
-        null,
-      ).currency,
-    ).toBe("usd");
+      decide(525_000, "2026-11-20T15:00:00Z", { currentTerm: d30 }),
+    ).toMatchObject({
+      status: "pending",
+      insideLock: true,
+      extendTo: new Date("2027-01-04T15:00:00Z"),
+    });
+  });
+
+  it("a decrease applies at once before the lock, and from the next term inside it", () => {
+    expect(decide(400_000, "2027-07-01T15:00:00Z")).toEqual({
+      ok: true,
+      status: "applied",
+      direction: "decrease",
+      insideLock: false,
+      windowStartsAt: null,
+      respondBy: null,
+      extendTo: null,
+      email: "renewal-price-decreased",
+    });
+    expect(decide(400_000, "2027-10-25T15:00:00Z")).toMatchObject({
+      status: "scheduled",
+      insideLock: true,
+      extendTo: null,
+    });
+  });
+
+  it("with auto-renewal off, any change applies at once, inside the lock too", () => {
+    expect(
+      decide(525_000, "2027-10-25T15:00:00Z", { autoRenew: false }),
+    ).toMatchObject({
+      status: "applied",
+      insideLock: true,
+      extendTo: null,
+      email: "renewal-price-proposed",
+    });
+    expect(
+      decide(400_000, "2027-07-01T15:00:00Z", { autoRenew: false }),
+    ).toMatchObject({ status: "applied", email: "renewal-price-decreased" });
+  });
+
+  it("refuses a reserved or ended chain first, then the same price", () => {
+    expect(
+      decide(472_500, "2027-07-01T15:00:00Z", { planStatus: "reserved" }),
+    ).toEqual({ ok: false, reason: "plan_reserved" });
+    expect(
+      decide(525_000, "2027-07-01T15:00:00Z", { planStatus: "ended" }),
+    ).toEqual({ ok: false, reason: "plan_ended" });
+    expect(decide(472_500, "2027-07-01T15:00:00Z")).toEqual({
+      ok: false,
+      reason: "same_price",
+    });
+  });
+});
+
+describe("isUnclaimedRenewalRow (owner answer Q-236)", () => {
+  const row = {
+    stripeAttempt: 0,
+    paymentAction: null,
+    stripeCheckoutSessionId: null,
+  };
+  it("is true with no row yet, or a row no payment started on", () => {
+    expect(isUnclaimedRenewalRow(null)).toBe(true);
+    expect(isUnclaimedRenewalRow(row)).toBe(true);
+  });
+  it("is false after an attempt, under a claim, or with a Checkout stored", () => {
+    expect(isUnclaimedRenewalRow({ ...row, stripeAttempt: 1 })).toBe(false);
+    expect(
+      isUnclaimedRenewalRow({ ...row, paymentAction: "renewal_charge" }),
+    ).toBe(false);
+    expect(
+      isUnclaimedRenewalRow({ ...row, stripeCheckoutSessionId: "cs_x" }),
+    ).toBe(false);
   });
 });

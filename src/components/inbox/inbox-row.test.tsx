@@ -330,12 +330,13 @@ describe("InboxRow's Renewed row (04 §9.11; 07 D127; P22e)", () => {
     licensePriceCents: 472500,
     amountTotalCents: 519750,
     licenseCode: "CL-H2QW-8MZT",
+    licenseId: "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
     transferStatus: "succeeded",
     transferAmountCents: 472500,
     transferCurrency: "cad",
   };
 
-  it("reads {title} · Renewed · You get {price}, with its scope, the Exclusive and Approved pills, the new code, View license and Paid out", () => {
+  it("reads {title} · Renewed · You get {price}, with its scope, the Exclusive and Approved pills, the new code, View license (its page, P22f) and Paid out", () => {
     const { container } = inList(renewed);
     const row = within(firstRow(container));
     expect(
@@ -349,7 +350,7 @@ describe("InboxRow's Renewed row (04 §9.11; 07 D127; P22e)", () => {
     expect(row.getByText("CL-H2QW-8MZT")).toBeTruthy();
     expect(
       row.getByRole("link", { name: "View license" }).getAttribute("href"),
-    ).toBe("/dashboard/licenses");
+    ).toBe("/dashboard/licenses/7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f");
     expect(row.getByText("Paid out")).toBeTruthy();
     expect(row.queryByRole("button")).toBeNull();
     expect(firstRow(container).textContent).not.toMatch(BARE_DOLLAR);

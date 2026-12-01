@@ -59,7 +59,7 @@ function DownloadLink({
       wrap
       loading={pressed}
       loadingLabel={COPY.preparing}
-      className="w-full"
+      className="w-full text-left"
     >
       <a href={href} onClick={onClick}>
         {label}

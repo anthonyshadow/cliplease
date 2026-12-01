@@ -1,10 +1,12 @@
 // What a waiting request's ending left, for [int] tests (P19; P19b, P19c and P19g reuse them): its licenses, the
 // transitions that ended it, its outcome emails, its Stripe events and (P19b) its money movements. P19c adds its
-// auto-approve fallbacks and every email it has (templates or keys, the authorization's two included).
-import { and, asc, eq } from "drizzle-orm";
+// auto-approve fallbacks and every email it has (templates or keys, the authorization's two included). The renewal
+// suites (P22e, P22f) read emails by key prefix and an entity's audit actions.
+import { and, asc, eq, like } from "drizzle-orm";
 import { expect } from "vitest";
 import { db } from "../../src/db/client";
 import {
+  auditEvent,
   emailLog,
   license,
   moneyMovement,
@@ -95,3 +97,22 @@ export const movementsOf = (requestId: string): Promise<MoneyMovement[]> =>
     .from(moneyMovement)
     .where(eq(moneyMovement.licenseRequestId, requestId))
     .orderBy(asc(moneyMovement.kind));
+
+/** The email_log keys that start with `prefix` (a renewal notice's `<template>/<id>`), sorted. */
+export async function emailKeysStartingWith(prefix: string): Promise<string[]> {
+  const rows = await db
+    .select({ key: emailLog.idempotencyKey })
+    .from(emailLog)
+    .where(like(emailLog.idempotencyKey, `${prefix}%`));
+  return rows.map((r) => r.key).sort();
+}
+
+/** The audit actions on `entityId`, in order. */
+export async function auditActionsOn(entityId: string): Promise<string[]> {
+  const rows = await db
+    .select({ action: auditEvent.action })
+    .from(auditEvent)
+    .where(eq(auditEvent.entityId, entityId))
+    .orderBy(auditEvent.createdAt, auditEvent.id);
+  return rows.map((r) => r.action);
+}

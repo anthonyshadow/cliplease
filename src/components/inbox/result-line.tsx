@@ -8,17 +8,23 @@ import { SupportEmailLink } from "@/components/ui/support-email-link";
 import { INBOX_COPY, type ResultLine } from "@/lib/licensing/inbox";
 import { payoutLine } from "@/lib/licensing/payout-line";
 import type { CreatorRequest } from "@/lib/licensing/request-dto";
+import { creatorLicensePath } from "@/lib/urls";
 import { cn } from "@/lib/utils";
 import { PayoutsWaiting } from "./payouts-waiting";
 
 /** A request's footnote line in a row's text column or the request page's status block (04 §9.11). */
 export const LINE = "text-footnote wrap-anywhere";
 
-/** "View license" → /dashboard/licenses (04 §10.3, §11.5): after the issued line, and after a History row's code. */
-export function ViewLicenseLink() {
+/**
+ * "View license" (04 §10.3, §11.5): after the issued line, and after a History row's code, → /dashboard/licenses; a
+ * Renewed row's (`licenseId`) → that license's page (P22f).
+ */
+export function ViewLicenseLink({ licenseId }: { licenseId?: string } = {}) {
   return (
     <Link
-      href={CREATOR_NAV.licenses.href}
+      href={
+        licenseId ? creatorLicensePath(licenseId) : CREATOR_NAV.licenses.href
+      }
       className={cn(INLINE_LINK, "hit-44 text-footnote")}
     >
       {INBOX_COPY.viewLicense}

@@ -389,6 +389,8 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
       ],
       lockLine: null,
       note: null,
+      decreaseLine: null,
+      priceChange: null,
     });
   });
 
@@ -477,7 +479,7 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
     ).toBeNull();
   });
 
-  it("price_change_pending: the new total and the deadline in the viewer's zone", () => {
+  it("price_change_pending: the renewal goes ahead at the new price on its date, nothing asked (owner answer Q-239)", () => {
     const copy = renewalDisplayCopy(
       view({
         displayState: "price_change_pending",
@@ -490,11 +492,12 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
       { timeZone: TZ },
     );
     expect(copy.pill).toEqual({
-      label: "Price change waiting",
-      tone: "awaiting",
+      label: "New price",
+      tone: "neutral",
+      dot: "solid",
     });
     expect(copy.sentence).toBe(
-      "New renewal price waiting for your OK: CA$5,717.25. Answer by Tue 31 Aug, 11:00 AM EDT.",
+      "Renews automatically on 31 Aug 2027 at the new price, CA$5,717.25.",
     );
     expect(copy.facts[1]?.value).toBe(
       "CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50)",
@@ -635,6 +638,8 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
       facts: [{ label: "Ends", value: "20 Nov 2027" }],
       lockLine: null,
       note: null,
+      decreaseLine: null,
+      priceChange: null,
     });
     const perpetual = renewalDisplayCopy(
       { ...standard, termKey: "perpetual", endsAt: null },
@@ -730,7 +735,7 @@ describe("priceWithBreakdown", () => {
   it("names every pill the gallery shows", () => {
     expect(Object.values(RENEWAL_COPY.pills).map((p) => p.label)).toEqual([
       "Auto-renew on",
-      "Price change waiting",
+      "New price",
       "Payment needed",
       "Auto-renew off",
       "Doesn't renew",
@@ -763,5 +768,98 @@ describe("renewalHasPrimary (05 WF-15)", () => {
         }),
       ),
     ).toBe(false);
+  });
+});
+
+describe("the new price and decrease lines (04 §11.11; owner answers Q-239, Q-240)", () => {
+  const RAISED = {
+    currency: "cad",
+    licensePriceCents: 525_000,
+    platformFeeCents: 52_500,
+    totalCents: 577_500,
+  } as const;
+  const LOWERED = {
+    currency: "cad",
+    licensePriceCents: 400_000,
+    platformFeeCents: 40_000,
+    totalCents: 440_000,
+  } as const;
+  const pending = (extended: boolean, endsAt = "2027-11-20T15:00:00.000Z") =>
+    view({
+      displayState: "price_change_pending",
+      autoRenew: true,
+      endsAt,
+      renewalDate: endsAt,
+      agreedPrice: RAISED,
+      pendingChange: { newPrice: RAISED, respondBy: endsAt },
+      proposal: {
+        id: "33333333-3333-4333-8333-333333333333",
+        newPrice: RAISED,
+        oldPrice: AGREED_PRICE,
+        appliesOn: endsAt,
+        extended,
+        declinableNow: true,
+      },
+    });
+
+  it("a notified increase: the card's lines, no extension, and the decline notice's body", () => {
+    const copy = renewalDisplayCopy(pending(false), { timeZone: TZ });
+    expect(copy.pill).toEqual({
+      label: "New price",
+      tone: "neutral",
+      dot: "solid",
+    });
+    expect(copy.sentence).toBe(
+      "Renews automatically on 20 Nov 2027 at the new price, CA$5,775.00.",
+    );
+    expect(copy.priceChange).toEqual({
+      changed:
+        "@maya.films changed the renewal price to CA$5,775.00 (license CA$5,250.00 + service fee CA$525.00), up from CA$5,197.50.",
+      applies:
+        "Your renewal on 20 Nov 2027 will be charged CA$5,775.00. You don't need to do anything.",
+      extended: null,
+      optOut:
+        "Don't want to renew at this price? Decline before 20 Nov 2027 and auto-renewal turns off. Your license stays valid until 20 Nov 2027.",
+      noticeBody:
+        "Declining turns off auto-renewal right away, so we won't renew your license or charge you CA$5,775.00. Your license stays valid until 20 Nov 2027. Until then you can still renew at CA$5,775.00 from this page, and if you don't, we'll hold the video for you for 30 days after your license ends.",
+    });
+  });
+
+  it("after a free extension: the extension line with the new end", () => {
+    const copy = renewalDisplayCopy(pending(true, "2027-12-05T15:00:00.000Z"), {
+      timeZone: TZ,
+    });
+    expect(copy.priceChange?.extended).toBe(
+      "To give you 45 days' notice, we extended your current term to 5 Dec 2027 at no charge.",
+    );
+  });
+
+  it("a decrease: applied, or from the next term with the locked renewal named", () => {
+    const on = { displayState: "auto_renew_on", autoRenew: true } as const;
+    expect(
+      renewalDisplayCopy(
+        view({
+          ...on,
+          agreedPrice: LOWERED,
+          recentDecrease: { newPrice: LOWERED, fromNextTerm: false },
+        }),
+      ).decreaseLine,
+    ).toBe("Good news: your renewal price went down to CA$4,400.00.");
+    expect(
+      renewalDisplayCopy(
+        view({
+          ...on,
+          lockedPrice: AGREED_PRICE,
+          recentDecrease: { newPrice: LOWERED, fromNextTerm: true },
+        }),
+      ).decreaseLine,
+    ).toBe(
+      "Your renewal price goes down to CA$4,400.00 from your next term. Your upcoming renewal stays at CA$5,197.50.",
+    );
+    expect(
+      renewalDisplayCopy(
+        view({ recentDecrease: { newPrice: LOWERED, fromNextTerm: false } }),
+      ).decreaseLine,
+    ).toBeNull();
   });
 });

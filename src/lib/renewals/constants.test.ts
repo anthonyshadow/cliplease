@@ -4,9 +4,9 @@ import * as C from "./constants";
 
 // 07 §10.2 (D134, D135, D137), which supersedes §9.2's table.
 describe("renewal constants (07 §10.2)", () => {
-  it("has the owner's lengths: a 45-day lock, a 30-day answer window and a 30-day reservation", () => {
+  it("has the owner's lengths: a 45-day lock, 45 days' notice of a higher price (Q-239, Q-240) and a 30-day reservation", () => {
     expect(C.RENEWAL_PRICE_LOCK_DAYS).toBe(45);
-    expect(C.RENEWAL_ACCEPT_WINDOW_DAYS).toBe(30);
+    expect(C.RENEWAL_PRICE_NOTICE_DAYS).toBe(45);
     expect(C.RENEWAL_RESERVATION_DAYS).toBe(30);
   });
 

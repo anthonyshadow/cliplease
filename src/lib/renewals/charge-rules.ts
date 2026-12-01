@@ -20,6 +20,7 @@ export const SILENT_GUARD_CODES = [
   "license_revoked",
   "video_disabled",
   "payouts_not_active",
+  /** P22e's guard for a pending increase, no longer written: a new price never blocks a charge (owner answer Q-239). */
   "price_change_pending",
 ] as const;
 export type SilentGuardCode = (typeof SILENT_GUARD_CODES)[number];
@@ -82,8 +83,10 @@ export function nextRenewalAttemptAt(i: {
  * (inclusive), or the buyer's explicit acceptance of this amount. There is no "wait 7 days" branch: the guard runs at
  * the charge slot, so a deferral could never land before the end.
  *
- * Why a reminder in that window states this exact amount: it postdates the lock, which wrote the row's amount, and only
- * acceptRenewalPrice changes it, writing the price_accepted consent that passes on its own (I37). For 6-month and 1-year
+ * Why a reminder in that window states this exact amount: it postdates the lock, which wrote the row's amount (I37), and
+ * only a free extension rewrites it (owner answer Q-240: the row reopened at the new price 45 days before the new
+ * charge, so before the window too). A price_accepted consent (none written since owner answer Q-239) passes on its
+ * own. For 6-month and 1-year
  * terms the window starts at attemptAt − 30 d ≥ ends_at − 31 d 3 h, after the lock at ends_at − 45 d. A 30-day term has
  * no d30; every reminder of it is sent after its start, which is its lock, and d7 (about 8 days before) is the evidence.
  */

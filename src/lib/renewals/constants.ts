@@ -4,8 +4,11 @@
 
 /** The price locks this many days before the term ends, or for the whole term when it is shorter (docs/08 §4). */
 export const RENEWAL_PRICE_LOCK_DAYS = 45;
-/** The buyer's window to accept or decline a price increase (docs/08 §3). */
-export const RENEWAL_ACCEPT_WINDOW_DAYS = 30;
+/**
+ * The notice a price increase needs before a renewal is charged at it (owner answers Q-239, Q-240): the buyer is emailed at once
+ * and, doing nothing, renews at the new price; a renewal less than this away is moved out by extending the term for free.
+ */
+export const RENEWAL_PRICE_NOTICE_DAYS = 45;
 /** The renewal reservation's length, every exclusive length (docs/08 §5). */
 export const RENEWAL_RESERVATION_DAYS = 30;
 

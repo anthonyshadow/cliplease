@@ -71,7 +71,7 @@ const PILLS: readonly {
   { tone: "awaiting", label: "Sync problem" },
   { tone: "awaiting", label: "Waiting for you" },
   { tone: "awaiting", label: "Finish payout setup" },
-  { tone: "awaiting", label: "Price change waiting" },
+  { tone: "neutral", dot: "solid", label: "New price" },
   { tone: "awaiting", label: "Payment needed" },
   { tone: "awaiting", label: "Reserved for you" },
   { tone: "awaiting", label: "Reserved" },

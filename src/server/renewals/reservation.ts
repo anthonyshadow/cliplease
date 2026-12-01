@@ -1,14 +1,8 @@
 import "server-only";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db/client";
-import {
-  license,
-  licenseRequest,
-  renewalPlan,
-  renewalPriceProposal,
-} from "@/db/schema";
+import { license, licenseRequest, renewalPlan } from "@/db/schema";
 import type { AutoRenewOffReason } from "@/lib/domain/values";
-import { OPEN_PROPOSAL_STATUSES } from "@/lib/renewals/price";
 import { RENEWALS } from "../auth/actor";
 import { errorName, logEvent } from "../log";
 import { detachSavedCard } from "./auto-renew";
@@ -100,14 +94,5 @@ async function endPlan(
     RENEWALS,
   );
   if (!moved.changed) return null;
-  await tx
-    .update(renewalPriceProposal)
-    .set({ status: "superseded" })
-    .where(
-      and(
-        eq(renewalPriceProposal.renewalPlanId, planId),
-        inArray(renewalPriceProposal.status, [...OPEN_PROPOSAL_STATUSES]),
-      ),
-    );
   return { holdsCard: plan.paymentMethodId !== null };
 }

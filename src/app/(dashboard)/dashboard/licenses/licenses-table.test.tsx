@@ -16,6 +16,7 @@ const VALID: CreatorLicense = {
   scope: "Paid social ads · 1 year · Worldwide",
   issuedAt: "2026-10-15T14:32:00.000Z",
   startsAt: "2026-10-15T14:32:00.000Z",
+  endsAt: "2027-10-15T14:32:00.000Z",
   licensePriceCents: 157500,
   currency: "cad",
   refunded: false,
@@ -107,6 +108,7 @@ describe("LicensesTable (S22; 05 §6.10; owner answer Q-186)", () => {
       "Valid",
       "",
       "Downloaded 2 times",
+      "Details",
       "View public record",
     ]);
     expect(within(rows[1]).getByText("Payout pending")).toBeTruthy();
@@ -173,15 +175,19 @@ describe("LicensesTable (S22; 05 §6.10; owner answer Q-186)", () => {
     ).not.toContain("Downloads");
   });
 
-  it("links each row to its public record, its only link", () => {
+  it("links each row to its page (Details, P22f) and its public record, its only links", () => {
     const { rows } = renderTable();
     rows.forEach((row, i) => {
+      const license = [VALID, EXCLUSIVE_EXPIRED, REVOKED][i];
       const links = within(row).getAllByRole("link");
-      expect(links).toHaveLength(1);
-      expect(links[0].textContent).toBe("View public record");
+      expect(links.map((a) => a.textContent)).toEqual([
+        "Details",
+        "View public record",
+      ]);
       expect(links[0].getAttribute("href")).toBe(
-        `/verify/${[VALID, EXCLUSIVE_EXPIRED, REVOKED][i].code}`,
+        `/dashboard/licenses/${license.id}`,
       );
+      expect(links[1].getAttribute("href")).toBe(`/verify/${license.code}`);
     });
   });
 

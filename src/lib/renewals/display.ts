@@ -65,8 +65,15 @@ export type RenewalView = {
   currentPrice: RenewalPrice | null;
   /** The term's open auto-renewal row's amounts: the price locked at lockAt (I37); null before the lock. */
   lockedPrice: RenewalPrice | null;
-  /** The open increase (pending, or expired and unanswered, 07 D138). */
+  /**
+   * The open increase (pending; or expired and unanswered, 07 D138, which nothing writes since owner answer Q-239):
+   * its price and, for a pending one, the renewal date it applies to (respond_by).
+   */
   pendingChange: { newPrice: RenewalPrice; respondBy: string | null } | null;
+  /** The pending increase the buyer was told about (owner answers Q-239, Q-240): PriceChangeCard's facts. */
+  proposal: RenewalProposalView | null;
+  /** A lower price: from the next term (scheduled), or applied in the last 30 days (04 §11.11's lines). */
+  recentDecrease: { newPrice: RenewalPrice; fromNextTerm: boolean } | null;
   reservationEndsAt: string | null;
   revokedAt: string | null;
   /** The open renewal row's code (07 D136's payment_needed variant). */
@@ -74,6 +81,19 @@ export type RenewalView = {
   /** The open automatic row's next off-session attempt; null once none is left (07 D136's helper line). */
   renewalNextAttemptAt: string | null;
   creatorHandle: string;
+};
+
+/** A pending increase as PriceChangeCard shows it (owner answers Q-239, Q-240). Dates are ISO 8601. */
+export type RenewalProposalView = {
+  id: string;
+  newPrice: RenewalPrice;
+  oldPrice: RenewalPrice;
+  /** The renewal it applies to: the term's end (after a free extension, the new end). */
+  appliesOn: string;
+  /** The term was extended for free to give 45 days' notice (Q-240). */
+  extended: boolean;
+  /** Decline is possible now: active, auto-renewal on, no charge in flight or Checkout open on the renewal (07 D137). */
+  declinableNow: boolean;
 };
 
 /** A StatusPill's props (04 §9.9): renewal states are neutral or awaiting. */
@@ -98,13 +118,28 @@ export type RenewalDisplayCopy = {
   lockLine: string | null;
   /** The DRAFT charge line under the facts (auto-renewal on, 07 D134). */
   note: string | null;
+  /** 04 §11.11's decrease line: a lower price applied in the last 30 days, or one from the next term. */
+  decreaseLine: string | null;
+  /** PriceChangeCard's strings while a notified increase waits for its renewal (owner answers Q-239, Q-240). */
+  priceChange: PriceChangeCopy | null;
+};
+
+/** PriceChangeCard's lines and its decline notice's body (04 §11.11; DRAFT, OQ-28). */
+export type PriceChangeCopy = {
+  changed: string;
+  applies: string;
+  /** Only after a free extension (Q-240). */
+  extended: string | null;
+  optOut: string;
+  noticeBody: string;
 };
 
 export const RENEWAL_COPY = {
   heading: "Renewal",
   pills: {
     auto_renew_on: { label: "Auto-renew on", tone: "neutral", dot: "solid" },
-    price_change_pending: { label: "Price change waiting", tone: "awaiting" },
+    /** A notified increase needs nothing from the buyer (owner answer Q-239). */
+    price_change_pending: { label: "New price", tone: "neutral", dot: "solid" },
     payment_needed: { label: "Payment needed", tone: "awaiting" },
     auto_renew_off: { label: "Auto-renew off", tone: "neutral", dot: "hollow" },
     not_renewable: { label: "Doesn't renew", tone: "neutral", dot: "hollow" },
@@ -118,8 +153,9 @@ export const RENEWAL_COPY = {
   sentence: {
     autoRenewOn: (date: string, total: string) =>
       `Renews automatically on ${date} for ${total}.`,
-    priceChangePending: (total: string, respondBy: string) =>
-      `New renewal price waiting for your OK: ${total}. Answer by ${respondBy}.`,
+    /** Owner answer Q-239 (DRAFT): the renewal goes ahead at the new price unless the buyer declines. */
+    priceChangePending: (date: string, total: string) =>
+      `Renews automatically on ${date} at the new price, ${total}.`,
     paymentNeeded: (endDate: string) =>
       `Your renewal payment didn't go through. Pay by ${endDate} to keep your license.`,
     paymentNotCharged: (total: string, endDate: string) =>
@@ -189,6 +225,40 @@ export const RENEWAL_COPY = {
   /** DRAFT (07 D134). */
   chargeLine:
     "We charge your card on the renewal date, before your current term ends (at most about a day before).",
+  /** PriceChangeCard (owner answers Q-239, Q-240; DRAFT, OQ-28): information, the renewal date and Decline. */
+  priceChange: {
+    header: "New renewal price",
+    /** `breakdown` is priceWithBreakdown's. */
+    changed: (handle: string, breakdown: string, oldTotal: string) =>
+      `@${handle} changed the renewal price to ${breakdown}, up from ${oldTotal}.`,
+    applies: (date: string, total: string) =>
+      `Your renewal on ${date} will be charged ${total}. You don't need to do anything.`,
+    extended: (endDate: string) =>
+      `To give you 45 days' notice, we extended your current term to ${endDate} at no charge.`,
+    optOut: (date: string, endDate: string) =>
+      `Don't want to renew at this price? Decline before ${date} and auto-renewal turns off. Your license stays valid until ${endDate}.`,
+    decline: "Decline",
+  },
+  /** The decline notice (04 §11.11; 07 D137; OQ-53): acknowledging it is the decline; dismissing it decides nothing. */
+  declineNotice: {
+    title: "Decline the new renewal price?",
+    body: (total: string, endDate: string) =>
+      `Declining turns off auto-renewal right away, so we won't renew your license or charge you ${total}. Your license stays valid until ${endDate}. Until then you can still renew at ${total} from this page, and if you don't, we'll hold the video for you for 30 days after your license ends.`,
+    confirm: "Decline and turn off auto-renewal",
+    cancel: "Not now",
+    pending: "Declining…",
+    done: "New price declined. Auto-renewal is off.",
+    /** 04 §11.10. */
+    notActionable:
+      "This price change was already answered or replaced. We've refreshed the page.",
+  },
+  /** 04 §11.11's decrease lines. */
+  decrease: {
+    applied: (total: string) =>
+      `Good news: your renewal price went down to ${total}.`,
+    fromNextTerm: (total: string, locked: string) =>
+      `Your renewal price goes down to ${total} from your next term. Your upcoming renewal stays at ${locked}.`,
+  },
   /** /dashboard/licenses (01 §3.0, 04 §11.12). */
   creator: {
     on: (date: string) => `Auto-renew on · renews ${date}`,
@@ -221,13 +291,13 @@ export const renewalPriceOf = (v: RenewalView): RenewalPrice | null =>
 
 /**
  * Whether the view's panel carries the page's primary (05 WF-15: one per state): Pay now in payment_needed, at the open
- * row's locked amount. P22f–P22g add Accept, Renew now and Renew for.
+ * row's locked amount. P22g adds Renew now and Renew for (a new price has no Accept since owner answer Q-239).
  */
 export const renewalHasPrimary = (v: RenewalView): boolean =>
   v.displayState === "payment_needed" && v.lockedPrice !== null;
 
 /** "CA$5,197.50", or nothing without a price. */
-const totalOf = (p: RenewalPrice | null) =>
+export const totalOf = (p: RenewalPrice | null) =>
   p ? formatMoney(p.totalCents, p.currency) : "";
 
 /** The day a view's term ended: when it was revoked, else its end. */
@@ -239,9 +309,8 @@ const respondByText = (v: RenewalView, timeZone: string) =>
     ? formatDeadline(new Date(v.pendingChange.respondBy), timeZone)
     : null;
 
-/** The states whose rows need the buyer and sort first on My licenses (04 §9.37). */
+/** The states whose rows need the buyer and sort first on My licenses (04 §9.37); a new price doesn't (Q-239). */
 const NEEDS_BUYER: ReadonlySet<RenewalDisplayState> = new Set([
-  "price_change_pending",
   "payment_needed",
   "reserved",
 ]);
@@ -349,7 +418,7 @@ export function creatorRenewalLabel(
 /** The renewal payment wasn't attempted for a reason the buyer can't see as a decline (07 D136). */
 const NOT_CHARGED_CODES = ["notice_guard", "accepted_after_charge_slot"];
 
-function sentenceFor(v: RenewalView, timeZone: string): string | null {
+function sentenceFor(v: RenewalView): string | null {
   const s = RENEWAL_COPY.sentence;
   switch (v.displayState) {
     case "auto_renew_on":
@@ -357,11 +426,11 @@ function sentenceFor(v: RenewalView, timeZone: string): string | null {
         ? s.autoRenewOn(day(v.endsAt), totalOf(renewalPriceOf(v)))
         : null;
     case "price_change_pending": {
-      const respondBy = respondByText(v, timeZone);
-      return respondBy
+      const on = v.pendingChange?.respondBy;
+      return on
         ? s.priceChangePending(
+            day(on),
             totalOf(v.pendingChange?.newPrice ?? null),
-            respondBy,
           )
         : null;
     }
@@ -499,7 +568,7 @@ export function renewalDisplayCopy(
   return {
     pill: RENEWAL_COPY.pills[v.displayState],
     statusLine: statusLineFor(v.displayState, v.endsAt),
-    sentence: sentenceFor(v, timeZone),
+    sentence: sentenceFor(v),
     reasonLine: reasonLineFor(v, timeZone),
     facts: factsFor(v),
     lockLine:
@@ -507,5 +576,39 @@ export function renewalDisplayCopy(
         ? RENEWAL_COPY.priceLocked(totalOf(v.lockedPrice), day(v.endsAt))
         : null,
     note: noteFor(v, on),
+    decreaseLine: decreaseLineFor(v),
+    priceChange: priceChangeFor(v),
+  };
+}
+
+function decreaseLineFor(v: RenewalView): string | null {
+  const d = v.recentDecrease;
+  if (!d || !v.autoRenew) return null;
+  const total = totalOf(d.newPrice);
+  return d.fromNextTerm
+    ? RENEWAL_COPY.decrease.fromNextTerm(
+        total,
+        totalOf(v.lockedPrice ?? v.agreedPrice),
+      )
+    : RENEWAL_COPY.decrease.applied(total);
+}
+
+function priceChangeFor(v: RenewalView): PriceChangeCopy | null {
+  const p = v.proposal;
+  if (v.displayState !== "price_change_pending" || !p) return null;
+  const c = RENEWAL_COPY.priceChange;
+  const date = day(p.appliesOn);
+  const total = totalOf(p.newPrice);
+  const endDate = v.endsAt ? day(v.endsAt) : date;
+  return {
+    changed: c.changed(
+      v.creatorHandle,
+      priceWithBreakdown(p.newPrice),
+      totalOf(p.oldPrice),
+    ),
+    applies: c.applies(date, total),
+    extended: p.extended ? c.extended(endDate) : null,
+    optOut: c.optOut(date, endDate),
+    noticeBody: RENEWAL_COPY.declineNotice.body(total, endDate),
   };
 }

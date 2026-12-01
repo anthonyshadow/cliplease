@@ -11,7 +11,7 @@ import {
   renewalReminderSubject,
   renewalSucceededSubject,
 } from "@/server/email/subjects";
-import { BARE_DOLLAR } from "../../tests/helpers/money";
+import { BARE_DOLLAR, visibleText } from "../../tests/helpers/money";
 import { AGREED_PRICE } from "../../tests/helpers/renewal-view-fixtures";
 import type { RenewalFactsData } from "./components/renewal-facts";
 import { renderEmail } from "./render";
@@ -54,13 +54,6 @@ const locked = (d: RenewalEmailData = data()) =>
 const reminder = (mode: RenewalReminderMode, d: RenewalEmailData = data()) =>
   renderEmail(<RenewalReminder data={d} mode={mode} />);
 
-/** The HTML's visible text, tags stripped. */
-const visible = (html: string) =>
-  html
-    .replace(/<style[\s\S]*?<\/style>/g, "")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ");
-
 describe("renewal-locked (07 D123, D133)", () => {
   it("states the locked price and the renewal date in its subject, its paragraph and RenewalFacts", async () => {
     expect(renewalLockedSubject("CA$5,197.50", "20 Nov 2027")).toBe(
@@ -71,7 +64,7 @@ describe("renewal-locked (07 D123, D133)", () => {
       "Your renewal price is locked: CA$5,197.50 on 20 Nov 2027",
     );
     expect(text).toContain(
-      "Your exclusive license for “Caught a wave” renews automatically on Sat 20 Nov 2027, 10:00 AM EST (15:00 UTC). This renewal can't cost more unless you accept a new price.",
+      "Your exclusive license for “Caught a wave” renews automatically on Sat 20 Nov 2027, 10:00 AM EST (15:00 UTC). This renewal can't cost more unless we tell you a new price at least 45 days before it.",
     );
     expect(text).toContain(BREAKDOWN);
     expect(text).toContain("Manage auto-renewal");
@@ -170,7 +163,7 @@ describe("renewal-succeeded (07 D123, D133; 05 §8; owner answer Q-230)", () => 
     expect(html).toContain("http://localhost:3100/l/BUYER-KEY");
     expect(html).toContain("CL-7K3M-9QXA · Caught a wave");
     expect(text).not.toContain("is locked at");
-    expect(visible(html)).not.toMatch(BARE_DOLLAR);
+    expect(visibleText(html)).not.toMatch(BARE_DOLLAR);
   });
 
   it("a 30-day term's receipt carries its lock line (07 D133)", async () => {
@@ -212,7 +205,7 @@ describe("renewal-payment-failed: its four variants (07 D136; 05 §8; owner answ
       expect(html).toContain(MANAGE_URL);
       expect(html).toContain("CL-7K3M-9QXA · Caught a wave");
       expect(text).not.toMatch(/try (again|your card)/i);
-      expect(visible(html)).not.toMatch(BARE_DOLLAR);
+      expect(visibleText(html)).not.toMatch(BARE_DOLLAR);
     },
   );
 });
@@ -252,13 +245,13 @@ describe("RenewalFacts (04 §9.37)", () => {
             platformFeeCents: 52_500,
             totalCents: 577_500,
           },
-          respondBy: "Mon 20 Dec 2027, 10:00 AM EST (15:00 UTC)",
+          respondBy: "Sat 20 Nov 2027, 10:00 AM EST (15:00 UTC)",
         },
       }),
     );
     expect(order(pending.html).at(-1)).toBe("Price change");
     expect(pending.html).toContain(
-      "CA$5,775.00 waiting for your OK. Answer by Mon 20 Dec 2027, 10:00 AM EST (15:00 UTC).",
+      "CA$5,775.00 from Sat 20 Nov 2027, 10:00 AM EST (15:00 UTC).",
     );
   });
 
@@ -294,7 +287,7 @@ describe("hygiene (07 D34, D98)", () => {
       ...(await Promise.all(RENEWAL_REMINDER_MODES.map((m) => reminder(m)))),
     ];
     for (const { html, text } of emails) {
-      expect(visible(html)).not.toMatch(BARE_DOLLAR);
+      expect(visibleText(html)).not.toMatch(BARE_DOLLAR);
       expect(text).not.toMatch(BARE_DOLLAR);
       expect(text).toContain(`/licenses/${LICENSE_ID}`);
     }

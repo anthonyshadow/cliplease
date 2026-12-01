@@ -32,6 +32,7 @@ import {
   renewalHeldBy,
 } from "./claim";
 import { applyPlanTransition, updatePlanCard } from "./plan";
+import { applyProposalsOnRenewal } from "./proposals";
 import { collectEmail, type RenewalRunContext } from "./run-context";
 
 // T16 (03 §5.1, §3.7.2; 07 D116, D120): a renewal row paid, whichever path saw it first (the charge's fenced finish, the
@@ -80,7 +81,8 @@ async function paidFacts(requestId: string) {
  * another → `duplicate`; the row closed, or a payment made at or after its deadline → `late`; the last two flagged for
  * the admin (02 §8.6's runbook: never a change, never a refund). Then one transaction: the video, the plan and the row locked (with `opts.fence`, only while that
  * claim holds), `renewal_paid` at the payment time (07 D116), the new term (issueLicense: from the renewed term's end,
- * its creator_transfer of the license price), the plan's current term moved (term_renewed), a buyer-present payment's
+ * its creator_transfer of the license price), the plan's current term moved (term_renewed) and its open proposals applied
+ * (applyProposalsOnRenewal), a buyer-present payment's
  * card taken as the plan's, renewal-succeeded queued and `renewal.paid` audited. After the commit: the emails (into
  * `opts.ctx` for a cron run), the creator transfer, and a replaced card's detach.
  */
@@ -283,6 +285,8 @@ async function payIn(
     { currentLicenseId: issued.licenseId },
     a,
   );
+  // The notified increase was just charged; a scheduled decrease prices the term after this one (Q-239; 07 D119).
+  await applyProposalsOnRenewal(tx, plan.id, a);
   // A buyer-present payment (a recovery Checkout) confirmed the card: its saved card becomes the plan's (07 D115).
   let replacedPaymentMethodId: string | null = null;
   if (pi.setupFutureUsage === "off_session") {

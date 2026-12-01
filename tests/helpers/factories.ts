@@ -64,7 +64,7 @@ import {
   defaultRateOptions,
 } from "../../src/lib/pricing/presets";
 import {
-  RENEWAL_ACCEPT_WINDOW_DAYS,
+  RENEWAL_PRICE_NOTICE_DAYS,
   RENEWAL_RESERVATION_DAYS,
   RENEWAL_TERMS_VERSION,
 } from "../../src/lib/renewals/constants";
@@ -740,7 +740,7 @@ export async function insertRenewalPriceProposal(
     insideLock: false,
     proposedAt: new Date(now),
     windowStartsAt: new Date(now),
-    respondBy: new Date(now + RENEWAL_ACCEPT_WINDOW_DAYS * DAY_MS),
+    respondBy: new Date(now + RENEWAL_PRICE_NOTICE_DAYS * DAY_MS),
     ...overrides,
   });
 }

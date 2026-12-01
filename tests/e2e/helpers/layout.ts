@@ -313,3 +313,18 @@ export async function expectCreatorFrame(page: Page, width: number) {
 
 /** The page's viewport width (a project's own, or the last atEveryWidth size). */
 export const viewportWidth = (page: Page) => page.viewportSize()?.width ?? 0;
+
+/**
+ * A form's primary button (07 D149; 04 §9.2): its form's full width below md (PRIMARY_WIDTH), its own width from md.
+ * Pay now (P22e) and Save renewal price (P22f).
+ */
+export async function expectPrimaryWidth(button: Locator, width: number) {
+  const [b, form] = await Promise.all([
+    button.boundingBox(),
+    button.locator("xpath=ancestor::form[1]").boundingBox(),
+  ]);
+  if (!b || !form) throw new Error("the button isn't laid out");
+  if (width < TIERS.tablet)
+    expect(Math.abs(b.width - form.width)).toBeLessThan(1);
+  else expect(b.width).toBeLessThan(form.width - 1);
+}

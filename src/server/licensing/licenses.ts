@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db/client";
 import {
@@ -20,14 +20,19 @@ import {
   TERM_KEYS,
 } from "@/lib/domain/values";
 import type { RecordStatus } from "@/lib/licensing/license-record";
+import { rateOptionLabel } from "@/lib/licensing/options";
 import type { CreatorRequest } from "@/lib/licensing/request-dto";
-import { scopeLabel } from "@/lib/licensing/selection";
+import { scopeLabel, territoryLabel } from "@/lib/licensing/selection";
 import {
   creatorRenewalLabel,
   type RenewalDisplayInput,
   type RenewalPill,
+  type RenewalView,
   renewalStatusLine,
 } from "@/lib/renewals/display";
+import { isUuid } from "@/lib/validation/uuid";
+import { env } from "../env";
+import { loadRenewalViews } from "../renewals/view";
 
 // The creator's licenses, /dashboard/licenses (S22; 03 §7.8; 07 D86, D116, D127, D134): with whether the revoke refunded
 // the buyer ("Revoked · refunded") and took the transfer back ("Taken back"), and a chain's current term with its
@@ -80,6 +85,8 @@ export type CreatorLicense = {
   issuedAt: string;
   /** license.starts_at, ISO 8601: an upcoming term's "Starts on {date}" (07 D117). */
   startsAt: string;
+  /** license.ends_at, ISO 8601; null for a perpetual license. */
+  endsAt: string | null;
   licensePriceCents: number;
   currency: Currency;
   /** The revoke's buyer_refund succeeded, for «Revoked · refunded» (01 J9.8). */
@@ -98,13 +105,11 @@ export type CreatorLicense = {
 const openRenewal = alias(licenseRequest, "open_renewal");
 
 /**
- * The creator's newest licenses first, each with its computed status, whether its buyer was refunded, its payout line's
- * transfer and take-back, and its download count.
+ * The creator's license rows matching `where`, newest first, each with its computed status, whether its buyer was
+ * refunded, its payout line's transfer and take-back, and its download count. `where` always scopes to one creator.
  */
-export async function listCreatorLicenses(
-  creatorId: string,
-): Promise<CreatorLicense[]> {
-  const rows = await db
+const creatorLicenseRows = (where: SQL | undefined) =>
+  db
     .select({
       id: license.id,
       code: license.code,
@@ -134,6 +139,8 @@ export async function listCreatorLicenses(
       openRenewalBuyerActionAt: openRenewal.renewalBuyerActionAt,
       openRenewalLastDeclineCode: openRenewal.renewalLastDeclineCode,
       reservationEndsAt: renewalReservation.endsAt,
+      renewalPlanId: license.renewalPlanId,
+      videoId: license.videoId,
     })
     .from(license)
     .innerJoin(licenseRequest, eq(licenseRequest.id, license.licenseRequestId))
@@ -170,11 +177,84 @@ export async function listCreatorLicenses(
         eq(moneyMovement.kind, "creator_transfer"),
       ),
     )
-    .where(eq(license.creatorId, creatorId))
+    .where(where)
     .orderBy(desc(license.createdAt), desc(license.id))
-    .limit(LIST_LIMIT);
+    .$dynamic();
+
+type CreatorLicenseRow = Awaited<ReturnType<typeof creatorLicenseRows>>[number];
+
+/** The creator's newest 50 licenses (03 §7.8). */
+export async function listCreatorLicenses(
+  creatorId: string,
+): Promise<CreatorLicense[]> {
+  const rows = await creatorLicenseRows(eq(license.creatorId, creatorId)).limit(
+    LIST_LIMIT,
+  );
   const now = new Date();
-  return rows.map((r) => ({
+  return rows.map((r) => creatorLicenseOf(r, now));
+}
+
+/** One sold license and its renewal chain, as /dashboard/licenses/[licenseId] shows them (05 §6.12 S32; 07 D127). */
+export type CreatorLicenseDetail = {
+  license: CreatorLicense;
+  /** 05 §6.12 callout 3's labels: "Paid social ads", "1 year", "Worldwide". */
+  facts: { use: string; term: string; territory: string };
+  /** The chain's terms, newest first (05 §6.12 callout 4); the license alone when it has no chain. */
+  terms: readonly CreatorLicense[];
+  /**
+   * The chain's renewal state (its current term's, whichever term was opened) and the service fee a new price would
+   * take (env, as proposeRenewalPrice computes it); null for a standard license. Never the buyer's email, a card or a
+   * consent (07 D127).
+   */
+  renewal: { view: RenewalView; feeBps: number } | null;
+};
+
+/**
+ * License `licenseId` of creator `creatorId`, with its chain's terms and renewal view; null when it is malformed,
+ * unknown or another creator's (a 404, never a 403).
+ */
+export async function getCreatorLicenseDetail(
+  creatorId: string,
+  licenseId: string,
+): Promise<CreatorLicenseDetail | null> {
+  if (!isUuid(licenseId)) return null;
+  const [row] = await creatorLicenseRows(
+    and(eq(license.creatorId, creatorId), eq(license.id, licenseId)),
+  );
+  if (!row) return null;
+  const now = new Date();
+  const opened = creatorLicenseOf(row, now);
+  const facts = {
+    use: rateOptionLabel(row.useKey),
+    term: rateOptionLabel(row.termKey),
+    territory: territoryLabel(row.territoryKey, row.territoryCode),
+  };
+  const planId = row.renewalPlanId;
+  if (!planId)
+    return { license: opened, facts, terms: [opened], renewal: null };
+  const [terms, views] = await Promise.all([
+    // A chain stays on one video: license_video_idx narrows the read to it.
+    creatorLicenseRows(
+      and(
+        eq(license.creatorId, creatorId),
+        eq(license.videoId, row.videoId),
+        eq(license.renewalPlanId, planId),
+      ),
+    ),
+    loadRenewalViews(db, [planId], now),
+  ]);
+  const view = views.get(planId);
+  return {
+    license: opened,
+    facts,
+    terms: terms.map((r) => creatorLicenseOf(r, now)),
+    renewal: view ? { view, feeBps: env.PLATFORM_FEE_BPS } : null,
+  };
+}
+
+/** A row as the pages print it, mapped field by field. */
+function creatorLicenseOf(r: CreatorLicenseRow, now: Date): CreatorLicense {
+  return {
     id: r.id,
     code: r.code,
     status: r.status,
@@ -184,6 +264,7 @@ export async function listCreatorLicenses(
     scope: scopeLabel(r),
     issuedAt: r.createdAt.toISOString(),
     startsAt: r.startsAt.toISOString(),
+    endsAt: r.endsAt?.toISOString() ?? null,
     licensePriceCents: r.licensePriceCents,
     currency: r.currency,
     refunded: r.refunded,
@@ -195,7 +276,7 @@ export async function listCreatorLicenses(
     },
     downloads: r.downloads,
     renewal: renewalOf(r, now),
-  }));
+  };
 }
 
 /** The Renewal cell of a chain's current term (07 D127): its pill and status line; null for any other license. */

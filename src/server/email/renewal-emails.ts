@@ -1,23 +1,44 @@
 import "server-only";
 import { eq } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { createElement, type ReactElement } from "react";
 import type { db } from "@/db/client";
-import { license, licenseRequest } from "@/db/schema";
+import {
+  creatorProfile,
+  license,
+  licenseRequest,
+  renewalPlan,
+  renewalPriceProposal,
+} from "@/db/schema";
 import { RenewalLocked } from "@/emails/renewal-locked";
 import { RenewalPaymentFailed } from "@/emails/renewal-payment-failed";
+import { RenewalPriceDecreased } from "@/emails/renewal-price-decreased";
+import {
+  type PriceChangeEmailFacts,
+  RenewalPriceProposed,
+} from "@/emails/renewal-price-proposed";
+import { RenewalPriceResponse } from "@/emails/renewal-price-response";
 import { RenewalReminder } from "@/emails/renewal-reminder";
 import { RenewalSucceeded } from "@/emails/renewal-succeeded";
 import { isOneOf, RENEWABLE_TERM_KEYS } from "@/lib/domain/values";
-import { formatLicenseDate, formatMoney, formatPostDate } from "@/lib/format";
+import {
+  formatEmailDateTime,
+  formatLicenseDate,
+  formatMoney,
+  formatPostDate,
+} from "@/lib/format";
+import { computeEndsAt } from "@/lib/licensing/ends-at";
 import { paymentFailureVariant } from "@/lib/renewals/charge-rules";
+import { renewalIntervalLabel } from "@/lib/renewals/display";
 import { RENEWAL_OPT_IN_COPY } from "@/lib/renewals/opt-in";
+import { proposalNewPrice, proposalOldPrice } from "@/lib/renewals/price";
 import { renewalSchedule } from "@/lib/renewals/schedule";
 import { licensePath } from "@/lib/urls";
 import { env } from "../env";
 import { loadRenewalFacts } from "../renewals/facts";
 import { revealBuyerToken } from "../tokens/buyer-token";
 
-// The renewal emails P22d sends (07 D123): composed by the outbox when they are sent, from the chain as it is then. A
+// The renewal emails P22d–P22f send (07 D123): composed by the outbox when they are sent, from the chain as it is then. A
 // notice whose term is no longer current composes nothing (the sender records it as entity_missing).
 
 /** A renewal row's code and the RenewalFacts of the term it renews; null when there is none. */
@@ -142,4 +163,122 @@ export async function composeRenewalPaymentFailedEmail(
       }),
     }
   );
+}
+
+const currentTerm = alias(license, "current_term");
+const currentRequest = alias(licenseRequest, "current_request");
+
+/** The price emails, each composed from its proposal (owner answers Q-239, Q-240; 05 §8). */
+export type RenewalPriceTemplate =
+  | "renewal-price-proposed"
+  | "renewal-price-decreased"
+  | "renewal-price-response";
+
+/**
+ * A price email: its entity is the proposal, read with its plan's current term (the renewal date, the RenewalFacts as
+ * My licenses states them now) and the creator's handle. Nothing when the proposal is gone or was superseded (a newer
+ * price has its own email), or the chain has no current renewable term.
+ * - renewal-price-proposed: a notice when it gave notice (`window_starts_at` set), with the extension paragraph when it
+ *   moved the renewal (inside the 45-day lock); informational when auto-renewal was off.
+ * - renewal-price-decreased: from the renewal date (auto-renewal on, before the lock), from the term after the locked
+ *   renewal (`scheduled`), or if the buyer renews (auto-renewal off).
+ * - renewal-price-response: the declined price.
+ */
+export async function composeRenewalPriceEmail(
+  executor: typeof db,
+  template: RenewalPriceTemplate,
+  proposalId: string,
+): Promise<{ to: string; element: ReactElement } | null> {
+  const [row] = await executor
+    .select({
+      status: renewalPriceProposal.status,
+      currency: renewalPriceProposal.currency,
+      oldLicensePriceCents: renewalPriceProposal.oldLicensePriceCents,
+      newLicensePriceCents: renewalPriceProposal.newLicensePriceCents,
+      newPlatformFeeCents: renewalPriceProposal.newPlatformFeeCents,
+      newAmountTotalCents: renewalPriceProposal.newAmountTotalCents,
+      platformFeeBps: renewalPriceProposal.platformFeeBps,
+      platformFeeMinCents: renewalPriceProposal.platformFeeMinCents,
+      insideLock: renewalPriceProposal.insideLock,
+      windowStartsAt: renewalPriceProposal.windowStartsAt,
+      currentLicenseId: renewalPlan.currentLicenseId,
+      autoRenew: renewalPlan.autoRenew,
+      handle: creatorProfile.handle,
+      termKey: currentRequest.termKey,
+      endsAt: currentTerm.endsAt,
+      timeZone: currentRequest.buyerTimeZone,
+    })
+    .from(renewalPriceProposal)
+    .innerJoin(
+      renewalPlan,
+      eq(renewalPlan.id, renewalPriceProposal.renewalPlanId),
+    )
+    .innerJoin(creatorProfile, eq(creatorProfile.id, renewalPlan.creatorId))
+    .innerJoin(currentTerm, eq(currentTerm.id, renewalPlan.currentLicenseId))
+    .innerJoin(
+      currentRequest,
+      eq(currentRequest.id, currentTerm.licenseRequestId),
+    )
+    .where(eq(renewalPriceProposal.id, proposalId));
+  if (
+    !row?.endsAt ||
+    row.status === "superseded" ||
+    !isOneOf(RENEWABLE_TERM_KEYS, row.termKey)
+  ) {
+    return null;
+  }
+  const facts = await loadRenewalFacts(executor, row.currentLicenseId);
+  if (!facts) return null;
+  const { data } = facts;
+  const change: PriceChangeEmailFacts = {
+    handle: row.handle,
+    newPrice: proposalNewPrice(row),
+    oldPrice: proposalOldPrice(row),
+    interval: renewalIntervalLabel(row.termKey),
+  };
+  const to = facts.recipientEmail;
+  switch (template) {
+    case "renewal-price-proposed":
+      return {
+        to,
+        element: createElement(RenewalPriceProposed, {
+          data,
+          variant:
+            row.windowStartsAt === null
+              ? "informational"
+              : row.insideLock
+                ? "extension"
+                : "notice",
+          change,
+        }),
+      };
+    case "renewal-price-decreased": {
+      const nextTermStart =
+        row.status === "scheduled"
+          ? computeEndsAt(row.endsAt, row.termKey)
+          : null;
+      return {
+        to,
+        element: createElement(RenewalPriceDecreased, {
+          data,
+          applies: nextTermStart
+            ? "from_next_term"
+            : row.autoRenew
+              ? "next_renewal"
+              : "if_you_renew",
+          change,
+          nextTermStart:
+            nextTermStart && formatEmailDateTime(nextTermStart, row.timeZone),
+        }),
+      };
+    }
+    case "renewal-price-response":
+      return {
+        to,
+        element: createElement(RenewalPriceResponse, {
+          data,
+          declined: change.newPrice,
+        }),
+      };
+  }
 }

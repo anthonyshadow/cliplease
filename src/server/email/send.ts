@@ -16,6 +16,7 @@ import { composeLicenseApprovedEmail } from "./license-emails";
 import {
   composeRenewalLockedEmail,
   composeRenewalPaymentFailedEmail,
+  composeRenewalPriceEmail,
   composeRenewalReminderEmail,
   composeRenewalSucceededEmail,
 } from "./renewal-emails";
@@ -73,7 +74,14 @@ export async function queueEmail(
   tx: Pick<Tx, "insert">,
   email: {
     template: Exclude<EmailTemplateId, "sign-in-code">;
-    entityType: "user" | "license_request" | "license" | "social_account";
+    /** email_log_entity_type's values a sender queues today (P22f adds the plan and the price proposal). */
+    entityType:
+      | "user"
+      | "license_request"
+      | "license"
+      | "social_account"
+      | "renewal_plan"
+      | "renewal_price_proposal";
     entityId: string;
     idempotencyKey: string;
     to: string;
@@ -314,6 +322,12 @@ async function compose(row: EmailLog): Promise<Message | null> {
     }
     case "renewal-succeeded": {
       const email = await composeRenewalSucceededEmail(db, row.entityId);
+      return email && { template, ...email };
+    }
+    case "renewal-price-proposed":
+    case "renewal-price-decreased":
+    case "renewal-price-response": {
+      const email = await composeRenewalPriceEmail(db, template, row.entityId);
       return email && { template, ...email };
     }
     default:

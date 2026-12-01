@@ -18,7 +18,9 @@ import {
   expectCreatorFrame,
   expectInside,
   expectInsideColumn,
+  expectPrimaryWidth,
   expectReadingPage,
+  expectSettingsColumn,
   expectTouchTarget,
   expectWithinCap,
   TIERS,
@@ -28,6 +30,7 @@ import {
   licenseRows,
   ORGANIC_30_WORLDWIDE,
 } from "./helpers/licenses";
+import { pressLocator } from "./helpers/press";
 import { cleanCreatedVideos } from "./helpers/videos";
 
 // G.6 for a license's three pages (P20; 05 §1.6 S04, S05, S22; 04 §9.31, §10.2; 07 D144–D146, D154) on all four
@@ -35,7 +38,8 @@ import { cleanCreatedVideos } from "./helpers/videos";
 // licenses offered, a second video and a 1-year exclusive license on it, a renewal chain, P22b): /dashboard/licenses in
 // the creator frame, its list stacked rows below 1024 and a visible <table> from 1024 (DataTable renders both, the other
 // one display: none), the chain's Renewal pill and status line in its stacked row below 1024 and in the Renewal column
-// from 1024 (07 D146), View public record a 44 px target; then, logged out in a fresh context at each project's own
+// from 1024 (07 D146), Details and View public record 44 px targets, and the chain's own page (S32, P22f) with its
+// RenewalPriceEditor; then, logged out in a fresh context at each project's own
 // viewport (never buyLicense's 390 × 844 one), /l and /verify each one centered column of at most 640 px with the card,
 // the downloads, the chain's Renewal block and the facts inside it. No page-level sideways scroll at any width, no
 // console error.
@@ -79,6 +83,11 @@ test("G.6: /dashboard/licenses stacks its rows below 1024 and shows a table from
   const row = (c: string) => licenseRows(page).filter({ hasText: c });
   const publicRecord = (c: string) =>
     main.locator(`a[href="${verifyPath(c)}"]`).filter({ visible: true });
+  // Details (P22f): the row's first action, to the license's page.
+  const details = (c: string) =>
+    row(c)
+      .getByRole("link", { name: COPY.dashboard.details, exact: true })
+      .filter({ visible: true });
   await atEveryWidth(page, testInfo, async ({ width }) => {
     await expectCreatorFrame(page, width);
     if (width < TIERS.desktop) {
@@ -103,7 +112,35 @@ test("G.6: /dashboard/licenses stacks its rows below 1024 and shows a table from
     for (const c of [code, chain.code]) {
       await expect(publicRecord(c)).toHaveCount(1);
       await expectTouchTarget(publicRecord(c));
+      await expect(details(c)).toHaveCount(1);
+      await expectTouchTarget(details(c));
     }
+  });
+
+  // S32, the chain's page (05 §6.12; 07 D145, D149): one 640 px column left-aligned with the title, the facts, the
+  // terms and RenewalPriceEditor inside it; Save renewal price full width below md and its own width from md.
+  await pressLocator(details(chain.code));
+  await page.waitForURL(/\/dashboard\/licenses\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(chain.code);
+  const editor = main.locator("[data-renewal-price-editor]");
+  const field = editor.getByLabel("New renewal price");
+  const save = editor.getByRole("button", { name: "Save renewal price" });
+  await field.fill("5250");
+  const preview = editor.getByText(/^Buyer pays CA\$5,775\.00/);
+  await atEveryWidth(page, testInfo, async ({ width }) => {
+    await expectCreatorFrame(page, width);
+    await expectSettingsColumn(page, width);
+    for (const block of [
+      main.locator("dl").first(),
+      main.getByRole("region", { name: "Terms" }),
+      editor,
+      preview,
+    ]) {
+      await expectInsideColumn(block);
+    }
+    await expectTouchTarget(save);
+    await expectTouchTarget(main.getByRole("link", { name: "Licenses" }));
+    await expectPrimaryWidth(save, width);
   });
   expect(errors).toEqual([]);
 

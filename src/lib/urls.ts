@@ -22,6 +22,10 @@ export const requestStatusPath = (
 /** Settings, at its payouts section: where every "Set up payouts" goes (07 D74, D77). */
 export const PAYOUTS_SETTINGS_PATH = "/dashboard/settings#payouts";
 
+/** The creator's page of one sold license and its renewal chain (05 §6.12 S32). */
+export const creatorLicensePath = (licenseId: string) =>
+  `/dashboard/licenses/${licenseId}`;
+
 /** A request's page in the creator's dashboard (S15). */
 export const requestDetailPath = (requestId: string) =>
   `/dashboard/requests/${requestId}`;

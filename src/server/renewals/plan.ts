@@ -16,6 +16,7 @@ import { writeAudit } from "../audit";
 import type { Actor } from "../auth/actor";
 import type { Authorization } from "../payments/driver";
 import { completeRenewalConsent } from "./consent";
+import { supersedeOpenProposals } from "./proposals";
 
 // The renewal plan (02 §5.13; 03 §3.7b, §5.6, T5; 07 D116, D117, D133): created at T5 for every first exclusive term,
 // then moved only by applyPlanTransition, the only code that writes renewal_plan.status, ended_at and
@@ -105,6 +106,9 @@ export async function applyPlanTransition(
     .where(and(eq(renewalPlan.id, planId), eq(renewalPlan.status, from)))
     .returning({ id: renewalPlan.id });
   if (!row) return unchanged;
+  // A chain that ends or is reserved has no renewal left to price (03 §5.7): every open proposal is superseded.
+  if (to === "ended" || to === "reserved")
+    await supersedeOpenProposals(tx, planId);
   if (to === "ended") {
     await writeAudit(tx, actor, {
       action: "renewal_plan.ended",

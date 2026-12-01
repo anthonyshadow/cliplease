@@ -1,4 +1,4 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { formatLicenseDate } from "../../src/lib/format";
 import { CHECKOUT_COPY } from "../../src/lib/licensing/checkout-copy";
 import { RENEWAL_COPY } from "../../src/lib/renewals/display";
@@ -17,10 +17,10 @@ import {
   expectInsideColumn,
   expectNoBareDollar,
   expectNoHorizontalScroll,
+  expectPrimaryWidth,
   expectReadingColumn,
   expectReadingPage,
   expectTouchTarget,
-  TIERS,
 } from "./helpers/layout";
 import {
   endsAtOf,
@@ -40,18 +40,6 @@ import { cleanCreatedVideos } from "./helpers/videos";
 // is one centered 640 px column; nothing scrolls sideways at any width, in light and dark; no console error.
 test.use({ reducedMotion: "reduce" });
 test.afterEach(cleanCreatedVideos);
-
-/** Pay now's width rule (07 D149): its form's full width below md (the panel's content box), its own width from md. */
-async function expectPayNowWidth(button: Locator, width: number) {
-  const [b, form] = await Promise.all([
-    button.boundingBox(),
-    button.locator("xpath=ancestor::form[1]").boundingBox(),
-  ]);
-  if (!b || !form) throw new Error("Pay now isn't laid out");
-  if (width < TIERS.tablet)
-    expect(Math.abs(b.width - form.width)).toBeLessThan(1);
-  else expect(b.width).toBeLessThan(form.width - 1);
-}
 
 test("G.6: Payment needed, Pay now, the renewal Checkout, its return, and the renewed chain fit every tier", async ({
   page,
@@ -116,7 +104,7 @@ test("G.6: Payment needed, Pay now, the renewal Checkout, its return, and the re
     await expectReadingPage(buyer, width);
     await expectInsideColumn(panel);
     await expectTouchTarget(payNow);
-    await expectPayNowWidth(payNow, width);
+    await expectPrimaryWidth(payNow, width);
     await expectNoBareDollar(buyer);
   });
 

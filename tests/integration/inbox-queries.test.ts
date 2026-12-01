@@ -60,6 +60,7 @@ const CREATOR_KEYS = [
   "id",
   "intendedUse",
   "licenseCode",
+  "licenseId",
   "licensePriceCents",
   "licenseeName",
   "posterUrl",

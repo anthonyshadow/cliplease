@@ -25,7 +25,12 @@ import {
 import { GENERIC_ERROR_MESSAGE } from "../result";
 import { MUSIC_DISABLED_USES } from "../videos/rights";
 
-const WHOLE_DOLLARS_MESSAGE = "Use whole dollars.";
+/** A price field's refusal of a part of a dollar (P12; the renewal price editor too). */
+export const WHOLE_DOLLARS_MESSAGE = "Use whole dollars.";
+
+/** A price field's minimum, in whole dollars: "Minimum is CA$10." (P12; the renewal price editor too). */
+export const minimumPriceMessage = (currency: Currency) =>
+  `Minimum is ${formatMoney(BASE_PRICE_MIN_CENTS[currency], currency, { wholeDollars: true })}.`;
 
 const MULTIPLIER_MESSAGES = {
   min: `Minimum is ${formatMultiplier(MULTIPLIER_MIN_BPS)}.`,
@@ -55,7 +60,7 @@ export function basePriceCentsSchema(currency: Currency) {
     .number({ error: WHOLE_DOLLARS_MESSAGE })
     .int({ error: WHOLE_DOLLARS_MESSAGE })
     .min(BASE_PRICE_MIN_CENTS[currency], {
-      error: `Minimum is ${whole(BASE_PRICE_MIN_CENTS[currency])}.`,
+      error: minimumPriceMessage(currency),
     })
     .max(BASE_PRICE_MAX_CENTS[currency], {
       error: `Maximum is ${whole(BASE_PRICE_MAX_CENTS[currency])}.`,

@@ -17,7 +17,7 @@ import { loadRenewalViews } from "./view";
 // (loadRenewalViews: the locked or current price, the open increase, auto-renewal), plus the facts only an email needs
 // (the recipient, the buyer's zone, the saved card's brand and last 4). Never stored in email_log.
 
-type Reader = Pick<typeof db, "select">;
+type Reader = Pick<typeof db, "select" | "selectDistinctOn">;
 
 export type RenewalFacts = {
   data: RenewalEmailData;

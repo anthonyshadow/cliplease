@@ -88,6 +88,7 @@ const FACTS = {
  */
 const CREATOR_FACTS = {
   ...FACTS,
+  licenseId: license.id,
   origin: licenseRequest.origin,
   exclusiveMultiplierBps: licenseRequest.exclusiveMultiplierBps,
   dbNow: sql<Date>`now()`.mapWith(licenseRequest.createdAt),
@@ -163,6 +164,7 @@ function creatorRequestOf(r: CreatorRow): CreatorRequest {
     ...facts,
     scope: r.exclusive ? INBOX_COPY.exclusiveScope(facts.scope) : facts.scope,
     renewal: r.origin !== "checkout",
+    licenseId: r.licenseId,
     exclusiveMultiplierBps: r.exclusiveMultiplierBps,
     approveEndsAt:
       r.exclusive && r.status === "awaiting_approval"

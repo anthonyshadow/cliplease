@@ -1,10 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, eq, like } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { shiftLicense } from "../../scripts/lib/shift-license";
 import { db } from "../../src/db/client";
 import {
-  auditEvent,
   creatorProfile,
   emailLog,
   license,
@@ -57,7 +56,12 @@ import {
 import { AFTER_FAILED, recordStderr } from "../helpers/logs";
 import { piEvent } from "../helpers/pi-events";
 import { readLatestEmail } from "../helpers/read-latest-email";
-import { licensesOf, movementsOf } from "../helpers/request-outcomes";
+import {
+  auditActionsOn,
+  emailKeysStartingWith,
+  licensesOf,
+  movementsOf,
+} from "../helpers/request-outcomes";
 import type { ScriptedPayments } from "../helpers/scripted-payments";
 import {
   finishScriptedTest,
@@ -170,25 +174,6 @@ async function sentReminder(licenseId: string, sentAt: Date): Promise<void> {
 const issuedBy = async (requestId: string): Promise<License | undefined> =>
   (await licensesOf(requestId))[0];
 
-/** The emails queued for an entity whose key starts with `prefix`, keys sorted. */
-async function emailKeys(prefix: string): Promise<string[]> {
-  const rows = await db
-    .select({ key: emailLog.idempotencyKey })
-    .from(emailLog)
-    .where(like(emailLog.idempotencyKey, `${prefix}%`));
-  return rows.map((r) => r.key).sort();
-}
-
-/** The audit actions on `entityId`, in order. */
-async function actionsOn(entityId: string): Promise<string[]> {
-  const rows = await db
-    .select({ action: auditEvent.action })
-    .from(auditEvent)
-    .where(eq(auditEvent.entityId, entityId))
-    .orderBy(auditEvent.createdAt, auditEvent.id);
-  return rows.map((r) => r.action);
-}
-
 const chargeKeys = () =>
   scripted.renewalCalls("chargeRenewal").map((c) => c.key);
 
@@ -237,15 +222,15 @@ describe("the off-session charge, paid (J13.10; 03 T16, T17; 07 D116, D134)", ()
       d.license.code,
     );
     expect((await planRow(d.plan.id)).currentLicenseId).toBe(next?.id);
-    expect(await emailKeys(`renewal-succeeded/${d.row.id}`)).toEqual([
-      `renewal-succeeded/${d.row.id}`,
-    ]);
+    expect(
+      await emailKeysStartingWith(`renewal-succeeded/${d.row.id}`),
+    ).toEqual([`renewal-succeeded/${d.row.id}`]);
     const [receipt] = await db
       .select({ status: emailLog.status })
       .from(emailLog)
       .where(eq(emailLog.idempotencyKey, `renewal-succeeded/${d.row.id}`));
     expect(receipt?.status).toBe("sent");
-    expect(await actionsOn(d.row.id)).toEqual(
+    expect(await auditActionsOn(d.row.id)).toEqual(
       expect.arrayContaining(["renewal.charge_attempted", "renewal.paid"]),
     );
   });
@@ -346,16 +331,16 @@ describe("a soft decline (J13.12; 07 D136)", () => {
     expect(Math.abs(next - (Date.now() + 60 * MINUTE_MS))).toBeLessThan(
       MINUTE_MS,
     );
-    expect(await emailKeys(`renewal-payment-failed/${d.row.id}/`)).toEqual([
-      `renewal-payment-failed/${d.row.id}/1`,
-    ]);
+    expect(
+      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
+    ).toEqual([`renewal-payment-failed/${d.row.id}/1`]);
     // The next try once its hour came.
     await setRow(d.row.id, { renewalNextAttemptAt: new Date(Date.now() - 1) });
     expect(await attemptRenewalCharge(d.row.id)).toBe("retry_later");
     expect((await requestRow(d.row.id)).renewalNextAttemptAt).toBeNull();
-    expect(await emailKeys(`renewal-payment-failed/${d.row.id}/`)).toEqual([
-      `renewal-payment-failed/${d.row.id}/1`,
-    ]);
+    expect(
+      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
+    ).toEqual([`renewal-payment-failed/${d.row.id}/1`]);
     expect(chargeKeys()).toEqual([
       `renewal-charge:${d.row.id}:1`,
       `renewal-charge:${d.row.id}:2`,
@@ -396,9 +381,9 @@ describe("the buyer is needed, and Pay now (J13.12, J13.13; 03 T20; 07 D120)", (
     const waiting = await requestRow(d.row.id);
     expect(waiting.renewalBuyerActionAt).not.toBeNull();
     expect(waiting.renewalLastDeclineCode).toBe("authentication_required");
-    expect(await emailKeys(`renewal-payment-failed/${d.row.id}/`)).toEqual([
-      `renewal-payment-failed/${d.row.id}/1`,
-    ]);
+    expect(
+      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
+    ).toEqual([`renewal-payment-failed/${d.row.id}/1`]);
     expect(await attemptDueRenewalCharges({ limit: 10 })).toEqual({
       charged: 0,
       chargeFailures: 0,
@@ -513,7 +498,7 @@ describe("the buyer is needed, and Pay now (J13.12, J13.13; 03 T20; 07 D120)", (
     await reconcileRenewalCheckoutReturn(d.plan.id, sessionId);
     await flushAfter();
     expect((await requestRow(d.row.id)).status).toBe("approved");
-    expect(await actionsOn(d.plan.id)).toContain(
+    expect(await auditActionsOn(d.plan.id)).toContain(
       "renewal_plan.pm_detach_failed",
     );
   });
@@ -544,7 +529,7 @@ describe("a card update from the network (07 D120)", () => {
     const plan = await planRow(d.plan.id);
     expect(plan).toMatchObject({ cardBrand: "mastercard", cardLast4: "4444" });
     expect(plan.cardReconfirmRequiredAt).not.toBeNull();
-    expect(await actionsOn(d.plan.id)).toEqual(
+    expect(await auditActionsOn(d.plan.id)).toEqual(
       expect.arrayContaining([
         "renewal_plan.card_updated",
         "renewal_plan.card_reconfirm_required",
@@ -623,12 +608,12 @@ describe("the guards (03 T17; 07 D135, D136)", () => {
       renewalLastDeclineCode: "notice_guard",
       stripeAttempt: 0,
     });
-    expect(await emailKeys(`renewal-reminder/${d.license.id}/d7`)).toEqual([
-      `renewal-reminder/${d.license.id}/d7`,
-    ]);
-    expect(await emailKeys(`renewal-payment-failed/${d.row.id}/`)).toEqual([
-      `renewal-payment-failed/${d.row.id}/0`,
-    ]);
+    expect(
+      await emailKeysStartingWith(`renewal-reminder/${d.license.id}/d7`),
+    ).toEqual([`renewal-reminder/${d.license.id}/d7`]);
+    expect(
+      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
+    ).toEqual([`renewal-payment-failed/${d.row.id}/0`]);
 
     const accepted = await dueChain({ reminder: false });
     await insertRenewalConsent({
@@ -640,21 +625,22 @@ describe("the guards (03 T17; 07 D135, D136)", () => {
     await flushAfter();
   });
 
-  it("a pending increase skips silently; once accepted the next run charges", async () => {
+  it("a notified increase never blocks the charge (owner answer Q-239): the row's locked amount is charged, the proposal applied", async () => {
     const d = await dueChain();
-    const proposal = await insertRenewalPriceProposal(d.plan, d.license.id);
-    expect(await attemptRenewalCharge(d.row.id)).toBe("skipped");
-    expect(chargeKeys()).toEqual([]);
-    expect(await requestRow(d.row.id)).toMatchObject({
-      renewalLastDeclineCode: "price_change_pending",
-      renewalBuyerActionAt: null,
+    const proposal = await insertRenewalPriceProposal(d.plan, d.license.id, {
+      respondBy: d.license.endsAt,
     });
-    expect(await emailKeys(`renewal-payment-failed/${d.row.id}/`)).toEqual([]);
-    await db
-      .update(renewalPriceProposal)
-      .set({ status: "accepted", respondedAt: new Date() })
-      .where(eq(renewalPriceProposal.id, proposal.id));
     expect(await attemptRenewalCharge(d.row.id)).toBe("paid");
+    expect(chargeKeys()).toHaveLength(1);
+    const [after] = await db
+      .select({
+        status: renewalPriceProposal.status,
+        appliedAt: renewalPriceProposal.appliedAt,
+      })
+      .from(renewalPriceProposal)
+      .where(eq(renewalPriceProposal.id, proposal.id));
+    expect(after?.status).toBe("applied");
+    expect(after?.appliedAt).toBeInstanceOf(Date);
     await flushAfter();
   });
 
@@ -746,9 +732,9 @@ describe("transient errors and a charge that succeeded but threw (07 D120)", () 
     const row = await requestRow(d.row.id);
     expect(row.renewalLastDeclineCode).toBe("transient_error");
     expect(isPaymentNeeded(row)).toBe(true);
-    expect(await emailKeys(`renewal-payment-failed/${d.row.id}/`)).toEqual([
-      `renewal-payment-failed/${d.row.id}/1`,
-    ]);
+    expect(
+      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
+    ).toEqual([`renewal-payment-failed/${d.row.id}/1`]);
   });
 });
 
@@ -775,7 +761,7 @@ describe("the deadline (03 T18; 07 D120, D136)", () => {
       autoRenew: false,
       autoRenewOffReason: "payment_failed",
     });
-    expect(await actionsOn(d.row.id)).toEqual(
+    expect(await auditActionsOn(d.row.id)).toEqual(
       expect.arrayContaining(["renewal.failed", "renewal.charge_failed"]),
     );
     expect(chargeKeys()).toHaveLength(1);
@@ -790,7 +776,7 @@ describe("the deadline (03 T18; 07 D120, D136)", () => {
       statusReason: "payment_failed",
       renewalLastDeclineCode: "not_attempted",
     });
-    expect(await actionsOn(d.row.id)).toContain("renewal.not_attempted");
+    expect(await auditActionsOn(d.row.id)).toContain("renewal.not_attempted");
     expect((await planRow(d.plan.id)).autoRenewOffReason).toBe(
       "payment_failed",
     );
@@ -833,7 +819,9 @@ describe("the deadline (03 T18; 07 D120, D136)", () => {
     ).toBe("late");
     expect((await requestRow(d.row.id)).status).toBe("renewal_pending");
     expect(await issuedBy(d.row.id)).toBeUndefined();
-    expect(await actionsOn(d.row.id)).toContain("renewal.money_moved_late");
+    expect(await auditActionsOn(d.row.id)).toContain(
+      "renewal.money_moved_late",
+    );
   });
 
   it("a payment after renewal_failed is late: flagged, no license, no movement, the status unchanged", async () => {
@@ -854,7 +842,9 @@ describe("the deadline (03 T18; 07 D120, D136)", () => {
     expect((await requestRow(d.row.id)).status).toBe("renewal_failed");
     expect(await issuedBy(d.row.id)).toBeUndefined();
     expect(await movementsOf(d.row.id)).toEqual([]);
-    expect(await actionsOn(d.row.id)).toContain("renewal.money_moved_late");
+    expect(await auditActionsOn(d.row.id)).toContain(
+      "renewal.money_moved_late",
+    );
   });
 });
 
@@ -901,7 +891,7 @@ describe("the double-payment guard and second payments (J13.13; 02 §8.6)", () =
     expect(await markRenewalPaid(d.row.id, pi, WEBHOOK)).toBe("duplicate");
     expect(await markRenewalPaid(d.row.id, pi, WEBHOOK)).toBe("duplicate");
     expect(
-      (await actionsOn(d.row.id)).filter(
+      (await auditActionsOn(d.row.id)).filter(
         (a) => a === "renewal.duplicate_payment",
       ),
     ).toHaveLength(1);
@@ -924,7 +914,9 @@ describe("the double-payment guard and second payments (J13.13; 02 §8.6)", () =
         paymentAction: null,
       });
       expect(await issuedBy(d.row.id)).toBeUndefined();
-      expect(await actionsOn(d.row.id)).toContain("renewal.money_moved_late");
+      expect(await auditActionsOn(d.row.id)).toContain(
+        "renewal.money_moved_late",
+      );
       expect(await attemptDueRenewalCharges({ limit: 10 })).toEqual({
         charged: 0,
         chargeFailures: 0,
@@ -965,7 +957,7 @@ describe("the webhook's renewal branch (02 §8.1)", () => {
       ),
     ).toBe("processed");
     expect((await requestRow(d.row.id)).status).toBe("renewal_pending");
-    expect(await actionsOn(d.row.id)).toContain("renewal.payment_failed");
+    expect(await auditActionsOn(d.row.id)).toContain("renewal.payment_failed");
   });
 });
 

@@ -32,6 +32,7 @@ export const WAITING_REQUEST: CreatorRequest = {
   exclusive: false,
   autoRenewOptIn: false,
   renewal: false,
+  licenseId: null,
   exclusiveMultiplierBps: 10000,
   approveEndsAt: null,
   transferStatus: null,

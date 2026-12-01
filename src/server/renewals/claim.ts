@@ -21,6 +21,12 @@ export const CLAIM_FREE = or(
   sql`${licenseRequest.paymentActionAt} < now() - make_interval(mins => ${STUCK_CLAIM_MINUTES}::int)`,
 );
 
+/**
+ * A payment in flight on the row: a live claim (not CLAIM_FREE) or a stored Checkout session. A renewal price can't be
+ * declined (07 D137) or extended for (owner answer Q-236) while it is.
+ */
+export const RENEWAL_ROW_BUSY = sql<boolean>`coalesce(not (${CLAIM_FREE}), false) or ${licenseRequest.stripeCheckoutSessionId} is not null`;
+
 /** The off-session cutoff (07 D134): no attempt at or after ends_at − 30 min. */
 export const BEFORE_CUTOFF = sql`now() < ${licenseRequest.expiresAt} - make_interval(mins => ${RENEWAL_CHARGE_CUTOFF_MINUTES}::int)`;
 

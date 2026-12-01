@@ -174,7 +174,11 @@ export const LICENSE_RECORD_COPY = {
       publicRecord: "Public record",
       /** 05 §6.10, 07 D146: a renewal chain's current term only. */
       renewal: "Renewal",
+      /** The Details action's screen-reader header (05 §6.10 annotation 4). */
+      details: "Details",
     },
+    /** → /dashboard/licenses/[licenseId] (05 §6.12). */
+    details: "Details",
     viewPublicRecord: "View public record",
     /** The status pill of a revoked license whose buyer was refunded (01 J9.8; 04 §9.9). */
     revokedRefunded: "Revoked · refunded",

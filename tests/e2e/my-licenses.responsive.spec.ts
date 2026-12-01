@@ -5,6 +5,7 @@ import { LICENSE_RECORD_COPY } from "../../src/lib/licensing/license-record";
 import { RENEWAL_COPY } from "../../src/lib/renewals/display";
 import { signInPath } from "../../src/lib/sign-in";
 import {
+  creatorLicensePath,
   myLicenseDownloadPath,
   myLicensePath,
   myLicensesPath,
@@ -20,6 +21,7 @@ import {
   atEveryWidth,
   expectInsideColumn,
   expectReadingPage,
+  expectSheetForm,
   expectTouchTarget,
   TIERS,
   viewportWidth,
@@ -48,7 +50,8 @@ import { cleanCreatedVideos } from "./helpers/videos";
 // chain's /licenses/[licenseId] with its Renewal panel, the standard one valid, expired and revoked (forced in the
 // test database, Q-188), then the chain ended by the renewals cron a day after its end (P22d, the dev clock). A third
 // test (P22d) takes an opted-in chain's page before its price lock, then its row and page with the lock line after the
-// cron locked it 44 days before its end (owner answer Q-227). Each is a reading page on `canvas` (no data-app): <main> keeps the tier's gutter, the page is one
+// cron locked it 44 days before its end (owner answer Q-227), and (P22f) its PriceChangeCard after the creator raised
+// the price and confirmed the free extension (owner answers Q-239, Q-240). Each is a reading page on `canvas` (no data-app): <main> keeps the tier's gutter, the page is one
 // centered column of at most 640 px, and the buyer NavBar (wordmark, My licenses, the avatar trigger, each a 44 px target)
 // is the same at every tier with no TabBar. The creator finds My licenses in the MoreSheet below lg (Tablet included)
 // and in the avatar Menu from lg. No page-level sideways scroll at any width, no console error.
@@ -340,6 +343,38 @@ test("P22d: an opted-in chain's row and page before and after the price lock, th
     await expectInsideColumn(panel);
     await expectInsideColumn(panelLock);
   });
+
+  // P22f (Q-239, Q-240): the creator raises the price inside the lock and confirms the free extension; the buyer's
+  // PriceChangeCard and its Decline sit inside the column, and the decline notice is a sheet of the tier's form.
+  await page.goto(creatorLicensePath(licenseId));
+  const editor = page.locator("[data-renewal-price-editor]");
+  await editor.getByLabel("New renewal price").fill("5250");
+  await pressLocator(
+    editor.getByRole("button", { name: "Save renewal price" }),
+  );
+  await pressLocator(
+    page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Save and extend" }),
+  );
+  await expect(editor.getByRole("status")).toContainText("Saved.");
+  await page.goto("about:blank");
+  await buyer.goto(myLicensePath(licenseId));
+  const card = panel.locator("[data-price-change-card]");
+  const decline = card.getByRole("button", { name: "Decline", exact: true });
+  await expect(card).toBeVisible();
+  await atEveryWidth(buyer, testInfo, async (at) => {
+    await expectBuyerPage(buyer, at);
+    await expectInsideColumn(card);
+    await expectTouchTarget(decline);
+  });
+  await pressLocator(decline);
+  const sheet = buyer.getByRole("alertdialog");
+  await expectSheetForm(sheet, viewportWidth(buyer));
+  await expectTouchTarget(
+    sheet.getByRole("button", { name: "Decline and turn off auto-renewal" }),
+  );
+  await buyer.keyboard.press("Escape");
   await context.close();
   expect(errors).toEqual([]);
 });

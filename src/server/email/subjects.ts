@@ -35,3 +35,21 @@ export const renewalSucceededSubject = RENEWAL_EMAIL_COPY.succeeded.subject;
 /** renewal-payment-failed: "Your renewal payment didn't go through" (07 D136; 05 §8). */
 export const renewalPaymentFailedSubject = (): string =>
   RENEWAL_EMAIL_COPY.paymentFailed.subject;
+
+/** renewal-price-proposed: "New renewal price for “First snow” from 20 Nov 2027", or with auto-renewal off "… is now …". */
+export const renewalPriceProposedSubject = (
+  i:
+    | { variant: "notice"; title: string; renewalDay: string }
+    | { variant: "informational"; title: string; total: string },
+): string =>
+  i.variant === "notice"
+    ? RENEWAL_EMAIL_COPY.priceProposed.subject.notice(i.title, i.renewalDay)
+    : RENEWAL_EMAIL_COPY.priceProposed.subject.informational(i.title, i.total);
+
+/** renewal-price-decreased: "Your renewal price went down to CA$4,400.00" (05 §8). */
+export const renewalPriceDecreasedSubject =
+  RENEWAL_EMAIL_COPY.priceDecreased.subject;
+
+/** renewal-price-response: "You declined the new renewal price" (05 §8; 07 D137). */
+export const renewalPriceResponseSubject = (): string =>
+  RENEWAL_EMAIL_COPY.priceResponse.declinedSubject;

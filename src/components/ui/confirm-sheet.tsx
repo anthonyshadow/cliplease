@@ -77,16 +77,17 @@ export function ConfirmSheet({
   useEffect(() => {
     if (onlySafe) safeRef.current?.focus({ preventScroll: true });
   }, [onlySafe]);
+  // Both footer buttons wrap a long label at 320 px ("Decline and turn off auto-renewal") instead of overflowing.
   const confirm = onlySafe ? null : (
     <AlertDialog.Action asChild>
-      <Button variant={confirmVariant} {...loading} onClick={onConfirm}>
+      <Button variant={confirmVariant} wrap {...loading} onClick={onConfirm}>
         {confirmLabel}
       </Button>
     </AlertDialog.Action>
   );
   const safe = (
     <AlertDialog.Cancel asChild>
-      <Button ref={safeRef} variant={cancelVariant}>
+      <Button ref={safeRef} variant={cancelVariant} wrap>
         {cancelLabel}
       </Button>
     </AlertDialog.Cancel>

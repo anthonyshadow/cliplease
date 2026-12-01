@@ -9,7 +9,7 @@ import {
 } from "@/emails/license-approved";
 import { isOneOf, RENEWABLE_TERM_KEYS } from "@/lib/domain/values";
 import { scopeLabel } from "@/lib/licensing/selection";
-import { currentRenewalPrice } from "@/lib/renewals/price";
+import { planRenewalPrice } from "@/lib/renewals/price";
 import { renewalSchedule } from "@/lib/renewals/schedule";
 import {
   licensePath,
@@ -84,7 +84,7 @@ function renewalOf(f: LicenseEmailFacts): LicenseApprovedProps["renewal"] {
   return {
     autoRenew: true,
     // The plan's agreed price, as /l and My licenses show it (renewal view's agreedPrice).
-    price: currentRenewalPrice(plan, null, null),
+    price: planRenewalPrice(plan),
     termKey,
     endsAt,
     timeZone: f.buyerTimeZone,

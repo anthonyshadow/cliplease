@@ -1,6 +1,7 @@
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
 import { type PayNowAction, PayNowForm } from "@/components/buyer/pay-now-form";
+import { PriceChangeCard } from "@/components/buyer/price-change-card";
 import { LICENSE_FACTS_CARD } from "@/components/cleared/license-facts";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -26,7 +27,8 @@ export type RenewalCheckoutLine =
  * charge line, and in `account` mode the lock line once the price locked (P22d, Q-227). `account` is
  * /licenses/[licenseId]'s: a Checkout return's line on top ("Checking your payment…", the paid line, or the canceled
  * Banner), and **Pay now · {total}** when the page passes it (payment_needed, the open row's amount; P22e).
- * Turn off, Renew now and Accept / Decline come with P22f–P22g. `token` is /l's (04 §10.2 item 9a), with one full-width
+ * A notified increase adds PriceChangeCard with Decline, and a lower price its decrease line (P22f; owner answers
+ * Q-239, Q-240); Turn off and Renew now come with P22g. `token` is /l's (04 §10.2 item 9a), with one full-width
  * secondary **Manage in My licenses** through the sign-in, and no reason line (a forwarded /l link shows only what 9a
  * lists).
  */
@@ -80,7 +82,20 @@ export function RenewalPanel(
               {copy.reasonLine}
             </p>
           ) : null}
+          {props.mode === "account" && copy.decreaseLine ? (
+            <p className="text-footnote text-ink-2 tabular-nums wrap-anywhere">
+              {copy.decreaseLine}
+            </p>
+          ) : null}
         </div>
+      ) : null}
+      {props.mode === "account" && copy.priceChange && props.view.proposal ? (
+        <PriceChangeCard
+          licenseId={props.view.licenseId}
+          proposalId={props.view.proposal.id}
+          declinable={props.view.proposal.declinableNow}
+          copy={copy.priceChange}
+        />
       ) : null}
       <FactList
         facts={copy.facts.map((f) => ({

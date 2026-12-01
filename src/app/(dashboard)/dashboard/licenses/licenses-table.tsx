@@ -10,7 +10,7 @@ import {
   LICENSE_RECORD_COPY,
 } from "@/lib/licensing/license-record";
 import { creatorLicenseStatusLabel } from "@/lib/licensing/revoke-display";
-import { verifyPath } from "@/lib/urls";
+import { creatorLicensePath, verifyPath } from "@/lib/urls";
 import type { CreatorLicense } from "@/server/licensing/licenses";
 
 const COPY = LICENSE_RECORD_COPY.dashboard;
@@ -21,7 +21,7 @@ const COLUMN = COPY.columns;
  * the buyer was refunded, J9.8), an upcoming renewal term's "Starts on {date}" (07 D117; P22e), and an exclusive
  * license's neutral tag (07 D127).
  */
-function LicenseStatus({ license }: { license: CreatorLicense }) {
+export function LicenseStatus({ license }: { license: CreatorLicense }) {
   const pill = creatorLicenseStatusLabel(license);
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -67,9 +67,9 @@ function RenewalCell({
 }
 
 /**
- * The prompt's columns (05 §6.10's subset): Details and Type come with P22f/P22g. What the creator got sits with its
- * payout line (P19b) under it; Renewal follows Status (P22b); the downloads read "Downloaded {n} times", nothing at 0
- * (Q-186); the public record is the row's only link.
+ * The prompt's columns (05 §6.10's subset; Type comes with P22g). What the creator got sits with its payout line (P19b)
+ * under it; Renewal follows Status (P22b); the downloads read "Downloaded {n} times", nothing at 0 (Q-186); the row's
+ * actions are Details (its page and the chain's renewal price, P22f) and the public record.
  */
 const COLUMNS: readonly DataColumn<CreatorLicense>[] = [
   {
@@ -107,6 +107,18 @@ const COLUMNS: readonly DataColumn<CreatorLicense>[] = [
     cell: (l) => (l.renewal ? <RenewalCell renewal={l.renewal} /> : null),
   },
   { header: COLUMN.downloads, cell: (l) => downloadsText(l.downloads) },
+  {
+    header: COLUMN.details,
+    action: true,
+    cell: (l) => (
+      <Button asChild variant="link" size="sm">
+        {/* Not prefetched: the list holds up to 50 rows, each a dynamic page (as the Library's tiles, B2). */}
+        <Link href={creatorLicensePath(l.id)} prefetch={false}>
+          {COPY.details}
+        </Link>
+      </Button>
+    ),
+  },
   {
     header: COLUMN.publicRecord,
     action: true,

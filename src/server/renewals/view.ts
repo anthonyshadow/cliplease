@@ -17,21 +17,24 @@ import {
 } from "@/lib/domain/values";
 import { type RenewalView, renewalDisplayState } from "@/lib/renewals/display";
 import {
-  currentRenewalPrice,
-  INCREASE_OFF_REASONS,
   isOpenIncrease,
   OPEN_PROPOSAL_STATUSES,
+  planRenewalPrice,
+  proposalNewPrice,
+  proposalOldPrice,
 } from "@/lib/renewals/price";
 import { renewalSchedule } from "@/lib/renewals/schedule";
+import { DAY_MS } from "@/lib/time";
 import type { BuyerLicense } from "../licensing/buyer-license";
+import { RENEWAL_ROW_BUSY } from "./claim";
 
 // A chain's renewal state as the buyer surfaces read it (02 §5.13, §5.14; 03 §7.6, §7.11; 07 D117, D126, D134, D138):
-// the plans by key (with their creators' handles), then their terms, open renewal rows, open proposals and active
-// reservations together, each found through the plans' videos so 03 §3.10's video indexes serve it, and a plan's
-// declined increases only when its auto-renewal turned off over one. Only the columns a view prints are selected: never
-// renewal_plan.buyer_email or a card field.
+// the plans by key (with their creators' handles), then their terms, open renewal rows, each plan's latest price proposal
+// (the pending increase, a recent decrease, or the declined increase auto-renewal turned off over) and active
+// reservations together, each found through the plans' videos so 03 §3.10's video indexes serve it. Only the columns a
+// view prints are selected: never renewal_plan.buyer_email or a card field.
 
-type Reader = Pick<typeof db, "select">;
+type Reader = Pick<typeof db, "select" | "selectDistinctOn">;
 
 type Term = {
   licenseId: string;
@@ -44,15 +47,26 @@ type Term = {
 
 const iso = (d: Date | null) => d?.toISOString() ?? null;
 
+/** A plan's latest proposal: it is the open one when one is open (a newer proposal supersedes it). */
 const PROPOSAL_COLUMNS = {
+  id: renewalPriceProposal.id,
   planId: renewalPriceProposal.renewalPlanId,
+  currency: renewalPriceProposal.currency,
   status: renewalPriceProposal.status,
   direction: renewalPriceProposal.direction,
+  oldLicensePriceCents: renewalPriceProposal.oldLicensePriceCents,
   newLicensePriceCents: renewalPriceProposal.newLicensePriceCents,
   newPlatformFeeCents: renewalPriceProposal.newPlatformFeeCents,
   newAmountTotalCents: renewalPriceProposal.newAmountTotalCents,
+  platformFeeBps: renewalPriceProposal.platformFeeBps,
+  platformFeeMinCents: renewalPriceProposal.platformFeeMinCents,
+  insideLock: renewalPriceProposal.insideLock,
   respondBy: renewalPriceProposal.respondBy,
+  appliedAt: renewalPriceProposal.appliedAt,
 };
+
+/** A decrease keeps its line on the pages this long after it applied (04 §11.11; Q-237). */
+const RECENT_DECREASE_DAYS = 30;
 
 /** The renewal views of plans `planIds`, by plan id; a plan with no term is left out. */
 export async function loadRenewalViews(
@@ -83,14 +97,7 @@ export async function loadRenewalViews(
   if (plans.length === 0) return views;
   const ids = plans.map((p) => p.id);
   const videoIds = [...new Set(plans.map((p) => p.videoId))];
-  const declinedFor = plans
-    .filter(
-      (p) =>
-        p.autoRenewOffReason !== null &&
-        INCREASE_OFF_REASONS.includes(p.autoRenewOffReason),
-    )
-    .map((p) => p.id);
-  const [terms, openRows, open, declined, reservations] = await Promise.all([
+  const [terms, openRows, latest, reservations] = await Promise.all([
     q
       .select({
         planId: license.renewalPlanId,
@@ -129,6 +136,8 @@ export async function loadRenewalViews(
         renewalBuyerActionAt: licenseRequest.renewalBuyerActionAt,
         renewalNextAttemptAt: licenseRequest.renewalNextAttemptAt,
         renewalLastDeclineCode: licenseRequest.renewalLastDeclineCode,
+        // A decline needs no charge in flight and no Checkout open on it (07 D137).
+        inFlight: RENEWAL_ROW_BUSY,
       })
       .from(licenseRequest)
       .where(
@@ -139,27 +148,14 @@ export async function loadRenewalViews(
         ),
       ),
     q
-      .select(PROPOSAL_COLUMNS)
+      .selectDistinctOn([renewalPriceProposal.renewalPlanId], PROPOSAL_COLUMNS)
       .from(renewalPriceProposal)
-      .where(
-        and(
-          inArray(renewalPriceProposal.renewalPlanId, ids),
-          inArray(renewalPriceProposal.status, [...OPEN_PROPOSAL_STATUSES]),
-        ),
+      .where(inArray(renewalPriceProposal.renewalPlanId, ids))
+      .orderBy(
+        renewalPriceProposal.renewalPlanId,
+        desc(renewalPriceProposal.createdAt),
+        desc(renewalPriceProposal.id),
       ),
-    declinedFor.length === 0
-      ? []
-      : q
-          .select(PROPOSAL_COLUMNS)
-          .from(renewalPriceProposal)
-          .where(
-            and(
-              inArray(renewalPriceProposal.renewalPlanId, declinedFor),
-              eq(renewalPriceProposal.status, "declined"),
-              eq(renewalPriceProposal.direction, "increase"),
-            ),
-          )
-          .orderBy(desc(renewalPriceProposal.createdAt)),
     q
       .select({
         planId: renewalReservation.renewalPlanId,
@@ -181,8 +177,8 @@ export async function loadRenewalViews(
         : [],
     ),
   );
-  // At most one of each per plan: license_request_open_renewal_uidx, renewal_price_proposal_open_uidx and
-  // renewal_reservation_video_active_uidx. The declined increases come newest first.
+  // At most one of each per plan: license_request_open_renewal_uidx, the latest proposal and
+  // renewal_reservation_video_active_uidx.
   const firstOf = <T extends { planId: string | null }>(rows: readonly T[]) => {
     const byPlan = new Map<string | null, T>();
     for (const row of rows)
@@ -190,23 +186,19 @@ export async function loadRenewalViews(
     return byPlan;
   };
   const openRowOf = firstOf(openRows);
-  const openOf = firstOf(open);
-  const declinedOf = firstOf(declined);
+  const latestOf = firstOf(latest);
   const reservationOf = firstOf(reservations);
   for (const plan of plans) {
     // The chain's state follows its current term (T5, T16 move it): after a renewal, the paid upcoming term.
     const term = termOf.get(plan.currentLicenseId);
     if (!term) continue;
     const openRow = openRowOf.get(plan.id) ?? null;
-    const openProposal = openOf.get(plan.id) ?? null;
+    const last = latestOf.get(plan.id) ?? null;
+    const openProposal =
+      last && isOneOf(OPEN_PROPOSAL_STATUSES, last.status) ? last : null;
     const reservation = reservationOf.get(plan.id) ?? null;
-    const currentPrice = currentRenewalPrice(
-      plan,
-      openProposal?.direction === "increase"
-        ? openProposal
-        : (declinedOf.get(plan.id) ?? null),
-      plan.autoRenewOffReason,
-    );
+    // Every applied or notified change is the plan's price (Q-239), a declined increase's included.
+    const price = planRenewalPrice(plan);
     const lockAt =
       term.endsAt && isOneOf(RENEWABLE_TERM_KEYS, term.termKey)
         ? renewalSchedule({
@@ -236,8 +228,8 @@ export async function loadRenewalViews(
       autoRenew: plan.autoRenew,
       autoRenewOffReason: plan.autoRenewOffReason,
       autoRenewChangedAt: iso(plan.autoRenewChangedAt),
-      agreedPrice: currentRenewalPrice(plan, null, null),
-      currentPrice,
+      agreedPrice: price,
+      currentPrice: price,
       lockedPrice:
         openRow?.origin === "auto_renewal" &&
         openRow.renewsLicenseId === term.licenseId
@@ -248,10 +240,38 @@ export async function loadRenewalViews(
               totalCents: openRow.totalCents,
             }
           : null,
-      // An open increase is what currentRenewalPrice offers (07 D138).
+      // An open increase is the plan's price already (Q-239); respondBy is the renewal it applies to.
       pendingChange:
         openProposal && isOpenIncrease(openProposal)
-          ? { newPrice: currentPrice, respondBy: iso(openProposal.respondBy) }
+          ? { newPrice: price, respondBy: iso(openProposal.respondBy) }
+          : null,
+      proposal:
+        openProposal?.status === "pending" &&
+        openProposal.direction === "increase" &&
+        openProposal.respondBy
+          ? {
+              id: openProposal.id,
+              newPrice: proposalNewPrice(openProposal),
+              oldPrice: proposalOldPrice(openProposal),
+              appliesOn: openProposal.respondBy.toISOString(),
+              extended: openProposal.insideLock,
+              declinableNow:
+                plan.status === "active" &&
+                plan.autoRenew &&
+                !(openRow?.inFlight ?? false),
+            }
+          : null,
+      recentDecrease:
+        last?.direction === "decrease" &&
+        (last.status === "scheduled" ||
+          (last.status === "applied" &&
+            last.appliedAt !== null &&
+            now.getTime() - last.appliedAt.getTime() <
+              RECENT_DECREASE_DAYS * DAY_MS))
+          ? {
+              newPrice: proposalNewPrice(last),
+              fromNextTerm: last.status === "scheduled",
+            }
           : null,
       reservationEndsAt: iso(reservation?.endsAt ?? null),
       revokedAt: iso(term.revokedAt),
@@ -300,6 +320,8 @@ export function nonRenewableView(
     revokedAt: iso(term.revokedAt),
     renewalLastDeclineCode: null,
     renewalNextAttemptAt: null,
+    proposal: null,
+    recentDecrease: null,
     creatorHandle: term.creatorHandle,
   };
 }

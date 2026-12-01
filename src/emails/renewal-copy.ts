@@ -1,5 +1,6 @@
-import { sentences } from "@/lib/format";
+import { formatMoney, sentences } from "@/lib/format";
 import { RENEWAL_COPY } from "@/lib/renewals/display";
+import type { RenewalPrice } from "@/lib/renewals/price";
 import type { RenewalReminderMode } from "@/lib/renewals/reminders";
 import type { RenewalFactsData } from "./components/renewal-facts";
 
@@ -44,8 +45,9 @@ export const RENEWAL_EMAIL_COPY = {
     /** 07 D123's subject. */
     subject: (total: string, date: string) =>
       `Your renewal price is locked: ${total} on ${date}`,
+    /** Owner answer Q-240: a higher price reaches this renewal only with 45 days' notice (the term moves out for it). */
     body: (title: string, date: string) =>
-      `Your exclusive license for “${title}” renews automatically on ${date}. This renewal can't cost more unless you accept a new price.`,
+      `Your exclusive license for “${title}” renews automatically on ${date}. This renewal can't cost more unless we tell you a new price at least 45 days before it.`,
   },
   reminder: {
     subject: {
@@ -95,15 +97,59 @@ export const RENEWAL_EMAIL_COPY = {
       `Pay by ${endTime} to keep your license without a break.`,
     button: "Pay now",
   },
+  /**
+   * The price emails (owner answers Q-239, Q-240: 45 days' notice, opt-out; Q-237: 05 §8 where it fits). DRAFT, OQ-28.
+   * `breakdown` is "CA$5,775.00 per renewal (every year; license CA$5,250.00 + service fee CA$525.00)".
+   */
+  priceProposed: {
+    subject: {
+      notice: (title: string, renewalDay: string) =>
+        `New renewal price for “${title}” from ${renewalDay}`,
+      informational: (title: string, total: string) =>
+        `The renewal price for “${title}” is now ${total}`,
+    },
+    /** My licenses' card says the same (RENEWAL_COPY.priceChange). */
+    changed: RENEWAL_COPY.priceChange.changed,
+    notice: (date: string, total: string) =>
+      sentences(
+        RENEWAL_COPY.priceChange.applies(date, total),
+        `If you don't want to renew at this price, turn off auto-renewal before ${date} in My licenses.`,
+      ),
+    extended: (endDate: string) =>
+      `To give you 45 days' notice, we've extended your current term to ${endDate} at no charge.`,
+    informational: (handle: string, total: string) =>
+      `@${handle} changed the renewal price to ${total}. Nothing is charged automatically.`,
+  },
+  priceDecreased: {
+    subject: (total: string) => `Your renewal price went down to ${total}`,
+    lowered: (
+      handle: string,
+      title: string,
+      oldTotal: string,
+      breakdown: string,
+    ) =>
+      `@${handle} lowered the renewal price for “${title}” from ${oldTotal} to ${breakdown}.`,
+    nextRenewal: (date: string) => `It applies to your renewal on ${date}.`,
+    fromNextTerm: (start: string) =>
+      `It applies from the term that starts on ${start}.`,
+    ifYouRenew: "It applies if you renew.",
+  },
+  /** One email per answer (07 D137); a decline is the only answer since owner answer Q-239. */
+  priceResponse: {
+    declinedSubject: "You declined the new renewal price",
+    declined: (endDate: string, total: string) =>
+      `Auto-renewal is now off. Your license stays valid until ${endDate}; you can still renew at ${total} until then, and we'll hold the video for you for 30 days after it ends.`,
+  },
   /** RenewalFacts' own labels; the rest are RENEWAL_COPY.facts, as on the pages (04 §9.37). */
   facts: {
     license: "License",
     priceChange: "Price change",
-    /** 04 §9.37: a pending increase names its deadline; a scheduled or unanswered one doesn't (07 D138). */
-    priceChangeValue: (newTotal: string, respondBy: string | null) =>
-      respondBy
-        ? `${newTotal} waiting for your OK. Answer by ${respondBy}.`
-        : `${newTotal} waiting for your OK.`,
+    /**
+     * A new price waiting for its renewal (owner answers Q-238, Q-239): "{new_total} from {renewal_date}."; an
+     * unanswered increase from before Q-239 has no date left to name.
+     */
+    priceChangeValue: (newTotal: string, from: string | null) =>
+      from ? `${newTotal} from ${from}.` : `${newTotal}.`,
   },
   button: {
     manage: "Manage auto-renewal",
@@ -111,6 +157,11 @@ export const RENEWAL_EMAIL_COPY = {
     renew: "Renew now",
   },
 } as const;
+
+/** "CA$5,775.00 per renewal (every year; license CA$5,250.00 + service fee CA$525.00)" (05 §8's price emails). */
+export function perRenewal(p: RenewalPrice, interval: string): string {
+  return `${formatMoney(p.totalCents, p.currency)} per renewal (${interval}; license ${formatMoney(p.licensePriceCents, p.currency)} + service fee ${formatMoney(p.platformFeeCents, p.currency)})`;
+}
 
 /** The reminder's button: Renew now when auto-renewal is off, else Manage auto-renewal (05 §8). */
 export const reminderButtonLabel = (mode: RenewalReminderMode) =>

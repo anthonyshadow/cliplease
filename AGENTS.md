@@ -105,7 +105,7 @@ Then wait. Don't proceed on a guess for anything in §3.
 - Never hard-code a currency or print a bare `$`: money is integer minor units plus a `currency`, shown only with `formatMoney(cents, currency)`, and every Stripe call goes through `paymentsDriver(currency)` (07 D95, D98).
 - Creators must be 18 or older; never ask for or store a date of birth (07 D93).
 - Never create, authorize or approve a license request without `lockVideoForLicensing` and `getLicenseAvailability` in the same transaction (07 D110).
-- Never charge a renewal without the buyer's recorded consent, never above the agreed or explicitly accepted amount, and never treat silence as acceptance (07 D114, D119).
+- Never charge a renewal without the buyer's recorded auto-renewal consent, and never above the agreed price unless the new price was emailed to the buyer at least 45 days before the charge (owner answers Q-239, Q-240: notice and opt-out; a nearer renewal extends the term for free; 07 D114).
 - Never weaken TypeScript (`any`, `@ts-ignore`, `skipLibCheck` changes) to make errors go away.
 - Never mark acceptance criteria done without running the checks.
 - Never hard-code colors, font sizes or radii in components; use the design tokens.

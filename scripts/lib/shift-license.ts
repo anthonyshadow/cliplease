@@ -4,6 +4,7 @@
 // database client by type only: the CLI (scripts/dev-shift-license.ts) imports it after its APP_ENV check.
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { db as appDb } from "../../src/db/client";
+import { licenseTermDates } from "../../src/db/license-term";
 import {
   emailLog,
   license,
@@ -107,16 +108,7 @@ export async function shiftLicense(
       if (endsAt) newEnds.set(t.id, endsAt);
       await tx
         .update(license)
-        .set({
-          startsAt,
-          endsAt,
-          // The ISO form the snapshot's schema reads (a `Z`), never Postgres's `+00:00`.
-          snapshot: sql`jsonb_set(jsonb_set(${license.snapshot}, '{startsAt}', to_jsonb(${startsAt.toISOString()}::text)), '{endsAt}', ${
-            endsAt
-              ? sql`to_jsonb(${endsAt.toISOString()}::text)`
-              : sql`'null'::jsonb`
-          })`,
-        })
+        .set(licenseTermDates({ startsAt, endsAt }))
         .where(eq(license.id, t.id));
     }
     const termIds = terms.map((t) => t.id);

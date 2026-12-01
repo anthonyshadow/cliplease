@@ -57,11 +57,20 @@ const buttonVariants = cva(
 
 /** `wrap`: a long label wraps onto more lines instead of running past its column; the size keeps the minimum height. */
 const WRAP_CLASSES = {
-  lg: "h-auto min-h-11 whitespace-normal text-left",
-  sm: "h-auto min-h-9 whitespace-normal text-left",
+  lg: "h-auto min-h-11 whitespace-normal",
+  sm: "h-auto min-h-9 whitespace-normal",
 } as const;
 
 type Variant = "primary" | "secondary" | "tertiary" | "link" | "destructive";
+
+/** A wrapped label's lines: centered in a pill, left-aligned where there is no box (tertiary, link). */
+const WRAP_ALIGN: Record<Variant, string> = {
+  primary: "text-center",
+  secondary: "text-center",
+  destructive: "text-center",
+  tertiary: "text-left",
+  link: "text-left",
+};
 
 type BaseProps = Omit<ComponentProps<"button">, "aria-label"> & {
   /** Renders the single child (a `next/link` <Link>, an <a>) with the button's classes and loading layer. */
@@ -111,7 +120,7 @@ export function Button({
 }: ButtonProps) {
   const classes = cn(
     buttonVariants({ variant: size === "icon" ? null : variant, size }),
-    wrap && size !== "icon" && WRAP_CLASSES[size],
+    wrap && size !== "icon" && [WRAP_CLASSES[size], WRAP_ALIGN[variant]],
     className,
   );
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {

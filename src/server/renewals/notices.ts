@@ -2,7 +2,7 @@ import "server-only";
 import { and, asc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db/client";
-import { license, licenseRequest, renewalPlan } from "@/db/schema";
+import { auditEvent, license, licenseRequest, renewalPlan } from "@/db/schema";
 import { isOneOf, RENEWABLE_TERM_KEYS } from "@/lib/domain/values";
 import { formatPostDate } from "@/lib/format";
 import {
@@ -22,13 +22,20 @@ import { collectEmail, type RenewalRunContext } from "./run-context";
 // The renewal reminders (07 D123, D135; docs/08 §6): every chain's current term gets its slots (30 days → d7, h48; 6
 // months and 1 year → d30, d7, h48), counted back from one anchor in every mode: the open row's renewal_due_at, else
 // renewalChargeSlot(ends_at). Only the latest due slot is queued (owner answer Q-228). Keyed per license and slot, so a
-// rerun or a race queues nothing twice. P22f adds renewal-price-reminder here, P22g renewal-reservation-reminder.
+// rerun or a race queues nothing twice; after a free extension (Q-240) the keys gain `/x<n>`, one set per renewal date.
+// P22g adds renewal-reservation-reminder here (a new price has no reminder of its own since owner answer Q-239).
 
 /** The d30 slot's offset and 3 days more: renewal_due_at is 3–27 h before ends_at (33 days in all). */
 const NOTICE_WINDOW_HOURS = RENEWAL_REMINDER_OFFSETS.d30 + 3 * 24;
 
 const openRow = alias(licenseRequest, "open_row");
 const termRequest = alias(licenseRequest, "term_request");
+
+/**
+ * How many times the term was extended for free (owner answer Q-240): each extension moves the renewal date, so the
+ * reminders go out again for the new one under keys of their own.
+ */
+export const TERM_EXTENSIONS = sql<number>`(select count(*)::int from ${auditEvent} e where e.entity_type = 'license' and e.entity_id = ${license.id}::text and e.action = 'license.extended')`;
 
 /** No paid renewal of the term yet (a renewed term's notices are obsolete). */
 const NOT_RENEWED = sql`not exists (select 1 from ${licenseRequest} a where a.renews_license_id = ${license.id} and a.status = 'approved')`;
@@ -51,6 +58,7 @@ async function noticeCandidates(
       cardReconfirmRequiredAt: renewalPlan.cardReconfirmRequiredAt,
       buyerEmail: renewalPlan.buyerEmail,
       renewalDueAt: openRow.renewalDueAt,
+      extensions: TERM_EXTENSIONS,
       now: sql<Date>`now()`.mapWith(license.startsAt),
     })
     .from(renewalPlan)
@@ -126,6 +134,7 @@ export async function sendRenewalNotices(
             to: term.buyerEmail,
             mode,
             endsAt,
+            extensions: term.extensions,
           },
           ctx,
         );
@@ -146,8 +155,9 @@ export async function sendRenewalNotices(
 
 /**
  * Queues term `licenseId`'s renewal-reminder for `slot` (`renewal-reminder/<licenseId>/<slot>`: one per slot and term,
- * 07 D123), in `mode`, its subject naming the term's end; one statement, so its own transaction (a reminder changes
- * nothing else). The charge's notice guard queues its d7 here too (07 D135). Returns whether it was new.
+ * 07 D123; after `extensions` free extensions `…/<slot>/x<n>`, one per slot and renewal date, Q-240), in `mode`, its
+ * subject naming the term's end; one statement, so its own transaction (a reminder changes nothing else). The charge's
+ * notice guard queues its d7 here too (07 D135). Returns whether it was new.
  */
 export async function queueRenewalReminder(
   i: {
@@ -156,6 +166,7 @@ export async function queueRenewalReminder(
     to: string;
     mode: RenewalReminderMode;
     endsAt: Date;
+    extensions: number;
   },
   ctx?: RenewalRunContext,
 ): Promise<boolean> {
@@ -163,7 +174,7 @@ export async function queueRenewalReminder(
     template: "renewal-reminder",
     entityType: "license",
     entityId: i.licenseId,
-    idempotencyKey: `renewal-reminder/${i.licenseId}/${i.slot}`,
+    idempotencyKey: `renewal-reminder/${i.licenseId}/${i.slot}${i.extensions > 0 ? `/x${i.extensions}` : ""}`,
     to: i.to,
     subject: renewalReminderSubject(i.mode, formatPostDate(i.endsAt)),
   });

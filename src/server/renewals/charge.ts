@@ -7,7 +7,6 @@ import {
   licenseRequest,
   renewalConsent,
   renewalPlan,
-  renewalPriceProposal,
   video,
 } from "@/db/schema";
 import type { RenewalCanceledReason } from "@/lib/licensing/transitions";
@@ -36,7 +35,7 @@ import {
   claimRenewalAction,
   releaseRenewalClaim,
 } from "./claim";
-import { queueRenewalReminder } from "./notices";
+import { queueRenewalReminder, TERM_EXTENSIONS } from "./notices";
 import {
   adoptRenewalPayment,
   type RenewalPaidOutcome,
@@ -44,6 +43,7 @@ import {
   retireStoredSession,
 } from "./paid";
 import { turnAutoRenewOff } from "./plan";
+import { supersedeOpenProposals } from "./proposals";
 import { collectEmail, type RenewalRunContext } from "./run-context";
 
 // The renewal charge on its renewal date and the deadline after it (03 T17–T19; 07 D120, D134–D136). Never call
@@ -73,6 +73,7 @@ async function chargeFacts(requestId: string) {
       cardReconfirmRequiredAt: renewalPlan.cardReconfirmRequiredAt,
       termEndsAt: license.endsAt,
       termRevokedAt: license.revokedAt,
+      termExtensions: TERM_EXTENSIONS,
       videoStatus: video.status,
     })
     .from(licenseRequest)
@@ -203,22 +204,6 @@ function needsBuyer(
   );
 }
 
-/** A plan with a `pending` increase skips the charge (07 D136; only a 30-day chain, until P22f's silence rule). */
-async function hasPendingIncrease(planId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ id: renewalPriceProposal.id })
-    .from(renewalPriceProposal)
-    .where(
-      and(
-        eq(renewalPriceProposal.renewalPlanId, planId),
-        eq(renewalPriceProposal.status, "pending"),
-        eq(renewalPriceProposal.direction, "increase"),
-      ),
-    )
-    .limit(1);
-  return row !== undefined;
-}
-
 /** The notice guard's evidence (07 D135): the renewed term's sent reminders, or a price_accepted consent for the amount. */
 async function passesNoticeGuard(row: ChargeRow): Promise<boolean> {
   const [reminders, accepted] = await Promise.all([
@@ -262,8 +247,9 @@ const paidOrSkipped = (outcome: RenewalPaidOutcome | null) =>
 /**
  * T17 (03 §5.1; 07 D120, D134–D136): renewal row `requestId`'s off-session charge at its locked amount, in this order:
  * the double-payment guard (a stored recovery session expired, a complete one adopted); the guards (auto-renewal,
- * revoked term, disabled video, payouts → skip silently; no card or one awaiting reconfirmation → the buyer; a pending
- * increase → skip; the notice guard → the d7 reminder now and the buyer); the claim; the reconcile (a payment Stripe
+ * revoked term, disabled video, payouts → skip silently; no card or one awaiting reconfirmation → the buyer; the notice
+ * guard → the d7 reminder now and the buyer; a new price never blocks it: the row was locked at the notified price,
+ * owner answer Q-239); the claim; the reconcile (a payment Stripe
  * already has is adopted, a second one flagged); the call; the fenced finish by class. A soft decline gets one more try
  * only before the cutoff and two attempts (nextRenewalAttemptAt); the first failure emails Pay now at once, a second
  * soft decline nothing more. A transient error moves the next attempt the same way, or with none left asks the buyer
@@ -308,12 +294,7 @@ export async function attemptRenewalCharge(
   if (row.cardReconfirmRequiredAt) {
     return needsBuyer(row, "card_reconfirm_required", ctx);
   }
-  const [pendingIncrease, noticed] = await Promise.all([
-    hasPendingIncrease(row.planId),
-    passesNoticeGuard(row),
-  ]);
-  if (pendingIncrease) return skipSilently(row, "price_change_pending");
-  if (!noticed) {
+  if (!(await passesNoticeGuard(row))) {
     await queueRenewalReminder(
       {
         licenseId: row.renewsLicenseId,
@@ -324,6 +305,7 @@ export async function attemptRenewalCharge(
           cardReconfirmRequired: false,
         }),
         endsAt: row.termEndsAt,
+        extensions: row.termExtensions,
       },
       ctx,
     );
@@ -558,15 +540,17 @@ async function closeOverdue(
     ? CANCELED_BY[row.lastDeclineCode]
     : undefined;
   if (canceled) {
-    await db.transaction((tx) =>
-      applyTransition(
+    await db.transaction(async (tx) => {
+      await applyTransition(
         tx,
         row.id,
         "renewal_canceled",
         { renewalClosedAt: new Date(), statusReason: canceled },
         RENEWALS,
-      ),
-    );
+      );
+      // The price waited on this renewal (07 D119): nothing left to apply it to.
+      await supersedeOpenProposals(tx, row.planId);
+    });
     return false;
   }
   const missed = row.stripeAttempt === 0 && row.lastDeclineCode === null;
@@ -593,6 +577,8 @@ async function closeOverdue(
       RENEWALS,
     );
     if (!moved.changed) return false;
+    // A new price waited on this renewal: it didn't happen (the reservation, P22g, prices from the plan).
+    await supersedeOpenProposals(tx, row.planId);
     await turnAutoRenewOff(
       tx,
       row.planId,
