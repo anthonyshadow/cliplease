@@ -5,9 +5,13 @@ import { db } from "@/db/client";
 import { license, licenseRequest, renewalPlan } from "@/db/schema";
 import { isOneOf, RENEWABLE_TERM_KEYS } from "@/lib/domain/values";
 import { formatPostDate } from "@/lib/format";
-import { RENEWAL_REMINDER_OFFSETS } from "@/lib/renewals/constants";
+import {
+  RENEWAL_REMINDER_OFFSETS,
+  type RenewalReminderSlot,
+} from "@/lib/renewals/constants";
 import {
   dueRenewalReminder,
+  type RenewalReminderMode,
   renewalReminderMode,
 } from "@/lib/renewals/reminders";
 import { queueEmail } from "../email/send";
@@ -115,17 +119,17 @@ export async function sendRenewalNotices(
       });
       const endsAt = term.endsAt;
       try {
-        // One statement, so its own transaction: a reminder changes nothing else.
-        const id = await queueEmail(db, {
-          template: "renewal-reminder",
-          entityType: "license",
-          entityId: term.licenseId,
-          idempotencyKey: `renewal-reminder/${term.licenseId}/${due.slot}`,
-          to: term.buyerEmail,
-          subject: renewalReminderSubject(mode, formatPostDate(endsAt)),
-        });
-        if (id) queued += 1;
-        collectEmail(ctx, id);
+        const queuedNow = await queueRenewalReminder(
+          {
+            licenseId: term.licenseId,
+            slot: due.slot,
+            to: term.buyerEmail,
+            mode,
+            endsAt,
+          },
+          ctx,
+        );
+        if (queuedNow) queued += 1;
       } catch (error) {
         logEvent("error", "renewals.notice_failed", {
           licenseId: term.licenseId,
@@ -138,4 +142,31 @@ export async function sendRenewalNotices(
     if (opts.stopAt !== undefined && Date.now() >= opts.stopAt) return queued;
     after = { endsAt: last.endsAt, licenseId: last.licenseId };
   }
+}
+
+/**
+ * Queues term `licenseId`'s renewal-reminder for `slot` (`renewal-reminder/<licenseId>/<slot>`: one per slot and term,
+ * 07 D123), in `mode`, its subject naming the term's end; one statement, so its own transaction (a reminder changes
+ * nothing else). The charge's notice guard queues its d7 here too (07 D135). Returns whether it was new.
+ */
+export async function queueRenewalReminder(
+  i: {
+    licenseId: string;
+    slot: RenewalReminderSlot;
+    to: string;
+    mode: RenewalReminderMode;
+    endsAt: Date;
+  },
+  ctx?: RenewalRunContext,
+): Promise<boolean> {
+  const id = await queueEmail(db, {
+    template: "renewal-reminder",
+    entityType: "license",
+    entityId: i.licenseId,
+    idempotencyKey: `renewal-reminder/${i.licenseId}/${i.slot}`,
+    to: i.to,
+    subject: renewalReminderSubject(i.mode, formatPostDate(i.endsAt)),
+  });
+  collectEmail(ctx, id);
+  return id !== null;
 }

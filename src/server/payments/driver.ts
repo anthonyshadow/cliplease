@@ -4,6 +4,7 @@
 // by P24's spike. P21b adds the ids a reconcile finishes a refund or a reversal with (owner answer Q-206).
 import "server-only";
 import type { Currency, PayoutsStatus } from "@/lib/domain/values";
+import type { RenewalDeclineClass } from "@/lib/renewals/decline-codes";
 import { errorName } from "../log";
 
 export type PiStatus =
@@ -103,6 +104,56 @@ export type CreateCheckoutInput = {
   renewalConsentLine: string | null;
 };
 
+/** An off-session renewal charge's outcome (02 §5.8; 07 D120, D125): a failure's class, Stripe's codes and its PI. */
+export type RenewalChargeResult =
+  | { ok: true; paymentIntentId: string; chargeId: string }
+  | {
+      ok: false;
+      /** The decline's class (classifyRenewalDecline), or a call that never got Stripe's answer. */
+      kind: RenewalDeclineClass | "transient";
+      code: string | null;
+      declineCode: string | null;
+      adviceCode: string | null;
+      paymentIntentId: string | null;
+    };
+
+/** A renewal's buyer-present Checkout (recovery, and P22g's manual and reservation purchases; 02 §5.8). */
+/** An off-session renewal charge: the row's locked amount on the plan's Customer and card. */
+export type ChargeRenewalInput = {
+  requestId: string;
+  renewsLicenseId: string;
+  customerId: string;
+  paymentMethodId: string;
+  amountCents: number;
+  idempotencyKey: string;
+};
+
+export type CreateRenewalCheckoutInput = {
+  requestId: string;
+  renewsLicenseId: string;
+  customerId: string | null;
+  buyerEmail: string;
+  licensePriceCents: number;
+  platformFeeCents: number;
+  licenseLabel: string;
+  /** Save the card for the next off-session renewal (auto-renewal on). */
+  saveCard: boolean;
+  expiresAt: Date;
+  /** Carries the literal `{CHECKOUT_SESSION_ID}`: Stripe substitutes it (the fake does on Pay). */
+  successUrl: string;
+  cancelUrl: string;
+  idempotencyKey: string;
+};
+
+/** A renewal payment as Stripe lists it for a Customer (02 §5.8): the reconcile before every charge and at the deadline. */
+export type RenewalPayment = {
+  paymentIntentId: string;
+  status: PiStatus;
+  amountCents: number;
+  currency: string;
+  chargeId: string | null;
+};
+
 export type PaymentsEvent = {
   id: string;
   livemode: boolean;
@@ -127,6 +178,14 @@ export type PaymentsEvent = {
         | "payment_intent.payment_failed";
       paymentIntentId: string;
       requestId: string | null;
+    }
+  | {
+      /** The network updated a saved card (07 D120): a brand change needs the buyer to confirm the next charge. */
+      type: "payment_method.automatically_updated";
+      paymentMethodId: string;
+      customerId: string | null;
+      card: SavedCard;
+      previousBrand: string | null;
     }
   | { type: "ignored"; stripeType: string }
 );
@@ -169,6 +228,8 @@ export interface PaymentsDriver {
     currency: string | null;
     status: "open" | "complete" | "expired";
     url: string | null;
+    /** When an open session expires (a renewal Checkout is reused only with ≥ 5 min left); P25d maps `expires_at`. */
+    expiresAt: Date | null;
   }>;
   getAuthorization(paymentIntentId: string): Promise<Authorization>;
   capture(
@@ -206,6 +267,24 @@ export interface PaymentsDriver {
     paymentMethodId: string,
     idempotencyKey: string,
   ): Promise<StripeCallOutcome>;
+  /**
+   * Renewals (07 D120, D125): platform charges with automatic capture and no destination, fee or on_behalf_of. The
+   * off-session charge of a renewal row's locked amount, on the chain's Customer and saved card.
+   */
+  chargeRenewal(i: ChargeRenewalInput): Promise<RenewalChargeResult>;
+  /** The Customer's PaymentIntents for renewal row `requestId` (its metadata), never `search`. */
+  findRenewalPayments(i: {
+    customerId: string;
+    requestId: string;
+  }): Promise<RenewalPayment[]>;
+  createRenewalCheckout(
+    i: CreateRenewalCheckoutInput,
+  ): Promise<{ sessionId: string; url: string }>;
+  /** Expires a session; an already complete one answers `complete` (adopted: the double-payment guard). */
+  expireCheckout(
+    sessionId: string,
+    idempotencyKey: string,
+  ): Promise<{ ok: true; status: "expired" | "complete" } | MoneyCallFailure>;
   /** Async (07 D107). */
   parseWebhook(rawBody: string, signature: string): Promise<PaymentsEvent>;
 }

@@ -1,9 +1,14 @@
 import "server-only";
 import type { Currency } from "@/lib/domain/values";
+import { errorName } from "../log";
 import {
   type Authorization,
+  type ChargeRenewalInput,
   type CreateCheckoutInput,
+  type CreateRenewalCheckoutInput,
   type MoneyCallFailure,
+  type RenewalChargeResult,
+  type RenewalPayment,
   type StripeCallOutcome,
   settled,
 } from "./driver";
@@ -11,8 +16,11 @@ import {
   type CancelReason,
   cancelKey,
   captureKey,
+  checkoutExpireKey,
   pmDetachKey,
   refundKey,
+  renewalChargeKey,
+  renewalCheckoutKey,
   stripeCancelReason,
   transferKey,
   transferReversalKey,
@@ -161,5 +169,68 @@ export async function reverseTransfer(
       transferId,
       idempotencyKey: transferReversalKey(requestId, attempt),
     }),
+  );
+}
+
+// Renewals (07 D120, D125): currency = the renewal row's (the plan's); never inside db.transaction.
+
+/**
+ * The off-session charge of renewal row `requestId` at `amountCents` (its locked amount, I37), key
+ * `renewal-charge:<id>:<attempt>`. Never throws: a throw is a transient failure (the next claim reconciles first).
+ */
+export async function chargeRenewal(
+  currency: Currency,
+  i: Omit<ChargeRenewalInput, "idempotencyKey">,
+  attempt: number,
+): Promise<RenewalChargeResult> {
+  try {
+    return await paymentsDriver(currency).chargeRenewal({
+      ...i,
+      idempotencyKey: renewalChargeKey(i.requestId, attempt),
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      kind: "transient",
+      code: errorName(error),
+      declineCode: null,
+      adviceCode: null,
+      paymentIntentId: null,
+    };
+  }
+}
+
+/** The Customer's payments for renewal row `requestId`: the reconcile before a charge and at the deadline. Throws. */
+export async function findRenewalPayments(
+  currency: Currency,
+  customerId: string,
+  requestId: string,
+): Promise<RenewalPayment[]> {
+  return paymentsDriver(currency).findRenewalPayments({
+    customerId,
+    requestId,
+  });
+}
+
+/** The renewal row's buyer-present Checkout, key `renewal-checkout:<id>:<attempt>`. Throws. */
+export async function createRenewalCheckout(
+  currency: Currency,
+  i: Omit<CreateRenewalCheckoutInput, "idempotencyKey">,
+  attempt: number,
+): Promise<{ sessionId: string; url: string }> {
+  return paymentsDriver(currency).createRenewalCheckout({
+    ...i,
+    idempotencyKey: renewalCheckoutKey(i.requestId, attempt),
+  });
+}
+
+/** Expires a session before another payment can start (the double-payment guard), key `checkout-expire:<id>`. */
+export async function expireCheckout(
+  currency: Currency,
+  sessionId: string,
+): Promise<{ ok: true; status: "expired" | "complete" } | MoneyCallFailure> {
+  const driver = paymentsDriver(currency);
+  return settled(() =>
+    driver.expireCheckout(sessionId, checkoutExpireKey(sessionId)),
   );
 }

@@ -12,6 +12,7 @@ import {
   type RenewalView,
   renewalDisplayCopy,
   renewalDisplayState,
+  renewalHasPrimary,
   renewalIntervalLabel,
   renewalStatusLine,
 } from "./display";
@@ -66,6 +67,7 @@ describe("renewalDisplayState (01 §4.9, 03 §5.6)", () => {
         openRenewal: {
           origin: "auto_renewal",
           renewalBuyerActionAt: new Date("2027-01-10T06:30:00Z"),
+          renewalLastDeclineCode: "authentication_required",
         },
       },
       "payment_needed",
@@ -153,7 +155,11 @@ describe("renewalDisplayState (01 §4.9, 03 §5.6)", () => {
         input({
           plan: { status: "reserved", autoRenew: true },
           reservation: { endsAt: new Date("2027-02-01T00:00:00Z") },
-          openRenewal: { origin: "auto_renewal", renewalBuyerActionAt: NOW },
+          openRenewal: {
+            origin: "auto_renewal",
+            renewalBuyerActionAt: NOW,
+            renewalLastDeclineCode: null,
+          },
         }),
         NOW,
       ),
@@ -165,7 +171,11 @@ describe("renewalDisplayState (01 §4.9, 03 §5.6)", () => {
       renewalDisplayState(
         input({
           plan: on,
-          openRenewal: { origin: "auto_renewal", renewalBuyerActionAt: NOW },
+          openRenewal: {
+            origin: "auto_renewal",
+            renewalBuyerActionAt: NOW,
+            renewalLastDeclineCode: null,
+          },
           openProposal: { status: "pending", direction: "increase" },
         }),
         NOW,
@@ -204,7 +214,11 @@ describe("renewalDisplayState (01 §4.9, 03 §5.6)", () => {
     expect(
       renewalDisplayState(
         input({
-          openRenewal: { origin: "manual_renewal", renewalBuyerActionAt: NOW },
+          openRenewal: {
+            origin: "manual_renewal",
+            renewalBuyerActionAt: NOW,
+            renewalLastDeclineCode: null,
+          },
         }),
         NOW,
       ),
@@ -253,7 +267,11 @@ describe("renewalStatusLine (07 D134)", () => {
       renewalStatusLine(
         input({
           plan: on,
-          openRenewal: { origin: "auto_renewal", renewalBuyerActionAt: NOW },
+          openRenewal: {
+            origin: "auto_renewal",
+            renewalBuyerActionAt: NOW,
+            renewalLastDeclineCode: null,
+          },
         }),
         NOW,
       ),
@@ -497,7 +515,20 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
       label: "Pay by",
       value: "20 Nov 2027",
     });
-    expect(copy.note).toBeNull();
+    // No off-session attempt left (the fixture's renewalNextAttemptAt is null): 07 D136's helper.
+    expect(copy.note).toBe(
+      "We won't charge this card again automatically. Pay by 20 Nov 2027 to keep your license.",
+    );
+    expect(
+      renewalDisplayCopy(
+        view({
+          displayState: "payment_needed",
+          autoRenew: true,
+          renewalLastDeclineCode: "insufficient_funds",
+          renewalNextAttemptAt: "2027-11-20T08:30:00.000Z",
+        }),
+      ).note,
+    ).toBeNull();
     for (const code of ["notice_guard", "accepted_after_charge_slot"]) {
       expect(
         renewalDisplayCopy(
@@ -513,6 +544,31 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
       );
     }
   });
+
+  it.each<[string | null, string | null]>([
+    ["authentication_required", "Your bank asked you to confirm this payment."],
+    ["card_reconfirm_required", "Your bank asked you to confirm this payment."],
+    ["expired_card", "This card can't be charged. Pay with another card."],
+    ["stolen_card", "This card can't be charged. Pay with another card."],
+    ["no_saved_card", "This card can't be charged. Pay with another card."],
+    ["insufficient_funds", "Your bank declined this payment."],
+    ["some_new_code", "Your bank declined this payment."],
+    ["notice_guard", null],
+    ["transient_error", null],
+  ])(
+    "payment_needed's reason line for %s (05 §4.10 callout 12)",
+    (code, line) => {
+      expect(
+        renewalDisplayCopy(
+          view({
+            displayState: "payment_needed",
+            autoRenew: true,
+            renewalLastDeclineCode: code,
+          }),
+        ).reasonLine,
+      ).toBe(line);
+    },
+  );
 
   it("reserved: until the reservation's end, at the price on offer", () => {
     const copy = renewalDisplayCopy(
@@ -681,5 +737,31 @@ describe("priceWithBreakdown", () => {
       "Reserved for you",
       "Ended",
     ]);
+  });
+});
+
+describe("renewalHasPrimary (05 WF-15)", () => {
+  it("is Pay now's state with a locked amount, and nothing else yet", () => {
+    expect(
+      renewalHasPrimary(
+        renewalView({
+          displayState: "payment_needed",
+          lockedPrice: AGREED_PRICE,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      renewalHasPrimary(
+        renewalView({ displayState: "payment_needed", lockedPrice: null }),
+      ),
+    ).toBe(false);
+    expect(
+      renewalHasPrimary(
+        renewalView({
+          displayState: "auto_renew_on",
+          lockedPrice: AGREED_PRICE,
+        }),
+      ),
+    ).toBe(false);
   });
 });

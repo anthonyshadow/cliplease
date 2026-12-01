@@ -177,6 +177,7 @@ const VIEW_KEYS = [
   "issuedAt",
   "licenseeName",
   "postings",
+  "renewalOfCode",
   "revokedAt",
   "scope",
   "sentence",

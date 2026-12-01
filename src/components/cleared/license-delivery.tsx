@@ -45,7 +45,9 @@ export type DeliveryLinks = {
  * S04, the buyer's file and license (01 J9; 04 §10.2, §11.4; 05 §4.4; 07 D16, D98, D113): one centered column at every
  * tier, from the snapshot, the license columns and the request's facts that never change (owner answer Q-183), never
  * live data. The static seal (72, 88 from lg), the two-tone headline, which takes the focus only on a license issued in
- * the last 24 h (05 §4.4 Fresh) and not back from a failed download (Q-185), and the approval line; the LicenseCard; the
+ * the last 24 h (05 §4.4 Fresh) and not back from a failed download (Q-185), and the approval line (a renewal term's
+ * "Renewal of {code} · paid {date}"; an upcoming term has no seal and reads "Renewed. Starts on {date}.", with its
+ * unlock line over the PDF, 04 §10.2, 07 D117); the LicenseCard; the
  * downloads, or for a revoked license why there are none (and the refund once it succeeded), then for a license with no
  * renewal chain the tertiary **Manage in My licenses** (owner answer Q-193); the credit line, "Where it was posted", the
  * music and people notices and the summary under "What you can do" (its currency line left out: the card says
@@ -60,6 +62,7 @@ export function LicenseDelivery({
   original,
   territoryCode,
   amountTotalCents,
+  approvedAt,
   maskedEmail,
   links,
   renewal,
@@ -78,6 +81,8 @@ export function LicenseDelivery({
   territoryCode: string | null;
   /** license_request.amount_total_cents, in the snapshot's currency. */
   amountTotalCents: number;
+  /** license_request.approved_at: a renewal term's payment time (07 D116). */
+  approvedAt: Date | null;
   /** The buyer's email as maskEmail shows it. */
   maskedEmail: string;
   links: DeliveryLinks;
@@ -87,20 +92,29 @@ export function LicenseDelivery({
   /** Back from a download route that failed (owner answer Q-185). */
   downloadFailed: boolean;
 }) {
-  const headline = (
+  const total = formatMoney(amountTotalCents, snapshot.amounts.currency);
+  const startsAt = new Date(snapshot.startsAt);
+  const upcoming = status === "upcoming";
+  const startDate = formatLicenseDate(startsAt);
+  const headline = upcoming ? (
+    <>
+      {`${COPY.renewedHeadline.lead} `}
+      <span className="text-ink-2">{COPY.renewedHeadline.rest(startDate)}</span>
+    </>
+  ) : (
     <>
       {`${COPY.headline.lead} `}
       <span className="text-ink-2">{COPY.headline.rest}</span>
     </>
   );
-  const total = formatMoney(amountTotalCents, snapshot.amounts.currency);
-  const startsAt = new Date(snapshot.startsAt);
+  const renewalOf = snapshot.renewalOfCode;
   // Back from a failed download, the line under the downloads takes the focus (Q-185); a revoked license has none.
   const failedLine = downloadFailed && status !== "revoked";
   return (
     <div className={READING_COLUMN}>
       <div className="flex flex-col items-center gap-4 text-center">
-        <ClearedSeal size={72} className="lg:size-22" />
+        {/* The seal returns when the term starts (04 §10.2). */}
+        {upcoming ? null : <ClearedSeal size={72} className="lg:size-22" />}
         {fresh && !failedLine ? (
           <FocusedHeading className={HEADING}>{headline}</FocusedHeading>
         ) : (
@@ -108,11 +122,13 @@ export function LicenseDelivery({
             {headline}
           </h1>
         )}
-        <p className="text-callout text-ink-2">
-          {COPY.approvedLine(
-            snapshot.creator.handle,
-            formatLicenseDate(startsAt),
-          )}
+        <p className="text-callout text-ink-2 tabular-nums">
+          {renewalOf
+            ? COPY.renewalLine(
+                renewalOf,
+                formatLicenseDate(approvedAt ?? startsAt),
+              )
+            : COPY.approvedLine(snapshot.creator.handle, startDate)}
         </p>
       </div>
       <LicenseCard
@@ -121,6 +137,11 @@ export function LicenseDelivery({
         amountTotalCents={amountTotalCents}
       />
       <div className="flex flex-col gap-3">
+        {upcoming && renewalOf ? (
+          <p className="text-callout text-ink-2 tabular-nums">
+            {COPY.upcomingUnlock(startDate, renewalOf)}
+          </p>
+        ) : null}
         <LicenseFiles
           status={status}
           revokedAt={revokedAt}

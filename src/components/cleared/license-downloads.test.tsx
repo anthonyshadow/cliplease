@@ -69,6 +69,20 @@ describe("LicenseDownloads (05 §4.4 callouts 5–6; owner answer Q-185)", () =>
     }
   });
 
+  it("makes both downloads secondary when the page's primary is a renewal action (05 WF-15; P22e)", () => {
+    render(
+      <LicenseDownloads
+        status="valid"
+        original={ORIGINAL}
+        pdfHref={PDF}
+        failed={false}
+        secondary
+      />,
+    );
+    expect(link(ORIGINAL_NAME).getAttribute("data-variant")).toBe("secondary");
+    expect(link(PDF_NAME).getAttribute("data-variant")).toBe("secondary");
+  });
+
   it("keeps only the PDF, as the primary, once the license has expired (07 D16)", () => {
     downloads("expired");
     expect(

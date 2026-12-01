@@ -45,6 +45,7 @@ const verified = (
 const input = (
   overrides: Partial<LicenseSnapshotInput> = {},
 ): LicenseSnapshotInput => ({
+  renewalOfCode: null,
   code: "CL-7K3M-9QXA",
   issuedAt: new Date("2026-10-30T12:00:01Z"),
   startsAt: new Date("2026-10-30T12:00:00Z"),

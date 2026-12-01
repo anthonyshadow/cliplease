@@ -1,5 +1,6 @@
 import "server-only";
 import { and, eq } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db, type Tx } from "@/db/client";
 import {
   creatorProfile,
@@ -51,7 +52,12 @@ import {
 /** Insert attempts before giving up: a collision of 40-bit codes is rare (research/license.md §6.1). */
 const CODE_ATTEMPTS = 5;
 
-export type IssuedLicense = { licenseId: string; code: string };
+/** The issued term: its id, its code and its end (null: perpetual). */
+export type IssuedLicense = {
+  licenseId: string;
+  code: string;
+  endsAt: Date | null;
+};
 
 /**
  * revokeLicense's answer (owner answer Q-207, a contract delta for 02 §5.7): `changed: false` when the license was
@@ -96,15 +102,17 @@ export async function issueLicense(
   startsAt: Date,
   opts: { actor: Actor; saved?: SavedCardForPlan | null },
 ): Promise<IssuedLicense> {
-  const { exclusive, ...issued } = await licenseFor(
+  const { exclusive, renewsLicenseId, ...issued } = await licenseFor(
     tx,
     requestId,
     startsAt,
     opts,
   );
-  // Only an exclusive license can start a chain: a standard capture skips the plan's read under the locks. An opt-in's
-  // saved card comes in `opts.saved`, read before the transaction (07 D114, D115).
-  if (exclusive) await createRenewalPlan(tx, issued.licenseId, opts);
+  // Only an exclusive first term starts a chain: a standard capture and a renewal term (its chain exists) skip the plan's
+  // read under the locks. An opt-in's saved card comes in `opts.saved`, read before the transaction (07 D114, D115).
+  if (exclusive && !renewsLicenseId) {
+    await createRenewalPlan(tx, issued.licenseId, opts);
+  }
   await ensureCreatorTransfer(tx, requestId);
   return issued;
 }
@@ -207,7 +215,11 @@ async function revokeIn(
 }
 
 /** A license as licenseFor answers: issueLicense's, and whether it is exclusive. */
-type IssuedTerm = IssuedLicense & { exclusive: boolean };
+/** licenseFor's term, with what decides its plan: exclusive, and whether it renews a chain's term (it joins that plan). */
+type IssuedTerm = IssuedLicense & {
+  exclusive: boolean;
+  renewsLicenseId: string | null;
+};
 
 /** The existing license, or a new one: issueLicense without the plan and the transfer. */
 async function licenseFor(
@@ -218,7 +230,10 @@ async function licenseFor(
 ): Promise<IssuedTerm> {
   const existing = await licenseOf(tx, requestId);
   if (existing) return existing;
-  const { creatorId, original, ...facts } = await issueFacts(tx, requestId);
+  const { creatorId, original, chain, ...facts } = await issueFacts(
+    tx,
+    requestId,
+  );
   const issuedAt = new Date();
   const endsAt = computeEndsAt(startsAt, facts.request.termKey);
   const { exclusive } = facts.request;
@@ -228,7 +243,14 @@ async function licenseFor(
   for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt += 1) {
     const code = generateLicenseCode();
     const snapshot = LicenseSnapshotV1Schema.parse(
-      buildLicenseSnapshot({ ...facts, code, issuedAt, startsAt, endsAt }),
+      buildLicenseSnapshot({
+        ...facts,
+        code,
+        issuedAt,
+        startsAt,
+        endsAt,
+        renewalOfCode: chain?.renewedCode ?? null,
+      }),
     );
     const [inserted] = await tx.transaction((sp) =>
       sp
@@ -242,6 +264,9 @@ async function licenseFor(
           startsAt,
           endsAt,
           exclusive,
+          // A renewal term joins its chain at insert (03 §3.7.2: the license first, then the plan's current term).
+          renewalPlanId: chain?.planId ?? null,
+          renewsLicenseId: chain?.renewsLicenseId ?? null,
           snapshot,
           originalObjectKey: original.objectKey,
           originalBytes: original.bytes,
@@ -252,7 +277,9 @@ async function licenseFor(
         .returning({
           licenseId: license.id,
           code: license.code,
+          endsAt: license.endsAt,
           exclusive: license.exclusive,
+          renewsLicenseId: license.renewsLicenseId,
         }),
     );
     if (inserted) {
@@ -299,17 +326,25 @@ async function licenseOf(
     .select({
       licenseId: license.id,
       code: license.code,
+      endsAt: license.endsAt,
       exclusive: license.exclusive,
+      renewsLicenseId: license.renewsLicenseId,
     })
     .from(license)
     .where(eq(license.licenseRequestId, requestId));
   return row ?? null;
 }
 
+/** The term a renewal row renews (its code goes in the new term's snapshot, "Renewal of"). */
+const renewedTerm = alias(license, "renewed_term");
+
 /** The request, its video and creator, and the video's postings, as the snapshot needs them. */
 async function issueFacts(tx: Tx, requestId: string) {
   const [row] = await tx
     .select({
+      renewalPlanId: licenseRequest.renewalPlanId,
+      renewsLicenseId: licenseRequest.renewsLicenseId,
+      renewedCode: renewedTerm.code,
       videoId: licenseRequest.videoId,
       creatorId: licenseRequest.creatorId,
       licenseeName: licenseRequest.licenseeName,
@@ -338,6 +373,7 @@ async function issueFacts(tx: Tx, requestId: string) {
     .from(licenseRequest)
     .innerJoin(video, eq(video.id, licenseRequest.videoId))
     .innerJoin(creatorProfile, eq(creatorProfile.id, licenseRequest.creatorId))
+    .leftJoin(renewedTerm, eq(renewedTerm.id, licenseRequest.renewsLicenseId))
     .where(eq(licenseRequest.id, requestId))
     .for("update", { of: licenseRequest });
   if (!row) throw new Error("issueLicense: unknown request");
@@ -362,6 +398,15 @@ async function issueFacts(tx: Tx, requestId: string) {
   }
   return {
     creatorId: row.creatorId,
+    // A renewal row (07 D116): its chain and the term it renews; null for a checkout row.
+    chain:
+      row.renewalPlanId && row.renewsLicenseId && row.renewedCode
+        ? {
+            planId: row.renewalPlanId,
+            renewsLicenseId: row.renewsLicenseId,
+            renewedCode: row.renewedCode,
+          }
+        : null,
     original: {
       objectKey: row.originalObjectKey,
       bytes: row.originalBytes,

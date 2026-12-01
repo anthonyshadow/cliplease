@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Authorization } from "../payments/driver";
 import { transferGroupFor } from "../payments/keys";
-import { authorizationMismatches } from "./authorization";
+import {
+  authorizationMismatches,
+  renewalPaymentMismatches,
+} from "./authorization";
 
 const row = {
   id: "7f6b5a3e-2d1c-4b0a-9e8f-1a2b3c4d5e6f",
@@ -96,5 +99,43 @@ describe("authorizationMismatches (07 D32, D74, D95)", () => {
       "setupFutureUsage",
     ]);
     expect(authorizationMismatches(row, held, "cad")).toEqual([]);
+  });
+});
+
+describe("renewalPaymentMismatches (07 D120; owner answer Q-232)", () => {
+  const renewal = {
+    id: row.id,
+    amountTotalCents: 519_750,
+    currency: "cad",
+    customerId: "cus_fake_x",
+  } as const;
+  const paid: Authorization = {
+    ...held,
+    status: "succeeded",
+    amountCents: 519_750,
+    captureMethod: "automatic",
+    captureBefore: null,
+    customerId: "cus_fake_x",
+  };
+
+  it("passes the renewal's own payment", () => {
+    expect(renewalPaymentMismatches(renewal, paid)).toEqual([]);
+  });
+
+  it.each<[string, Partial<Authorization>]>([
+    ["status", { status: "requires_capture" }],
+    ["amountCents", { amountCents: 577_500 }],
+    ["currency", { currency: "usd" }],
+    ["captureMethod", { captureMethod: "manual" }],
+    ["metadataRequestId", { metadataRequestId: "other" }],
+    ["transferGroup", { transferGroup: "license-request:other" }],
+    ["destination", { destination: "acct_x" }],
+    ["applicationFeeCents", { applicationFeeCents: 100 }],
+    ["onBehalfOf", { onBehalfOf: "acct_x" }],
+    ["customerId", { customerId: "cus_other" }],
+  ])("names %s when it is wrong", (field, over) => {
+    expect(renewalPaymentMismatches(renewal, { ...paid, ...over })).toEqual([
+      field,
+    ]);
   });
 });

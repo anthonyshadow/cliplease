@@ -191,6 +191,8 @@ export type LicenseSnapshotInput = {
   };
   creator: { handle: string; displayName: string };
   postings: readonly SnapshotPosting[];
+  /** A renewal term's renewed term code ("Renewal of {code}", 07 D113); null for a first term. */
+  renewalOfCode: string | null;
 };
 
 /** A verified posting's identity, which the database guarantees (CHECK video_posting_verified_fields). */
@@ -273,7 +275,7 @@ export function buildLicenseSnapshot(
       currency: r.currency,
     },
     exclusive: r.exclusive,
-    renewalOfCode: null,
+    renewalOfCode: i.renewalOfCode,
   };
 }
 

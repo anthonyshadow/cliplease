@@ -685,7 +685,9 @@ describe("applyPlanTransition (07 D117; 03 §5.6)", () => {
     ["revoked", "reserved", "ended"],
   ] as const)("%s from %s → %s", async (event, from, to) => {
     const chain = await freshChain({}, { status: from });
-    const { license: next } = await insertNextTerm(chain, chain.license);
+    const { license: next } = await insertNextTerm(chain, chain.license, {
+      current: false,
+    });
     const needsTerm =
       event === "term_renewed" || event === "reservation_converted";
     const result = await db.transaction((tx) =>
@@ -754,7 +756,9 @@ describe("applyPlanTransition (07 D117; 03 §5.6)", () => {
 
   it("audits renewal_plan.auto_renew_off with its reason when the patch turns it off, never an email", async () => {
     const chain = await freshChain({}, { autoRenew: true });
-    const { license: next } = await insertNextTerm(chain, chain.license);
+    const { license: next } = await insertNextTerm(chain, chain.license, {
+      current: false,
+    });
     await db.transaction((tx) =>
       applyPlanTransition(
         tx,

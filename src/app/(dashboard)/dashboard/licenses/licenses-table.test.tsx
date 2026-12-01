@@ -15,6 +15,7 @@ const VALID: CreatorLicense = {
   title: "First snow",
   scope: "Paid social ads · 1 year · Worldwide",
   issuedAt: "2026-10-15T14:32:00.000Z",
+  startsAt: "2026-10-15T14:32:00.000Z",
   licensePriceCents: 157500,
   currency: "cad",
   refunded: false,
@@ -208,5 +209,30 @@ describe("LicensesTable (S22; 05 §6.10; owner answer Q-186)", () => {
       [...(li?.querySelectorAll("dt") ?? [])].map((dt) => dt.textContent);
     expect(labels(chainRow)).toContain("Renewal");
     expect(labels(revokedRow)).not.toContain("Renewal");
+  });
+
+  it("gives each term its own row: a paid renewal term reads «Upcoming» and Starts on {date}, with the chain's Renewal cell (P22e)", () => {
+    const running: CreatorLicense = { ...VALID, exclusive: true };
+    const next: CreatorLicense = {
+      ...VALID,
+      id: "3b2c1d0e-9f8a-4b7c-8d6e-5f4a3b2c1d0e",
+      code: "CL-H2QW-8MZT",
+      status: "upcoming",
+      exclusive: true,
+      issuedAt: "2027-10-15T07:34:00.000Z",
+      startsAt: "2027-10-15T14:32:00.000Z",
+      renewal: {
+        pill: { label: "Auto-renew on · renews 15 Oct 2028", tone: "neutral" },
+        statusLine: null,
+      },
+    };
+    const { container } = render(<LicensesTable licenses={[next, running]} />);
+    const wide = container.querySelector("[data-table-wide]") as HTMLElement;
+    const [first, second] = within(wide).getAllByRole("row").slice(1);
+    expect(first?.textContent).toContain("Upcoming");
+    expect(first?.textContent).toContain("Starts on 15 Oct 2027");
+    expect(first?.textContent).toContain("Auto-renew on · renews 15 Oct 2028");
+    expect(second?.textContent).not.toContain("Starts on");
+    expect(second?.textContent).not.toContain("Auto-renew");
   });
 });

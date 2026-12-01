@@ -17,26 +17,55 @@ export function authorizationMismatches(
   auth: Authorization,
   sessionCurrency: string | null,
 ): string[] {
-  const checks: [field: string, ok: boolean][] = [
+  return failing([
     ["amountCents", auth.amountCents === row.amountTotalCents],
     ["currency", auth.currency === row.currency],
     ["sessionCurrency", sessionCurrency === row.currency],
     ["captureMethod", auth.captureMethod === "manual"],
-    ["metadataRequestId", auth.metadataRequestId === row.id],
+    ...routingChecks(row.id, auth),
+    ...savedCardChecks(row.autoRenewOptIn, auth),
+  ]);
+}
+
+/**
+ * What a succeeded renewal payment gets wrong about renewal row `row` (07 D120; owner answer Q-232), by field name:
+ * succeeded, the row's amount and currency, captured automatically (charged now, no hold), the same Connect routing as
+ * any request's, and the chain's Customer. Empty when it may be recorded.
+ */
+export function renewalPaymentMismatches(
+  row: Pick<LicenseRequest, "id" | "amountTotalCents" | "currency"> & {
+    customerId: string | null;
+  },
+  auth: Authorization,
+): string[] {
+  return failing([
+    ["status", auth.status === "succeeded"],
+    ["amountCents", auth.amountCents === row.amountTotalCents],
+    ["currency", auth.currency === row.currency],
+    ["captureMethod", auth.captureMethod === "automatic"],
+    ...routingChecks(row.id, auth),
+    ["customerId", auth.customerId === row.customerId],
+  ]);
+}
+
+type Check = [field: string, ok: boolean];
+
+const failing = (checks: Check[]): string[] =>
+  checks.filter(([, ok]) => !ok).map(([field]) => field);
+
+/** The request's own metadata and transfer group, and no Connect routing: a platform charge (07 D74). */
+function routingChecks(requestId: string, auth: Authorization): Check[] {
+  return [
+    ["metadataRequestId", auth.metadataRequestId === requestId],
     ["applicationFeeCents", auth.applicationFeeCents === null],
     ["destination", auth.destination === null],
     ["onBehalfOf", auth.onBehalfOf === null],
-    ["transferGroup", auth.transferGroup === transferGroupFor(row.id)],
-    ...savedCardChecks(row.autoRenewOptIn, auth),
+    ["transferGroup", auth.transferGroup === transferGroupFor(requestId)],
   ];
-  return checks.filter(([, ok]) => !ok).map(([field]) => field);
 }
 
 /** The saved card's asserts (07 D115, D125): an opt-in's is saved off-session with its Customer; no other row saves one. */
-function savedCardChecks(
-  optedIn: boolean,
-  auth: Authorization,
-): [field: string, ok: boolean][] {
+function savedCardChecks(optedIn: boolean, auth: Authorization): Check[] {
   return optedIn
     ? [
         ["setupFutureUsage", auth.setupFutureUsage === "off_session"],

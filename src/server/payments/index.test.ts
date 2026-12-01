@@ -1,8 +1,25 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cancel, capture, refund, reverseTransfer, transfer } from "./index";
+import {
+  cancel,
+  capture,
+  chargeRenewal,
+  createRenewalCheckout,
+  expireCheckout,
+  refund,
+  reverseTransfer,
+  transfer,
+} from "./index";
 import { CurrencyNotEnabledError, paymentsDriver } from "./registry";
 
 const ID = "6f4c8d7e-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
+/** An off-session renewal charge's input (the wrapper adds its key). */
+const RENEWAL_CHARGE = {
+  requestId: ID,
+  renewsLicenseId: "lic",
+  customerId: "cus_x",
+  paymentMethodId: "pm_x",
+  amountCents: 519_750,
+};
 const PI = `pi_fake_${ID}`;
 
 afterEach(() => {
@@ -127,5 +144,77 @@ describe("payments wrappers (02 §5.8, 07 D95)", () => {
     await expect(
       reverseTransfer("usd", ID, `tr_fake_${ID}`, 1),
     ).rejects.toBeInstanceOf(CurrencyNotEnabledError);
+  });
+});
+
+describe("renewal wrappers (02 §5.8, 07 D120, D125)", () => {
+  const SESSION = `cs_fake_${ID}_r2`;
+
+  it("charges under `renewal-charge:<id>:<attempt>`, the row's amount on the plan's Customer and card", async () => {
+    const spy = vi
+      .spyOn(paymentsDriver("cad"), "chargeRenewal")
+      .mockResolvedValue({
+        ok: true,
+        paymentIntentId: PI,
+        chargeId: `ch_fake_${ID}`,
+      });
+    await chargeRenewal("cad", RENEWAL_CHARGE, 2);
+    expect(spy).toHaveBeenCalledWith({
+      requestId: ID,
+      renewsLicenseId: "lic",
+      customerId: "cus_x",
+      paymentMethodId: "pm_x",
+      amountCents: 519_750,
+      idempotencyKey: `renewal-charge:${ID}:2`,
+    });
+  });
+
+  it("opens a Checkout under `renewal-checkout:<id>:<attempt>` and expires one under `checkout-expire:<session>`", async () => {
+    const driver = paymentsDriver("cad");
+    const create = vi
+      .spyOn(driver, "createRenewalCheckout")
+      .mockResolvedValue({ sessionId: SESSION, url: "u" });
+    const expire = vi
+      .spyOn(driver, "expireCheckout")
+      .mockResolvedValue({ ok: true, status: "expired" });
+    const input = {
+      requestId: ID,
+      renewsLicenseId: "lic",
+      customerId: "cus_x",
+      buyerEmail: "b@example.com",
+      licensePriceCents: 472_500,
+      platformFeeCents: 47_250,
+      licenseLabel: "Renewal · …",
+      saveCard: true,
+      expiresAt: new Date("2027-11-20T15:00:00Z"),
+      successUrl: "s",
+      cancelUrl: "c",
+    };
+    await createRenewalCheckout("cad", input, 3);
+    expect(create).toHaveBeenCalledWith({
+      ...input,
+      idempotencyKey: `renewal-checkout:${ID}:3`,
+    });
+    await expireCheckout("cad", SESSION);
+    expect(expire).toHaveBeenCalledWith(SESSION, `checkout-expire:${SESSION}`);
+  });
+
+  it("never throws a charge or an expiry: a throw is a transient failure (D30: the next claim reconciles first)", async () => {
+    const driver = paymentsDriver("cad");
+    vi.spyOn(driver, "chargeRenewal").mockRejectedValue(new TypeError("x"));
+    vi.spyOn(driver, "expireCheckout").mockRejectedValue(new RangeError("y"));
+    await expect(chargeRenewal("cad", RENEWAL_CHARGE, 1)).resolves.toEqual({
+      ok: false,
+      kind: "transient",
+      code: "TypeError",
+      declineCode: null,
+      adviceCode: null,
+      paymentIntentId: null,
+    });
+    await expect(expireCheckout("cad", SESSION)).resolves.toEqual({
+      ok: false,
+      kind: "transient",
+      code: "RangeError",
+    });
   });
 });

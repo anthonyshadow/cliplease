@@ -26,6 +26,8 @@ export const INBOX_COPY = {
   waitingForYouSr: "Waiting for you",
   /** "{title} · You get CA$1,575.00" on a waiting row; History prints the price alone (05 §6.3). */
   youGet: (price: string) => `You get ${price}`,
+  /** History's Renewed row (04 §9.11; 07 D127): "{title} · Renewed · You get {price}". */
+  renewed: "Renewed",
   details: "Details",
   openRequest: "Open request",
   empty: "No requests yet. Share a link to get your first one.",

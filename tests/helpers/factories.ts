@@ -72,6 +72,7 @@ import { renewalChargeSlot } from "../../src/lib/renewals/schedule";
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "../../src/lib/time";
 import type { AdminActor } from "../../src/server/auth/actor";
 import { generateLicenseCode } from "../../src/server/codes/license-code";
+import { FAKE_CARD } from "../../src/server/payments/fake-card";
 
 /** Random lowercase hex, for unique test values. */
 export const randomHex = (bytes: number) => randomBytes(bytes).toString("hex");
@@ -604,6 +605,28 @@ export async function insertRenewalChain(
 }
 
 /**
+ * Gives `chain`'s plan the fake driver's saved card, as its opt-in would have: the Customer `cus_fake_<first request>`,
+ * the card `pm_fake_<first request>`, a Visa ending 4242 that expires 12/2030.
+ */
+export async function saveFakeCard(chain: {
+  request: LicenseRequest;
+  plan: RenewalPlan;
+}): Promise<void> {
+  const first = chain.request.id;
+  await db
+    .update(renewalPlan)
+    .set({
+      stripeCustomerId: `cus_fake_${first}`,
+      stripePaymentMethodId: `pm_fake_${first}`,
+      cardBrand: FAKE_CARD.brand,
+      cardLast4: FAKE_CARD.last4,
+      cardExpMonth: FAKE_CARD.expMonth,
+      cardExpYear: FAKE_CARD.expYear,
+    })
+    .where(eq(renewalPlan.id, chain.plan.id));
+}
+
+/**
  * The automatic renewal row of `renews` (a term of `plan`'s chain): renewal_pending at the plan's price, the first
  * request's scope and buyer, its deadline (expires_at, checkout_expires_at and checkout_hold_until) at the term's end
  * and its charge at renewalChargeSlot of it, no attempt yet. A manual_renewal override has no charge time.
@@ -645,11 +668,13 @@ export async function insertRenewalRequest(
 
 /**
  * The next term of `chain` after `previous`: a paid manual renewal row (approved) and its exclusive license, starting
- * at `previous`'s end for the chain's term (contiguous, I39), linked to the plan and to `previous`.
+ * at `previous`'s end for the chain's term (contiguous, I39), linked to the plan and to `previous`, and the plan's
+ * current term (as T16 moves it), unless `current` is false (a test that moves it itself).
  */
 export async function insertNextTerm(
   chain: { request: LicenseRequest; plan: RenewalPlan },
   previous: License,
+  { current = true }: { current?: boolean } = {},
 ): Promise<{ request: LicenseRequest; license: License }> {
   if (!previous.endsAt) throw new Error("a renewed term always ends");
   const request = await insertRenewalRequest(chain, previous, {
@@ -664,6 +689,13 @@ export async function insertNextTerm(
     startsAt: previous.endsAt,
     endsAt: exclusiveEnd(previous.endsAt, chain.request.termKey),
   });
+  // T16 moves the chain's current term to the paid one.
+  if (current) {
+    await db
+      .update(renewalPlan)
+      .set({ currentLicenseId: next.id })
+      .where(eq(renewalPlan.id, chain.plan.id));
+  }
   return { request, license: next };
 }
 

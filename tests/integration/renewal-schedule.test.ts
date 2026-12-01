@@ -49,6 +49,7 @@ import {
   insertRenewalRequest,
   planRow,
   RENEWAL_AMOUNTS,
+  saveFakeCard,
 } from "../helpers/factories";
 import { AFTER_FAILED, captureLogEvents, recordStderr } from "../helpers/logs";
 import { readLatestEmail } from "../helpers/read-latest-email";
@@ -118,20 +119,7 @@ async function chain(o: {
       ...o.plan,
     },
   );
-  if (autoRenew || o.card) {
-    const id = c.request.id;
-    await db
-      .update(renewalPlan)
-      .set({
-        stripeCustomerId: `cus_fake_${id}`,
-        stripePaymentMethodId: `pm_fake_${id}`,
-        cardBrand: "visa",
-        cardLast4: "4242",
-        cardExpMonth: 12,
-        cardExpYear: 2030,
-      })
-      .where(eq(renewalPlan.id, c.plan.id));
-  }
+  if (autoRenew || o.card) await saveFakeCard(c);
   if (autoRenew) {
     await insertRenewalConsent({
       renewalPlanId: c.plan.id,
@@ -641,7 +629,7 @@ describe("closeEndedTerms: the end without a reservation (07 D122; OQ-47)", () =
 });
 
 describe("the cron and the lazy run (J13.24; 07 D124)", () => {
-  it("answers 401 without the right bearer and runs nothing; 60 s, no cache, exactly the four keys", async () => {
+  it("answers 401 without the right bearer and runs nothing; 60 s, no cache, exactly its seven keys", async () => {
     expect(maxDuration).toBe(60);
     const c = await chain({ endsIn: 44 * DAY_MS });
     for (const authorization of [undefined, "Bearer wrong", "Basic x"]) {
@@ -652,9 +640,12 @@ describe("the cron and the lazy run (J13.24; 07 D124)", () => {
     expect(await renewalRowsOf(c.license.id)).toEqual([]);
     const counts = await countsOf(await cron(`Bearer ${env.CRON_SECRET}`));
     expect(Object.keys(counts).sort()).toEqual([
+      "chargeFailures",
+      "charged",
       "emailsSent",
       "noticesQueued",
       "plansEnded",
+      "renewalsFailed",
       "renewalsOpened",
     ]);
   });
@@ -670,6 +661,9 @@ describe("the cron and the lazy run (J13.24; 07 D124)", () => {
     expect(await runRenewalCron()).toEqual({
       renewalsOpened: 2,
       noticesQueued: 2,
+      charged: 0,
+      chargeFailures: 0,
+      renewalsFailed: 0,
       plansEnded: 1,
       emailsSent: 4,
     });
@@ -681,6 +675,9 @@ describe("the cron and the lazy run (J13.24; 07 D124)", () => {
     expect(await runRenewalCron()).toEqual({
       renewalsOpened: 0,
       noticesQueued: 0,
+      charged: 0,
+      chargeFailures: 0,
+      renewalsFailed: 0,
       plansEnded: 0,
       emailsSent: 0,
     });

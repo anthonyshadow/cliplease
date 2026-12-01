@@ -15,14 +15,18 @@ export type PiEventType =
   | "payment_intent.canceled"
   | "payment_intent.payment_failed";
 
-/** A test-mode event of `type` for the request's PaymentIntent, with its own id. */
-export function piEvent(type: PiEventType, requestId: string): PaymentsEvent {
+/** A test-mode event of `type` for the request's PaymentIntent (`pi_fake_<id>` unless named), with its own id. */
+export function piEvent(
+  type: PiEventType,
+  requestId: string,
+  paymentIntentId = `pi_fake_${requestId}`,
+): PaymentsEvent {
   return {
     id: `evt_test_${randomUUID()}`,
     livemode: false,
     appUrl: env.APP_URL,
     type,
-    paymentIntentId: `pi_fake_${requestId}`,
+    paymentIntentId,
     requestId,
   };
 }

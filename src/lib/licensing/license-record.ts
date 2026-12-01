@@ -55,6 +55,8 @@ export const LICENSE_RECORD_COPY = {
     exclusiveUntil: (endDate: string) => `Exclusive until ${endDate}`,
   },
   noEndDate: "No end date",
+  /** A renewal term's row on /l, /licenses, /verify and the PDF (07 D113): `snapshot.renewalOfCode`. */
+  renewalOf: "Renewal of",
   /** A video with no postings: /verify's "Where it was posted" and the PDF's Video row (05 §4.5 callout 5, §9). */
   uploadedFile: "Uploaded file",
   /** Q-186: the PDF footer on every page, then "Page N of M". */
@@ -69,6 +71,17 @@ export const LICENSE_RECORD_COPY = {
     /** 07 D100: the moment word; the root template adds " · ClipLease". */
     title: (videoTitle: string) => `Cleared: ${videoTitle}`,
     headline: { lead: "Cleared.", rest: "Yours to post." },
+    /** An upcoming renewal term (04 §10.2 item 3; 07 D117): `startDate` is formatLicenseDate's. */
+    renewedHeadline: {
+      lead: "Renewed.",
+      rest: (startDate: string) => `Starts on ${startDate}.`,
+    },
+    /** A renewal term's line in place of the approval (04 §10.2 item 4): no approval step, paid in a renewals run. */
+    renewalLine: (code: string, paidAt: string) =>
+      `Renewal of ${code} · paid ${paidAt}`,
+    /** An upcoming term's downloads (04 §10.2 item 5; P22b: the PDF stays). `code` is the term it renews. */
+    upcomingUnlock: (startDate: string, code: string) =>
+      `Your file unlocks on ${startDate}. Until then, your current term ${code} is valid.`,
     approvedLine: (handle: string, date: string) =>
       `@${handle} approved your request · ${date}`,
     facts: {

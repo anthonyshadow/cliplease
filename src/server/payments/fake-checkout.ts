@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import {
   creatorProfile,
+  license,
   licenseRequest,
   renewalConsent,
   video,
@@ -16,7 +17,7 @@ import {
 } from "@/lib/domain/values";
 import { licenseLineLabel, scopeLabel } from "@/lib/licensing/selection";
 import { buildRenewalConsentLine } from "@/lib/renewals/opt-in";
-import { requestStatusPath, videoUrl } from "@/lib/urls";
+import { myLicensePath, requestStatusPath, videoUrl } from "@/lib/urls";
 import { isUuid } from "@/lib/validation/uuid";
 import { appHost, type Env, env, isDevAppEnv } from "../env";
 import { revealBuyerToken } from "../tokens/buyer-token";
@@ -28,7 +29,8 @@ import { onWebhookEvent } from "./events";
 // `next build && next start`. Stripe keeps a session's success and cancel URLs, which carry the buyer's key; the
 // stateless fake driver can't, so this module rebuilds them from the row's sealed copy (owner answer Q-118 a). The page
 // and its actions reach a request only through openFakeCheckout, behind the guard. Pay and Let it expire send the events
-// Stripe would, through the webhook's own path (07 D35).
+// Stripe would, through the webhook's own path (07 D35). A renewal row's recovery Checkout (P22e) has no hold and returns
+// to the buyer's /licenses/<renewed term>, which Stripe's success and cancel URLs name with no key.
 
 /** The fake checkout serves only the fake driver in development and test. */
 export function isFakeCheckoutEnabled(
@@ -41,8 +43,12 @@ export function isFakeCheckoutEnabled(
 export type FakeCheckout = {
   id: string;
   status: LicenseRequestStatus;
-  /** The session the request stored: `cs_fake_<id>`. */
+  /** The session the request stored: `cs_fake_<id>` (a renewal's `cs_fake_<id>_r<attempt>`). */
   sessionId: string;
+  /** Whether Pay still does something: a checkout row in checkout_pending, a renewal row waiting for its payment. */
+  open: boolean;
+  /** A renewal row's recovery Checkout (P22e): the renewed term's code; null for a license checkout. */
+  renewal: { renewedCode: string } | null;
   title: string;
   scope: string;
   exclusive: boolean;
@@ -60,7 +66,10 @@ export type FakeCheckout = {
   now: Date;
   /** The video's license page. */
   licensePath: string;
-  /** The buyer's /r link plus `extra`, where Stripe would return them. Only for redirect(): never shown or logged. */
+  /**
+   * Where Stripe would return the buyer, plus `extra`: the /r link (only for redirect(): never shown or logged), or a
+   * renewal's /licenses/<renewed term>.
+   */
   returnPath: (extra?: Readonly<Record<string, string>>) => string;
 };
 
@@ -77,6 +86,9 @@ export async function openFakeCheckout(
     .select({
       id: licenseRequest.id,
       status: licenseRequest.status,
+      origin: licenseRequest.origin,
+      renewsLicenseId: licenseRequest.renewsLicenseId,
+      renewedCode: license.code,
       buyerTokenEnc: licenseRequest.buyerTokenEnc,
       sessionId: licenseRequest.stripeCheckoutSessionId,
       useKey: licenseRequest.useKey,
@@ -100,6 +112,7 @@ export async function openFakeCheckout(
     .from(licenseRequest)
     .innerJoin(video, eq(video.id, licenseRequest.videoId))
     .innerJoin(creatorProfile, eq(creatorProfile.id, video.creatorId))
+    .leftJoin(license, eq(license.id, licenseRequest.renewsLicenseId))
     .leftJoin(
       renewalConsent,
       and(
@@ -109,12 +122,20 @@ export async function openFakeCheckout(
     )
     .where(eq(licenseRequest.id, requestId));
   if (!row?.sessionId) return null;
-  const token = revealBuyerToken(row);
   const scope = scopeLabel(row);
+  const renewal =
+    row.origin !== "checkout" && row.renewsLicenseId && row.renewedCode
+      ? { renewedCode: row.renewedCode, licenseId: row.renewsLicenseId }
+      : null;
+  const returnPath = renewal
+    ? renewalReturnPath(renewal.licenseId)
+    : requestReturnPath(row.id, revealBuyerToken(row));
   return {
     id: row.id,
     status: row.status,
     sessionId: row.sessionId,
+    open: row.status === (renewal ? "renewal_pending" : "checkout_pending"),
+    renewal: renewal && { renewedCode: renewal.renewedCode },
     title: row.title,
     scope,
     exclusive: row.exclusive,
@@ -143,12 +164,30 @@ export async function openFakeCheckout(
     sessionEndsAt: row.sessionEndsAt,
     now: row.now,
     licensePath: videoUrl(row.handle, row.slug),
-    returnPath: (extra) => requestStatusPath(row.id, token, extra),
+    returnPath,
   };
 }
 
+type ReturnPath = FakeCheckout["returnPath"];
+
+/** A license checkout returns to the buyer's /r link (Stripe's success_url and cancel_url carry the key). */
+const requestReturnPath =
+  (requestId: string, token: string): ReturnPath =>
+  (extra) =>
+    requestStatusPath(requestId, token, extra);
+
+/** A renewal's recovery Checkout returns to the signed-in buyer's /licenses/<renewed term>. */
+const renewalReturnPath =
+  (licenseId: string): ReturnPath =>
+  (extra) => {
+    const query = new URLSearchParams(extra).toString();
+    return query
+      ? `${myLicensePath(licenseId)}?${query}`
+      : myLicensePath(licenseId);
+  };
+
 /** A new fake event's id and origin: test mode, from this app. */
-const fakeEventBase = () => ({
+export const fakeEventBase = () => ({
   id: `evt_fake_${randomUUID()}`,
   livemode: false,
   appUrl: env.APP_URL,

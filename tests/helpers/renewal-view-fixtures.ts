@@ -34,6 +34,7 @@ export const renewalView = (over: Partial<RenewalView> = {}): RenewalView => ({
   reservationEndsAt: null,
   revokedAt: null,
   renewalLastDeclineCode: null,
+  renewalNextAttemptAt: null,
   creatorHandle: "maya.films",
   ...over,
 });

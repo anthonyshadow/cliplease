@@ -47,6 +47,8 @@ export const RENEWAL_NOTICE_MAX_DAYS = 30;
 /** A renewal Checkout expires at min(now + 24 h, the deadline), and at least now + 30 minutes. */
 export const RENEWAL_CHECKOUT_TTL_HOURS = 24;
 export const RENEWAL_CHECKOUT_MIN_MINUTES = 30;
+/** A stored recovery Checkout is reused only with at least this long left (P22e prompt Task 5). */
+export const RENEWAL_CHECKOUT_REUSE_MINUTES = 5;
 
 /** renewal_consent.text_version values (CHECK renewal_consent_text_version: ^[a-z-]+-v[0-9]+$). */
 export const RENEWAL_TERMS_VERSION = "renewal-v1"; // auto_renew_on, manual_renewal

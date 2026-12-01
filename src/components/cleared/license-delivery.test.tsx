@@ -40,6 +40,7 @@ const PROPS: Props = {
   original: { type: "MP4", bytes: 84 * 1024 ** 2 },
   territoryCode: "US",
   amountTotalCents: 173_250,
+  approvedAt: new Date("2026-10-15T14:32:00.000Z"),
   maskedEmail: "s…@dailylaughs.com",
   links: {
     original: `/api/licenses/${KEY}/original`,
@@ -309,5 +310,52 @@ describe("LicenseDelivery, /l (05 §4.4; 04 §10.2)", () => {
       screen.getByText("What you can do").compareDocumentPosition(block) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it("gives an upcoming renewal term no seal, Renewed. Starts on …, the Renewal of line and the unlock line over the PDF (04 §10.2; 07 D117)", () => {
+    const { container } = page({
+      status: "upcoming",
+      snapshot: {
+        ...SNAPSHOT,
+        exclusive: true,
+        renewalOfCode: "CL-5RJN-3VDE",
+        startsAt: "2027-10-15T14:32:00.000Z",
+        endsAt: "2028-10-15T14:32:00.000Z",
+      },
+      approvedAt: new Date("2027-10-15T07:34:00.000Z"),
+    });
+    expect(container.querySelector("circle.fill-cleared")).toBeNull();
+    expect(heading().textContent).toBe(
+      "Renewed. Starts on 15 Oct 2027, 14:32 UTC.",
+    );
+    expect(
+      screen.getByText("Renewal of CL-5RJN-3VDE · paid 15 Oct 2027, 07:34 UTC"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Your file unlocks on 15 Oct 2027, 14:32 UTC. Until then, your current term CL-5RJN-3VDE is valid.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("link", { name: /Download original/ }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Download license PDF" }),
+    ).toBeTruthy();
+    // The card's own Renewal of row (07 D113).
+    expect(screen.getByText("Renewal of")).toBeTruthy();
+  });
+
+  it("keeps a started renewal term Cleared, with its Renewal of line and row (07 D113)", () => {
+    page({
+      snapshot: { ...SNAPSHOT, exclusive: true, renewalOfCode: "CL-5RJN-3VDE" },
+      approvedAt: new Date("2026-10-15T07:34:00.000Z"),
+    });
+    expect(heading().textContent).toBe("Cleared. Yours to post.");
+    expect(
+      screen.getByText("Renewal of CL-5RJN-3VDE · paid 15 Oct 2026, 07:34 UTC"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/approved your request/)).toBeNull();
+    expect(screen.queryByText(/unlocks on/)).toBeNull();
   });
 });

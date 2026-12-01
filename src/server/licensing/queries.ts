@@ -34,8 +34,9 @@ import { overdueColumn } from "./deadline";
 import { takenBackColumn } from "./licenses";
 
 // The request pages' reads (02 §4.1; 03 §7.1, §7.6). Every creator query is scoped to the caller's creator id, which
-// comes from requireCreator, never from the URL. A creator never sees a request in checkout, an abandoned one or a
-// renewal row (01 §3.0), nor the buyer's email (07 D47).
+// comes from requireCreator, never from the URL. A creator never sees a request in checkout, an abandoned one, or a
+// renewal row before it is paid (01 §3.0), nor the buyer's email (07 D47). A paid renewal is History's Renewed row
+// (04 §9.11; P22e); the request page (S15) is a checkout's only.
 
 /** History: decided requests (03 §7.1 (c)). */
 const HISTORY_STATUSES = [
@@ -47,6 +48,8 @@ const HISTORY_STATUSES = [
 /** The statuses a creator sees (01 §3.0): Waiting's and History's. */
 const CREATOR_STATUSES = ["awaiting_approval", ...HISTORY_STATUSES] as const;
 const HISTORY_LIMIT = 20;
+/** A History row's time: a renewal's payment (approved_at, 07 D116), a checkout's request. */
+const HISTORY_AT = sql`case when ${licenseRequest.origin} = 'checkout' then ${licenseRequest.createdAt} else coalesce(${licenseRequest.approvedAt}, ${licenseRequest.createdAt}) end`;
 
 /** The columns every request page reads. */
 const FACTS = {
@@ -85,6 +88,7 @@ const FACTS = {
  */
 const CREATOR_FACTS = {
   ...FACTS,
+  origin: licenseRequest.origin,
   exclusiveMultiplierBps: licenseRequest.exclusiveMultiplierBps,
   dbNow: sql<Date>`now()`.mapWith(licenseRequest.createdAt),
   licenseeName: licenseRequest.licenseeName,
@@ -158,6 +162,7 @@ function creatorRequestOf(r: CreatorRow): CreatorRequest {
   return {
     ...facts,
     scope: r.exclusive ? INBOX_COPY.exclusiveScope(facts.scope) : facts.scope,
+    renewal: r.origin !== "checkout",
     exclusiveMultiplierBps: r.exclusiveMultiplierBps,
     approveEndsAt:
       r.exclusive && r.status === "awaiting_approval"
@@ -213,7 +218,9 @@ export async function getBuyerStatus(
 
 /**
  * The inbox (03 §7.1): `waiting`, every request waiting for the creator, soonest deadline first; `history`, the 20
- * newest decided ones, with the license's code and the creator transfer when there are.
+ * newest decided ones, with the license's code and the creator transfer when there are. A renewal row (only ever
+ * approved here: renewal_pending, renewal_canceled and renewal_failed aren't History's) takes its place by its payment
+ * time, a checkout by its request's (P22e).
  */
 export async function listInbox(
   creatorId: string,
@@ -227,12 +234,15 @@ export async function listInbox(
           .orderBy(asc(licenseRequest.expiresAt), asc(licenseRequest.id))
       : await creatorRequests()
           .where(and(mine, inArray(licenseRequest.status, HISTORY_STATUSES)))
-          .orderBy(desc(licenseRequest.createdAt), desc(licenseRequest.id))
+          .orderBy(desc(HISTORY_AT), desc(licenseRequest.id))
           .limit(HISTORY_LIMIT);
   return rows.map(creatorRequestOf);
 }
 
-/** One of the creator's requests (S15), or null: another creator's, an unknown or malformed id, or one they never see. */
+/**
+ * One of the creator's requests (S15), or null: another creator's, an unknown or malformed id, or one they never see,
+ * a renewal row among them (its History row links to /dashboard/licenses, P22e).
+ */
 export async function getRequestForCreator(
   creatorId: string,
   requestId: string,
@@ -242,6 +252,7 @@ export async function getRequestForCreator(
     and(
       eq(licenseRequest.id, requestId),
       eq(licenseRequest.creatorId, creatorId),
+      eq(licenseRequest.origin, "checkout"),
       inArray(licenseRequest.status, CREATOR_STATUSES),
     ),
   );

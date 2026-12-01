@@ -17,8 +17,9 @@ const COPY = LICENSE_RECORD_COPY.dashboard;
 const COLUMN = COPY.columns;
 
 /**
- * Its pill (Valid filled, Expired neutral, Revoked danger, «Revoked · refunded» once the buyer was refunded, J9.8) and
- * an exclusive license's neutral tag beside it (07 D127).
+ * Its pill (Valid filled, Upcoming neutral with a hollow dot, Expired neutral, Revoked danger, «Revoked · refunded» once
+ * the buyer was refunded, J9.8), an upcoming renewal term's "Starts on {date}" (07 D117; P22e), and an exclusive
+ * license's neutral tag (07 D127).
  */
 function LicenseStatus({ license }: { license: CreatorLicense }) {
   const pill = creatorLicenseStatusLabel(license);
@@ -27,6 +28,13 @@ function LicenseStatus({ license }: { license: CreatorLicense }) {
       <StatusPill tone={pill.tone} dot={pill.dot}>
         {pill.label}
       </StatusPill>
+      {license.status === "upcoming" ? (
+        <span className="text-footnote text-ink-2 tabular-nums">
+          {LICENSE_RECORD_COPY.startsOn(
+            formatPostDate(new Date(license.startsAt)),
+          )}
+        </span>
+      ) : null}
       {license.exclusive ? (
         <StatusPill>{INBOX_COPY.exclusiveTag}</StatusPill>
       ) : null}

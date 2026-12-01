@@ -2,7 +2,11 @@ import "server-only";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { licenseRequest, stripeEvent } from "@/db/schema";
-import type { Currency, LicenseRequestStatus } from "@/lib/domain/values";
+import type {
+  Currency,
+  LicenseRequestOrigin,
+  LicenseRequestStatus,
+} from "@/lib/domain/values";
 import { isUuid } from "@/lib/validation/uuid";
 import { writeAudit } from "../audit";
 import { WEBHOOK } from "../auth/actor";
@@ -17,6 +21,8 @@ import {
   reconcileFromStripe,
 } from "../licensing/state-machine";
 import { errorName, logEvent } from "../log";
+import { applyPaymentMethodUpdate } from "../renewals/card";
+import { handleRenewalEvent } from "../renewals/events";
 import type { PaymentsEvent } from "./driver";
 import { retrieveCheckout } from "./index";
 
@@ -26,7 +32,11 @@ import { retrieveCheckout } from "./index";
 
 export type WebhookOutcome = "processed" | "duplicate" | "ignored";
 
-type RequestEvent = Exclude<PaymentsEvent, { type: "ignored" }>;
+/** The events that name a request (a session or a PaymentIntent); a card update names a payment method. */
+export type RequestEvent = Exclude<
+  PaymentsEvent,
+  { type: "ignored" | "payment_method.automatically_updated" }
+>;
 
 type Handled = {
   outcome: "processed" | "ignored";
@@ -95,6 +105,9 @@ async function claim(
 
 function objectIdOf(e: PaymentsEvent): string | null {
   if (e.type === "ignored") return null;
+  if (e.type === "payment_method.automatically_updated") {
+    return e.paymentMethodId;
+  }
   return "sessionId" in e ? e.sessionId : e.paymentIntentId;
 }
 
@@ -105,6 +118,15 @@ async function handle(
 ): Promise<Handled> {
   if (e.type === "ignored") {
     return { outcome: "ignored", requestId: null, lastError: null };
+  }
+  if (e.type === "payment_method.automatically_updated") {
+    // A saved card the network updated: its plan's card (07 D120). No request: the event links none.
+    const updated = await applyPaymentMethodUpdate(
+      e,
+      platformCurrency,
+      WEBHOOK,
+    );
+    return { outcome: updated.outcome, requestId: null, lastError: null };
   }
   const row = await resolveRequest(e);
   if (!row) {
@@ -121,6 +143,11 @@ async function handle(
       data: { requestId },
     });
     return { outcome: "ignored", requestId, lastError: "currency_mismatch" };
+  }
+  // A renewal row (07 D120): its own branch; the license checkout's handlers never see one.
+  if (row.origin !== "checkout") {
+    const outcome = await handleRenewalEvent(e, row);
+    return { outcome, requestId, lastError: null };
   }
   switch (e.type) {
     case "checkout.session.completed":
@@ -162,6 +189,7 @@ async function handle(
 type ResolvedRequest = {
   id: string;
   status: LicenseRequestStatus;
+  origin: LicenseRequestOrigin;
   currency: Currency;
   sessionId: string | null;
 };
@@ -173,6 +201,7 @@ async function resolveRequest(
   const columns = {
     id: licenseRequest.id,
     status: licenseRequest.status,
+    origin: licenseRequest.origin,
     currency: licenseRequest.currency,
     sessionId: licenseRequest.stripeCheckoutSessionId,
   };

@@ -9,6 +9,11 @@ import type {
   TermKey,
 } from "@/lib/domain/values";
 import { formatDeadline, formatMoney, formatPostDate } from "@/lib/format";
+import {
+  isPaymentNeeded,
+  paymentFailureVariant,
+  TRANSIENT_CODE,
+} from "./charge-rules";
 import type { RenewalPrice } from "./price";
 
 // What a renewal chain shows its buyer and its creator (01 §4.9; 04 §9.9, §9.37, §11.11, §11.12; 05 S30, S31; 07 D117,
@@ -28,6 +33,7 @@ export type RenewalDisplayInput = {
   openRenewal: {
     origin: LicenseRequestOrigin;
     renewalBuyerActionAt: Date | null;
+    renewalLastDeclineCode: string | null;
   } | null;
   openProposal: {
     status: RenewalProposalStatus;
@@ -40,7 +46,7 @@ export type RenewalDisplayInput = {
 export type RenewalView = {
   /** null for a standard license (and a plan-less exclusive one in pre-0005 dev data, Q-217). */
   planId: string | null;
-  /** The term the view describes: a chain's running term, else its latest. */
+  /** The term the view describes: a chain's current term (renewal_plan.current_license_id), a standard license's own. */
   licenseId: string;
   displayState: RenewalDisplayState;
   termKey: TermKey;
@@ -65,6 +71,8 @@ export type RenewalView = {
   revokedAt: string | null;
   /** The open renewal row's code (07 D136's payment_needed variant). */
   renewalLastDeclineCode: string | null;
+  /** The open automatic row's next off-session attempt; null once none is left (07 D136's helper line). */
+  renewalNextAttemptAt: string | null;
   creatorHandle: string;
 };
 
@@ -83,7 +91,7 @@ export type RenewalDisplayCopy = {
   statusLine: string | null;
   /** The state's sentence, or null when it would only repeat the status line (05 S30, S31; Q-218). */
   sentence: string | null;
-  /** Why auto-renewal is off: shown in auto_renew_off and reserved only. */
+  /** Why auto-renewal is off (auto_renew_off, reserved), or why the payment needs the buyer (payment_needed). */
   reasonLine: string | null;
   facts: RenewalFact[];
   /** "Price locked: {total}, renews on {renewal_date}." once the price locked, auto-renewal on (owner answer Q-227). */
@@ -137,6 +145,10 @@ export const RENEWAL_COPY = {
       `@${handle} can't receive payments right now, so this renewal didn't go through. You did nothing wrong.`,
     video_unavailable: "This video isn't available for licensing anymore.",
     license_revoked: "This license was revoked.",
+    /** payment_needed's reason by the failure's class (05 §4.10 callout 12). */
+    confirmPayment: "Your bank asked you to confirm this payment.",
+    newCard: "This card can't be charged. Pay with another card.",
+    declined: "Your bank declined this payment.",
     /** Until P22g adds Renew now and "You can renew yourself from {lock_date}." (Q-219). */
     neverOn: "You didn't turn on auto-renewal.",
   },
@@ -151,6 +163,28 @@ export const RENEWAL_COPY = {
     payBy: "Pay by",
     reservedUntil: "Reserved until",
     ended: "Ended",
+  },
+  /** payment_needed once no off-session attempt is left (07 D136; it replaces "We'll try your card again on {date}."). */
+  noMoreTries: (endDate: string) =>
+    `We won't charge this card again automatically. Pay by ${endDate} to keep your license.`,
+  /** Pay now (04 §11.11, 05 §4.10 callout 12). */
+  payNow: {
+    label: (total: string) => `Pay now · ${total}`,
+    pending: "Starting checkout…",
+    closes: "Renewal closes 30 minutes before your license ends.",
+    /** startRenewalCheckout's refusals (P22e prompt Task 5). */
+    refused: {
+      renewal_closed: "Renewal is closed for this license.",
+      already_paid: "Your renewal is already paid.",
+      retry: "Couldn't start checkout. Try again.",
+    },
+  },
+  /** The return from a renewal Checkout (04 §11.11). `startDate` is formatLicenseDate's. */
+  checkoutReturn: {
+    checking: "Checking your payment…",
+    paid: (startDate: string) =>
+      `Renewal paid. Your new term starts on ${startDate}.`,
+    canceled: "Checkout not completed. Nothing was charged.",
   },
   /** DRAFT (07 D134). */
   chargeLine:
@@ -185,6 +219,13 @@ const day = (at: Date | string) => formatPostDate(new Date(at));
 export const renewalPriceOf = (v: RenewalView): RenewalPrice | null =>
   v.autoRenew ? (v.lockedPrice ?? v.agreedPrice) : v.currentPrice;
 
+/**
+ * Whether the view's panel carries the page's primary (05 WF-15: one per state): Pay now in payment_needed, at the open
+ * row's locked amount. P22f–P22g add Accept, Renew now and Renew for.
+ */
+export const renewalHasPrimary = (v: RenewalView): boolean =>
+  v.displayState === "payment_needed" && v.lockedPrice !== null;
+
 /** "CA$5,197.50", or nothing without a price. */
 const totalOf = (p: RenewalPrice | null) =>
   p ? formatMoney(p.totalCents, p.currency) : "";
@@ -216,7 +257,8 @@ export function priceWithBreakdown(p: RenewalPrice): string {
  * A license's renewal state (01 §4.9, 03 §5.6), in this precedence: a revoked term or an ended plan → ended; a reserved
  * plan before its reservation ends → reserved; no plan → not_renewable while the term runs or has no end, else ended
  * (not_renewable is a standard license, 07 D133); a term that has ended → ended (nothing renews or holds it until P22g);
- * an auto renewal row waiting on the buyer → payment_needed; auto-renewal on with a pending increase →
+ * an auto renewal row the buyer must pay themselves (isPaymentNeeded: waiting on them, or a decline Pay now fixes) →
+ * payment_needed; auto-renewal on with a pending increase →
  * price_change_pending; then auto_renew_on or auto_renew_off.
  */
 export function renewalDisplayState(
@@ -235,11 +277,7 @@ export function renewalDisplayState(
   const running = term.endsAt === null || now < term.endsAt;
   if (!plan) return running ? "not_renewable" : "ended";
   if (!running) return "ended";
-  if (
-    i.openRenewal?.origin === "auto_renewal" &&
-    i.openRenewal.renewalBuyerActionAt
-  )
-    return "payment_needed";
+  if (i.openRenewal && isPaymentNeeded(i.openRenewal)) return "payment_needed";
   if (
     plan.autoRenew &&
     i.openProposal?.status === "pending" &&
@@ -345,7 +383,27 @@ function sentenceFor(v: RenewalView, timeZone: string): string | null {
   }
 }
 
+/** payment_needed's reason line (05 §4.10 callout 12), by the failure's variant; none to confirm (its sentence says it) or
+ * for a transient error or an untouched row. */
+function paymentReasonLine(code: string | null): string | null {
+  const r = RENEWAL_COPY.reason;
+  switch (paymentFailureVariant(code)) {
+    case "confirm":
+      return null;
+    case "needs_authentication":
+      return r.confirmPayment;
+    case "new_card":
+      return r.newCard;
+    case "soft":
+      // No decline to name: an untouched row or Q-233's transient error.
+      return code === null || code === TRANSIENT_CODE ? null : r.declined;
+  }
+}
+
 function reasonLineFor(v: RenewalView, timeZone: string): string | null {
+  if (v.displayState === "payment_needed") {
+    return paymentReasonLine(v.renewalLastDeclineCode);
+  }
   if (v.displayState !== "auto_renew_off" && v.displayState !== "reserved")
     return null;
   const r = RENEWAL_COPY.reason;
@@ -414,6 +472,19 @@ function factsFor(v: RenewalView): RenewalFact[] {
   }
 }
 
+/** The line under the facts: the charge line while auto-renewal is on; payment_needed's helper once no try is left. */
+function noteFor(v: RenewalView, on: boolean): string | null {
+  if (on) return RENEWAL_COPY.chargeLine;
+  if (
+    v.displayState === "payment_needed" &&
+    v.renewalNextAttemptAt === null &&
+    v.endsAt
+  ) {
+    return RENEWAL_COPY.noMoreTries(day(v.endsAt));
+  }
+  return null;
+}
+
 /**
  * Every string a RenewalView shows (04 §9.37, §11.11). `timeZone` is the viewer's, for {respond_by}; a server render
  * names it in UTC until P22f passes the viewer's zone (no state that prints it is reachable before P22f).
@@ -435,6 +506,6 @@ export function renewalDisplayCopy(
       on && v.lockedPrice && v.endsAt
         ? RENEWAL_COPY.priceLocked(totalOf(v.lockedPrice), day(v.endsAt))
         : null,
-    note: on ? RENEWAL_COPY.chargeLine : null,
+    note: noteFor(v, on),
   };
 }

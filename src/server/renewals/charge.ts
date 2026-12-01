@@ -1,0 +1,627 @@
+import "server-only";
+import { and, asc, eq, isNull, lte, sql } from "drizzle-orm";
+import { db, type Tx } from "@/db/client";
+import {
+  emailLog,
+  license,
+  licenseRequest,
+  renewalConsent,
+  renewalPlan,
+  renewalPriceProposal,
+  video,
+} from "@/db/schema";
+import type { RenewalCanceledReason } from "@/lib/licensing/transitions";
+import {
+  type BuyerGuardCode,
+  NOT_ATTEMPTED_CODE,
+  nextRenewalAttemptAt,
+  noticeGuard,
+  renewalFailedReason,
+  type SilentGuardCode,
+  TRANSIENT_CODE,
+} from "@/lib/renewals/charge-rules";
+import { renewalReminderMode } from "@/lib/renewals/reminders";
+import { writeAudit } from "../audit";
+import { RENEWALS } from "../auth/actor";
+import { refreshPayoutsStatus } from "../creators/profile";
+import { queueEmail } from "../email/send";
+import { renewalPaymentFailedSubject } from "../email/subjects";
+import { applyTransition } from "../licensing/state-machine";
+import { errorName, logEvent } from "../log";
+import { chargeRenewal } from "../payments";
+import {
+  BEFORE_CUTOFF,
+  CLAIM_FREE,
+  type ClaimedRenewal,
+  claimRenewalAction,
+  releaseRenewalClaim,
+} from "./claim";
+import { queueRenewalReminder } from "./notices";
+import {
+  adoptRenewalPayment,
+  type RenewalPaidOutcome,
+  reconcileRenewalPayments,
+  retireStoredSession,
+} from "./paid";
+import { turnAutoRenewOff } from "./plan";
+import { collectEmail, type RenewalRunContext } from "./run-context";
+
+// The renewal charge on its renewal date and the deadline after it (03 T17–T19; 07 D120, D134–D136). Never call
+// PaymentsDriver inside db.transaction (07 D24, D120): every money call is claim → reconcile → call → fenced finish.
+
+/** A renewal row and what its charge reads: its plan's card, the renewed term, the video, the creator. */
+async function chargeFacts(requestId: string) {
+  const [row] = await db
+    .select({
+      id: licenseRequest.id,
+      status: licenseRequest.status,
+      origin: licenseRequest.origin,
+      currency: licenseRequest.currency,
+      amountTotalCents: licenseRequest.amountTotalCents,
+      expiresAt: licenseRequest.expiresAt,
+      stripeAttempt: licenseRequest.stripeAttempt,
+      sessionId: licenseRequest.stripeCheckoutSessionId,
+      buyerActionAt: licenseRequest.renewalBuyerActionAt,
+      lastDeclineCode: licenseRequest.renewalLastDeclineCode,
+      renewsLicenseId: licenseRequest.renewsLicenseId,
+      creatorId: licenseRequest.creatorId,
+      planId: renewalPlan.id,
+      planAutoRenew: renewalPlan.autoRenew,
+      buyerEmail: renewalPlan.buyerEmail,
+      customerId: renewalPlan.stripeCustomerId,
+      paymentMethodId: renewalPlan.stripePaymentMethodId,
+      cardReconfirmRequiredAt: renewalPlan.cardReconfirmRequiredAt,
+      termEndsAt: license.endsAt,
+      termRevokedAt: license.revokedAt,
+      videoStatus: video.status,
+    })
+    .from(licenseRequest)
+    .innerJoin(renewalPlan, eq(renewalPlan.id, licenseRequest.renewalPlanId))
+    .innerJoin(license, eq(license.id, licenseRequest.renewsLicenseId))
+    .innerJoin(video, eq(video.id, licenseRequest.videoId))
+    .where(eq(licenseRequest.id, requestId));
+  // A renewal row always renews a term that ends, and has its deadline (the joins and its CHECKs).
+  if (!row?.renewsLicenseId || !row.expiresAt || !row.termEndsAt) return null;
+  return {
+    ...row,
+    renewsLicenseId: row.renewsLicenseId,
+    expiresAt: row.expiresAt,
+    termEndsAt: row.termEndsAt,
+  };
+}
+
+type ChargeRow = NonNullable<Awaited<ReturnType<typeof chargeFacts>>>;
+
+/** Whether the row already sent its first-failure email (a second soft decline sends none, 07 D136). */
+async function paymentFailedSent(tx: Tx, requestId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: emailLog.id })
+    .from(emailLog)
+    .where(
+      and(
+        eq(emailLog.entityId, requestId),
+        eq(emailLog.template, "renewal-payment-failed"),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
+ * A failure that tells the buyer (07 D123, D136): `write` in one transaction and, when it moved the row (and, with
+ * `once`, the row sent none yet), `renewal-payment-failed/<id>/<attempt>` with Pay now queued in it. `outcome`, or
+ * `skipped` when the row had moved on.
+ */
+async function failWithEmail<O extends RenewalChargeOutcome>(
+  row: ChargeRow,
+  attempt: number,
+  ctx: RenewalRunContext | undefined,
+  outcome: O,
+  write: (tx: Tx) => Promise<boolean>,
+  { once = false }: { once?: boolean } = {},
+): Promise<O | "skipped"> {
+  const emailLogId = await db.transaction(async (tx) => {
+    if (!(await write(tx))) return undefined;
+    if (once && (await paymentFailedSent(tx, row.id))) return null;
+    return queueEmail(tx, {
+      template: "renewal-payment-failed",
+      entityType: "license_request",
+      entityId: row.id,
+      idempotencyKey: `renewal-payment-failed/${row.id}/${attempt}`,
+      to: row.buyerEmail,
+      subject: renewalPaymentFailedSubject(),
+    });
+  });
+  if (emailLogId === undefined) return "skipped";
+  collectEmail(ctx, emailLogId);
+  return outcome;
+}
+
+/**
+ * A guard that skips silently (03 T17): its code recorded, no claim, no email. Payouts not active also moves the next
+ * attempt by nextRenewalAttemptAt (an hour later before the cutoff, else none; no attempt is used); the others leave it
+ * as it is (P22g's actions close those rows, P22f's acceptance clears an increase).
+ */
+async function skipSilently(
+  row: ChargeRow,
+  code: SilentGuardCode,
+): Promise<"skipped"> {
+  const next =
+    code === "payouts_not_active"
+      ? nextRenewalAttemptAt({
+          endsAt: row.expiresAt,
+          now: new Date(),
+          attempts: row.stripeAttempt,
+        })
+      : undefined;
+  await db
+    .update(licenseRequest)
+    .set({ renewalLastDeclineCode: code, renewalNextAttemptAt: next })
+    .where(
+      and(
+        eq(licenseRequest.id, row.id),
+        eq(licenseRequest.status, "renewal_pending"),
+        CLAIM_FREE,
+      ),
+    );
+  return "skipped";
+}
+
+/**
+ * A guard that needs the buyer (07 D120, D135, D136): with no claim, one conditional UPDATE stops off-session tries
+ * (renewal_buyer_action_at, the code, no next attempt; no attempt is used, 03 T17) and queues renewal-payment-failed.
+ */
+function needsBuyer(
+  row: ChargeRow,
+  code: BuyerGuardCode,
+  ctx: RenewalRunContext | undefined,
+) {
+  return failWithEmail(
+    row,
+    row.stripeAttempt,
+    ctx,
+    "needs_buyer",
+    async (tx) => {
+      const [moved] = await tx
+        .update(licenseRequest)
+        .set({
+          renewalBuyerActionAt: sql`now()`,
+          renewalLastDeclineCode: code,
+          renewalNextAttemptAt: null,
+        })
+        .where(
+          and(
+            eq(licenseRequest.id, row.id),
+            eq(licenseRequest.status, "renewal_pending"),
+            isNull(licenseRequest.renewalBuyerActionAt),
+            CLAIM_FREE,
+          ),
+        )
+        .returning({ id: licenseRequest.id });
+      return moved !== undefined;
+    },
+  );
+}
+
+/** A plan with a `pending` increase skips the charge (07 D136; only a 30-day chain, until P22f's silence rule). */
+async function hasPendingIncrease(planId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: renewalPriceProposal.id })
+    .from(renewalPriceProposal)
+    .where(
+      and(
+        eq(renewalPriceProposal.renewalPlanId, planId),
+        eq(renewalPriceProposal.status, "pending"),
+        eq(renewalPriceProposal.direction, "increase"),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+/** The notice guard's evidence (07 D135): the renewed term's sent reminders, or a price_accepted consent for the amount. */
+async function passesNoticeGuard(row: ChargeRow): Promise<boolean> {
+  const [reminders, accepted] = await Promise.all([
+    db
+      .select({ sentAt: emailLog.sentAt })
+      .from(emailLog)
+      .where(
+        and(
+          eq(emailLog.entityType, "license"),
+          eq(emailLog.entityId, row.renewsLicenseId),
+          eq(emailLog.template, "renewal-reminder"),
+          eq(emailLog.status, "sent"),
+        ),
+      ),
+    db
+      .select({ id: renewalConsent.id })
+      .from(renewalConsent)
+      .where(
+        and(
+          eq(renewalConsent.renewalPlanId, row.planId),
+          eq(renewalConsent.kind, "price_accepted"),
+          eq(renewalConsent.shownAmountTotalCents, row.amountTotalCents),
+        ),
+      )
+      .limit(1),
+  ]);
+  return noticeGuard({
+    attemptAt: new Date(),
+    reminderSentAts: reminders.flatMap((r) => (r.sentAt ? [r.sentAt] : [])),
+    acceptedThisAmount: accepted.length > 0,
+  }).ok;
+}
+
+/** What one row's charge step did: paid, a soft decline, the buyer's to pay, or nothing this run. */
+type RenewalChargeOutcome = "paid" | "retry_later" | "needs_buyer" | "skipped";
+
+/** A payment recorded is `paid`; anything else leaves the row for another path or run. */
+const paidOrSkipped = (outcome: RenewalPaidOutcome | null) =>
+  outcome === "paid" ? "paid" : "skipped";
+
+/**
+ * T17 (03 §5.1; 07 D120, D134–D136): renewal row `requestId`'s off-session charge at its locked amount, in this order:
+ * the double-payment guard (a stored recovery session expired, a complete one adopted); the guards (auto-renewal,
+ * revoked term, disabled video, payouts → skip silently; no card or one awaiting reconfirmation → the buyer; a pending
+ * increase → skip; the notice guard → the d7 reminder now and the buyer); the claim; the reconcile (a payment Stripe
+ * already has is adopted, a second one flagged); the call; the fenced finish by class. A soft decline gets one more try
+ * only before the cutoff and two attempts (nextRenewalAttemptAt); the first failure emails Pay now at once, a second
+ * soft decline nothing more. A transient error moves the next attempt the same way, or with none left asks the buyer
+ * (owner answer Q-233). Cron only: a page never charges.
+ */
+export async function attemptRenewalCharge(
+  requestId: string,
+  ctx?: RenewalRunContext,
+): Promise<RenewalChargeOutcome> {
+  const row = await chargeFacts(requestId);
+  if (row?.status !== "renewal_pending" || row.origin !== "auto_renewal") {
+    return "skipped";
+  }
+  if (row.sessionId) {
+    const stored = await retireStoredSession(row, row.sessionId, RENEWALS, {
+      ctx,
+    });
+    if (stored.kind === "failed") return "skipped";
+    if (stored.kind === "paid") return paidOrSkipped(stored.outcome);
+  }
+  if (!row.planAutoRenew) return skipSilently(row, "auto_renew_off");
+  if (row.termRevokedAt) return skipSilently(row, "license_revoked");
+  if (row.videoStatus === "disabled") {
+    return skipSilently(row, "video_disabled");
+  }
+  let payouts: string;
+  try {
+    payouts = await refreshPayoutsStatus(row.creatorId, { maxAgeMs: 600_000 });
+  } catch (error) {
+    // A read that failed is no proof the creator can't be paid: no code, this run only.
+    logEvent("warn", "renewals.payouts_read_failed", {
+      requestId,
+      error: errorName(error),
+    });
+    return "skipped";
+  }
+  if (payouts !== "active") return skipSilently(row, "payouts_not_active");
+  const { customerId, paymentMethodId } = row;
+  if (!customerId || !paymentMethodId) {
+    return needsBuyer(row, "no_saved_card", ctx);
+  }
+  if (row.cardReconfirmRequiredAt) {
+    return needsBuyer(row, "card_reconfirm_required", ctx);
+  }
+  const [pendingIncrease, noticed] = await Promise.all([
+    hasPendingIncrease(row.planId),
+    passesNoticeGuard(row),
+  ]);
+  if (pendingIncrease) return skipSilently(row, "price_change_pending");
+  if (!noticed) {
+    await queueRenewalReminder(
+      {
+        licenseId: row.renewsLicenseId,
+        slot: "d7",
+        to: row.buyerEmail,
+        mode: renewalReminderMode({
+          autoRenew: true,
+          cardReconfirmRequired: false,
+        }),
+        endsAt: row.termEndsAt,
+      },
+      ctx,
+    );
+    return needsBuyer(row, "notice_guard", ctx);
+  }
+  const claimed = await claimRenewalAction(row, "renewal_charge");
+  if (!claimed) return "skipped";
+  return chargeClaimed(row, { customerId, paymentMethodId }, claimed, ctx);
+}
+
+/** Steps 4–6 under the claim: reconcile, call, fenced finish. */
+async function chargeClaimed(
+  row: ChargeRow,
+  card: { customerId: string; paymentMethodId: string },
+  claimed: ClaimedRenewal,
+  ctx: RenewalRunContext | undefined,
+): Promise<RenewalChargeOutcome> {
+  const { fence, stripeAttempt: attempt } = claimed;
+  try {
+    const adopted = await reconcileRenewalPayments(row, RENEWALS, {
+      fence,
+      ctx,
+    });
+    if (adopted) return paidOrSkipped(adopted);
+  } catch (error) {
+    logEvent("warn", "renewals.reconcile_failed", {
+      requestId: row.id,
+      error: errorName(error),
+    });
+    await releaseRenewalClaim(db, row.id, fence);
+    return "skipped";
+  }
+  const result = await chargeRenewal(
+    row.currency,
+    {
+      requestId: row.id,
+      renewsLicenseId: row.renewsLicenseId,
+      ...card,
+      amountCents: row.amountTotalCents,
+    },
+    attempt,
+  );
+  await writeAudit(db, RENEWALS, {
+    action: "renewal.charge_attempted",
+    entityType: "license_request",
+    entityId: row.id,
+    data: {
+      attempt,
+      kind: result.ok ? "ok" : result.kind,
+      code: result.ok ? null : (result.declineCode ?? result.code),
+    },
+  });
+  if (result.ok) {
+    const adopted = await adoptRenewalPayment(
+      row,
+      result.paymentIntentId,
+      RENEWALS,
+      { fence, ctx },
+    );
+    // Stripe doesn't report it succeeded yet: the next run's reconcile reads it again.
+    if (!adopted) await releaseRenewalClaim(db, row.id, fence);
+    return paidOrSkipped(adopted);
+  }
+  const now = new Date();
+  const next = nextRenewalAttemptAt({
+    endsAt: row.expiresAt,
+    now,
+    attempts: attempt,
+  });
+  const release =
+    (patch: Parameters<typeof releaseRenewalClaim>[3]) => (tx: Tx) =>
+      releaseRenewalClaim(tx, row.id, fence, patch);
+  switch (result.kind) {
+    case "retry_later":
+      return failWithEmail(
+        row,
+        attempt,
+        ctx,
+        "retry_later",
+        release({
+          renewalLastDeclineCode:
+            result.declineCode ?? result.code ?? "card_declined",
+          renewalNextAttemptAt: next,
+        }),
+        { once: true },
+      );
+    case "transient":
+      if (next !== null) {
+        await releaseRenewalClaim(db, row.id, fence, {
+          renewalNextAttemptAt: next,
+        });
+        return "skipped";
+      }
+      return failWithEmail(
+        row,
+        attempt,
+        ctx,
+        "retry_later",
+        release({
+          renewalLastDeclineCode: TRANSIENT_CODE,
+          renewalNextAttemptAt: null,
+        }),
+        { once: true },
+      );
+    case "needs_authentication":
+    case "needs_new_card":
+      return failWithEmail(
+        row,
+        attempt,
+        ctx,
+        "needs_buyer",
+        release({
+          renewalBuyerActionAt: now,
+          renewalLastDeclineCode:
+            result.declineCode ?? result.code ?? result.kind,
+          renewalNextAttemptAt: null,
+        }),
+      );
+  }
+}
+
+/**
+ * The cron's charge step (07 D124, D134): due automatic rows (`renewal_next_attempt_at` reached, before the cutoff, not
+ * waiting on the buyer, no live claim; with or without a stored session, which the guard expires first), one at a time,
+ * at most `limit`, none started past `stopAt`. `charged` counts the paid ones, `chargeFailures` the failed or the
+ * buyer's. Cron only (runRenewalStepsForPlan never calls it).
+ */
+export async function attemptDueRenewalCharges(
+  opts: { limit: number; stopAt?: number },
+  ctx?: RenewalRunContext,
+): Promise<{ charged: number; chargeFailures: number }> {
+  const due = await db
+    .select({ id: licenseRequest.id })
+    .from(licenseRequest)
+    .where(
+      and(
+        eq(licenseRequest.status, "renewal_pending"),
+        eq(licenseRequest.origin, "auto_renewal"),
+        lte(licenseRequest.renewalNextAttemptAt, sql`now()`),
+        BEFORE_CUTOFF,
+        isNull(licenseRequest.renewalBuyerActionAt),
+        CLAIM_FREE,
+      ),
+    )
+    .orderBy(asc(licenseRequest.renewalNextAttemptAt))
+    .limit(opts.limit);
+  let charged = 0;
+  let chargeFailures = 0;
+  for (const { id } of due) {
+    if (opts.stopAt !== undefined && Date.now() >= opts.stopAt) break;
+    try {
+      const outcome = await attemptRenewalCharge(id, ctx);
+      if (outcome === "paid") charged += 1;
+      else if (outcome !== "skipped") chargeFailures += 1;
+    } catch (error) {
+      logEvent("error", "renewals.charge_failed", {
+        requestId: id,
+        error: errorName(error),
+      });
+    }
+  }
+  return { charged, chargeFailures };
+}
+
+/** The codes whose rows the deadline cancels instead of failing (T19's backstop until P22g's actions close them). */
+const CANCELED_BY: Record<string, RenewalCanceledReason> = {
+  auto_renew_off: "auto_renew_off",
+  license_revoked: "license_revoked",
+  video_disabled: "video_unavailable",
+};
+
+/**
+ * The deadline (03 T18, T19; 07 D120, D136): every automatic row past its ends_at with no live claim, at most `limit`
+ * (one plan with `planId`). First a reconcile (a payment made before the deadline is adopted, never failed) and a stored
+ * session expired (a complete one adopted); then a row a guard left for auto-renewal off, a revoked term or a disabled
+ * video is canceled (T19); any other fails (T18: renewal_failed with renewalFailedReason, a missed run `not_attempted`
+ * and flagged, the plan's auto-renewal off with payment_failed or creator_unavailable). Nothing is claimed or charged
+ * here, so nothing is charged at or after the end. Returns how many failed.
+ */
+export async function failOverdueRenewals(
+  opts: { limit: number; planId?: string; stopAt?: number },
+  ctx?: RenewalRunContext,
+): Promise<number> {
+  const overdue = await db
+    .select({ id: licenseRequest.id })
+    .from(licenseRequest)
+    .where(
+      and(
+        eq(licenseRequest.status, "renewal_pending"),
+        eq(licenseRequest.origin, "auto_renewal"),
+        lte(licenseRequest.expiresAt, sql`now()`),
+        CLAIM_FREE,
+        opts.planId ? eq(licenseRequest.renewalPlanId, opts.planId) : undefined,
+      ),
+    )
+    .orderBy(asc(licenseRequest.expiresAt))
+    .limit(opts.limit);
+  let failed = 0;
+  for (const { id } of overdue) {
+    if (opts.stopAt !== undefined && Date.now() >= opts.stopAt) break;
+    try {
+      if (await closeOverdue(id, ctx)) failed += 1;
+    } catch (error) {
+      logEvent("error", "renewals.deadline_failed", {
+        requestId: id,
+        error: errorName(error),
+      });
+    }
+  }
+  return failed;
+}
+
+/** One overdue row: adopted, canceled, failed (true) or left for the next run. */
+async function closeOverdue(
+  requestId: string,
+  ctx: RenewalRunContext | undefined,
+): Promise<boolean> {
+  const row = await chargeFacts(requestId);
+  if (row?.status !== "renewal_pending") return false;
+  try {
+    if (await reconcileRenewalPayments(row, RENEWALS, { ctx })) return false;
+  } catch {
+    return false; // Stripe can't be asked: the next run.
+  }
+  if (row.sessionId) {
+    const stored = await retireStoredSession(row, row.sessionId, RENEWALS, {
+      ctx,
+    });
+    if (stored.kind !== "cleared") return false;
+  }
+  const canceled = row.lastDeclineCode
+    ? CANCELED_BY[row.lastDeclineCode]
+    : undefined;
+  if (canceled) {
+    await db.transaction((tx) =>
+      applyTransition(
+        tx,
+        row.id,
+        "renewal_canceled",
+        { renewalClosedAt: new Date(), statusReason: canceled },
+        RENEWALS,
+      ),
+    );
+    return false;
+  }
+  const missed = row.stripeAttempt === 0 && row.lastDeclineCode === null;
+  const reason = renewalFailedReason({
+    lastDeclineCode: row.lastDeclineCode,
+    buyerActionAt: row.buyerActionAt,
+    stripeAttempt: row.stripeAttempt,
+  });
+  return db.transaction(async (tx) => {
+    await tx
+      .select({ id: renewalPlan.id })
+      .from(renewalPlan)
+      .where(eq(renewalPlan.id, row.planId))
+      .for("update");
+    const moved = await applyTransition(
+      tx,
+      row.id,
+      "renewal_failed",
+      {
+        renewalClosedAt: new Date(),
+        statusReason: reason,
+        ...(missed && { renewalLastDeclineCode: NOT_ATTEMPTED_CODE }),
+      },
+      RENEWALS,
+    );
+    if (!moved.changed) return false;
+    await turnAutoRenewOff(
+      tx,
+      row.planId,
+      reason === "creator_unavailable"
+        ? "creator_unavailable"
+        : "payment_failed",
+      RENEWALS,
+    );
+    const data = {
+      reason,
+      code: missed ? NOT_ATTEMPTED_CODE : row.lastDeclineCode,
+      attempts: row.stripeAttempt,
+    };
+    for (const action of ["renewal.failed", "renewal.charge_failed"]) {
+      await writeAudit(tx, RENEWALS, {
+        action,
+        entityType: "license_request",
+        entityId: row.id,
+        data,
+      });
+    }
+    if (missed) {
+      await writeAudit(tx, RENEWALS, {
+        action: "renewal.not_attempted",
+        entityType: "license_request",
+        entityId: row.id,
+        data: { planId: row.planId },
+      });
+    }
+    return true;
+  });
+}

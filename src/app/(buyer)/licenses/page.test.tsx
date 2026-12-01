@@ -38,6 +38,7 @@ const row = (n: number): BuyerLicenseRow => ({
   startsAt: FIRST_SNOW.startsAt,
   endsAt: FIRST_SNOW.endsAt,
   renewal: null,
+  nextTerm: null,
 });
 
 beforeEach(() => {

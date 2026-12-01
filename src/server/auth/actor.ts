@@ -1,4 +1,5 @@
 import "server-only";
+import { normalizeEmail } from "@/lib/validation/email";
 
 // Who did something (02 §5). The audit writer maps it to audit_event.actor_type (07 D47). The teen flow is Later
 // (07 D93), so it has no actor or source here.
@@ -22,6 +23,7 @@ export type Actor =
 
 export type CreatorActor = Extract<Actor, { kind: "creator" }>;
 export type AdminActor = Extract<Actor, { kind: "admin" }>;
+export type BuyerUserActor = Extract<Actor, { kind: "buyer_user" }>;
 
 /** The system doing work a page load or a reconcile triggers, with no cron or webhook behind it. */
 export const LAZY: Actor = { kind: "system", source: "lazy" };
@@ -55,3 +57,13 @@ export function requireAdminActor(a: Actor): AdminActor {
   if (a.kind !== "admin") throw new Error("an admin actor is required");
   return a;
 }
+
+/** The signed-in buyer `user` (requireUser's) as the actor of what they do on My licenses (07 D126): email normalized. */
+export const toBuyerActor = (user: {
+  id: string;
+  email: string;
+}): BuyerUserActor => ({
+  kind: "buyer_user",
+  userId: user.id,
+  email: normalizeEmail(user.email),
+});

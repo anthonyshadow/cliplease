@@ -15,8 +15,8 @@ import { redactErrors } from "@/server/rethrow-redacted";
 
 // The fake checkout's buttons (02 §5.8, §6.1; 05 §10; 07 D35): each does what Stripe's would, then returns where Stripe
 // sends the buyer. They exist in every build, so each runs openFakeCheckout's guard first. The key is rebuilt on the
-// server, never passed in (owner answer Q-118 a). A request past checkout only goes to its /r page. Pay doesn't check the
-// hold: T2 is the guard against a late payment.
+// server, never passed in (owner answer Q-118 a). A request past checkout only goes to its /r page (a renewal row past
+// its payment, to /licenses). Pay doesn't check the hold: T2 is the guard against a late payment.
 
 /**
  * Pay: the completed event, then Stripe's success_url, `/r/{id}?t={token}&session_id={CHECKOUT_SESSION_ID}`. Like each
@@ -26,9 +26,7 @@ export async function fakeCheckoutPay(requestId: string): Promise<void> {
   return redactErrors("fake_checkout.pay_failed", async () => {
     const checkout = await openFakeCheckout(String(requestId));
     if (!checkout) notFound();
-    if (checkout.status !== "checkout_pending") {
-      redirect(checkout.returnPath());
-    }
+    if (!checkout.open) redirect(checkout.returnPath());
     await payFakeCheckout(checkout);
     afterResponse(() => retryEmailOutbox({ limit: 20 }));
     redirect(checkout.returnPath({ session_id: checkout.sessionId }));
@@ -49,9 +47,7 @@ export async function fakeCheckoutExpire(requestId: string): Promise<void> {
   return redactErrors("fake_checkout.expire_failed", async () => {
     const checkout = await openFakeCheckout(String(requestId));
     if (!checkout) notFound();
-    if (checkout.status === "checkout_pending") {
-      await expireFakeCheckout(checkout);
-    }
+    if (checkout.open) await expireFakeCheckout(checkout);
     redirect(checkout.returnPath());
   });
 }

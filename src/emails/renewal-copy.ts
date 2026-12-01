@@ -19,12 +19,24 @@ const CARD_BRANDS: Record<string, string> = {
   visa: "Visa",
 };
 
+/** A saved card's brand as an email names it, "card" for a brand it doesn't name. */
+const brandName = (brand: string | null) =>
+  (brand && CARD_BRANDS[brand]) ?? "card";
+
 /** "Visa •••• 4242" ("card •••• 4242" for a brand it doesn't name), or "card" when the plan holds none. */
 export function cardLabel(
   card: { brand: string | null; last4: string } | null,
 ): string {
   if (!card) return "card";
-  return `${(card.brand && CARD_BRANDS[card.brand]) ?? "card"} •••• ${card.last4}`;
+  return `${brandName(card.brand)} •••• ${card.last4}`;
+}
+
+/** "Visa ending 4242" (renewal-payment-failed's soft line, owner answer Q-234), or "card" when the plan holds none. */
+export function cardEnding(
+  card: { brand: string | null; last4: string } | null,
+): string {
+  if (!card) return "card";
+  return `${brandName(card.brand)} ending ${card.last4}`;
 }
 
 export const RENEWAL_EMAIL_COPY = {
@@ -54,6 +66,34 @@ export const RENEWAL_EMAIL_COPY = {
       confirm_card: (_title: string, date: string) =>
         `Your bank updated your card. You'll confirm the renewal payment yourself on ${date}.`,
     },
+  },
+  /** renewal-succeeded (05 §8; owner answer Q-230): the receipt after every renewal (07 D123; Mastercard's receipt rule). */
+  succeeded: {
+    subject: (code: string, endDay: string) =>
+      `Renewed: your license ${code} runs until ${endDay}`,
+    charged: (breakdown: string, card: string) =>
+      `We charged ${breakdown} to your ${card}.`,
+    term: (start: string, end: string) =>
+      `Your new term runs from ${start} to ${end}.`,
+  },
+  /**
+   * renewal-payment-failed (05 §8; owner answer Q-230; 07 D136): the first failure at the charge slot, at once, with Pay
+   * now. Its first line by the failure's class; every variant but "confirm" (whose line names the deadline) then says
+   * when to pay by.
+   */
+  paymentFailed: {
+    subject: "Your renewal payment didn't go through",
+    /** Owner answer Q-234: the prompt's line, true whether or not one more try follows. `card` is cardEnding's. */
+    soft: (total: string, card: string) =>
+      `We couldn't charge ${total} to your ${card}.`,
+    needs_authentication: (total: string, title: string) =>
+      `We couldn't charge ${total} for your renewal of “${title}”. Your bank asked you to confirm this payment.`,
+    new_card: RENEWAL_COPY.reason.newCard,
+    confirm: (total: string, endDate: string) =>
+      `Your renewal wasn't charged automatically. Pay ${total} by ${endDate} to keep your license.`,
+    payBy: (endTime: string) =>
+      `Pay by ${endTime} to keep your license without a break.`,
+    button: "Pay now",
   },
   /** RenewalFacts' own labels; the rest are RENEWAL_COPY.facts, as on the pages (04 §9.37). */
   facts: {

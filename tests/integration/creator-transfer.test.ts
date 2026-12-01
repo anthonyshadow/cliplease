@@ -785,6 +785,7 @@ describe("issueLicense leaves the creator's transfer (03 T5; 07 D75)", () => {
     expect(await issue()).toEqual({
       licenseId: existing.id,
       code: existing.code,
+      endsAt: existing.endsAt,
     });
     const pending = await transferOf(s.id);
     expect(pending).toMatchObject({
@@ -795,6 +796,7 @@ describe("issueLicense leaves the creator's transfer (03 T5; 07 D75)", () => {
     expect(await issue()).toEqual({
       licenseId: existing.id,
       code: existing.code,
+      endsAt: existing.endsAt,
     });
     expect(await movementsOf(s.id)).toEqual([pending]);
     // Nothing asked of Stripe: the caller sends it after its commit.

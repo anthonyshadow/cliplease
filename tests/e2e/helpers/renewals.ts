@@ -20,8 +20,13 @@ export function shiftLicense(licenseId: string, endsIn: string): void {
   expect(JSON.parse(printed)).toMatchObject({ licenseId, licenses: 1 });
 }
 
-/** One renewals cron run: 200, never cached, its four keys (07 D124). */
-export async function runRenewalsCron(baseURL: string): Promise<void> {
+/** The renewals cron's JSON (07 D124). */
+export type RenewalsCronCounts = Record<string, number>;
+
+/** One renewals cron run: 200, never cached, its seven keys (07 D124); its counts. */
+export async function runRenewalsCron(
+  baseURL: string,
+): Promise<RenewalsCronCounts> {
   const secret = process.env.CRON_SECRET;
   if (!secret) throw new Error("CRON_SECRET isn't set (.env.test)");
   const ran = await fetch(new URL(RENEWALS_CRON_PATH, baseURL), {
@@ -29,12 +34,17 @@ export async function runRenewalsCron(baseURL: string): Promise<void> {
   });
   expect(ran.status).toBe(200);
   expect(ran.headers.get("cache-control")).toBe("no-store");
-  expect(Object.keys(await ran.json()).sort()).toEqual([
+  const counts: RenewalsCronCounts = await ran.json();
+  expect(Object.keys(counts).sort()).toEqual([
+    "chargeFailures",
+    "charged",
     "emailsSent",
     "noticesQueued",
     "plansEnded",
+    "renewalsFailed",
     "renewalsOpened",
   ]);
+  return counts;
 }
 
 /** The id of the license request `requestId` issued. */
@@ -89,4 +99,37 @@ export async function renewalRecordsOf(licenseId: string): Promise<{
       reminderKeys: reminders.rows.map((r) => r.key),
     };
   });
+}
+
+/** Term `licenseId`'s renewal row (P22e): its status, whether it waits on the buyer, and the term it issued. */
+export async function renewalOf(licenseId: string): Promise<{
+  requestId: string;
+  status: string;
+  waitsOnBuyer: boolean;
+  newLicenseId: string | null;
+  newCode: string | null;
+}> {
+  const { rows } = await withTestDb((client) =>
+    client.query<{
+      id: string;
+      status: string;
+      buyer_action_at: Date | null;
+      new_id: string | null;
+      new_code: string | null;
+    }>(
+      `select r.id, r.status, r.renewal_buyer_action_at as buyer_action_at, l.id as new_id, l.code as new_code
+       from license_request r left join license l on l.license_request_id = r.id
+       where r.renews_license_id = $1`,
+      [licenseId],
+    ),
+  );
+  const [row] = rows;
+  if (!row) throw new Error(`renewalOf: no renewal row for ${licenseId}`);
+  return {
+    requestId: row.id,
+    status: row.status,
+    waitsOnBuyer: row.buyer_action_at !== null,
+    newLicenseId: row.new_id,
+    newCode: row.new_code,
+  };
 }

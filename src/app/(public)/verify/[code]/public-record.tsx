@@ -19,7 +19,7 @@ import {
 } from "@/lib/licensing/license-record";
 import { BUYER_POSTINGS_COPY } from "@/lib/postings/buyer-rows";
 import type { PublicPostingDTO } from "@/lib/postings/types";
-import { creatorUrl } from "@/lib/urls";
+import { creatorUrl, verifyPath } from "@/lib/urls";
 import { cn } from "@/lib/utils";
 import type { PublicLicenseView } from "@/server/licensing/verify";
 import { RecordFooter } from "./record-footer";
@@ -123,6 +123,14 @@ function recordFacts(view: PublicLicenseView): Fact[] {
     { label: FACTS.starts, value: formatLicenseDate(new Date(view.startsAt)) },
     { label: FACTS.ends, value: endDateText(view.endsAt) },
     { label: COPY.rights.label, value: rightsLabel(view) },
+    ...(view.renewalOfCode
+      ? [
+          {
+            label: COPY.renewalOf,
+            value: <RenewalOf code={view.renewalOfCode} />,
+          },
+        ]
+      : []),
     { label: FACTS.issued, value: formatPostDate(new Date(view.issuedAt)) },
     ...exclusionRows(view.exclusions),
     {
@@ -137,6 +145,19 @@ function recordFacts(view: PublicLicenseView): Fact[] {
       ),
     },
   ];
+}
+
+/** A renewal term's renewed code, linking to its own record (05 §4.5 callout 10 *(link proposed)*; 07 D113). */
+function RenewalOf({ code }: { code: string }) {
+  return (
+    <Link
+      href={verifyPath(code)}
+      prefetch={false}
+      className={cn(INLINE_LINK, "hit-44 tracking-code tabular-nums")}
+    >
+      {code}
+    </Link>
+  );
 }
 
 /** "Maya R. (@maya)", the handle linking to /@maya (research/license.md §6.3), as the license page links it. */

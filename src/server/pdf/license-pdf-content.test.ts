@@ -338,6 +338,32 @@ describe("licensePdfContent: variants", () => {
   });
 });
 
+describe("licensePdfContent: a renewal term (05 §9 regions 11, 12; 07 D113, D117)", () => {
+  const renewal: LicenseSnapshotV1 = {
+    ...EXCLUSIVE,
+    renewalOfCode: "CL-5RJN-3VDE",
+    issuedAt: "2027-10-15T07:34:00.000Z",
+    startsAt: "2027-10-15T14:32:00.000Z",
+    endsAt: "2028-10-15T14:32:00.000Z",
+  };
+
+  it("adds Renewal of after Rights, and starts on in the Term row when paid before it starts", () => {
+    const c = contentOf(renewal);
+    const labels = c.rows.map((row) => row.label);
+    expect(labels.indexOf("Renewal of")).toBe(labels.indexOf("Rights") + 1);
+    expect(rowOf(c, "Renewal of")).toEqual(["CL-5RJN-3VDE"]);
+    expect(rowOf(c, "Term")).toEqual([
+      "1 year: starts on 15 Oct 2027, 14:32 UTC to 15 Oct 2028, 14:32 UTC",
+    ]);
+  });
+
+  it("keeps a first term's rows and Term row as they were", () => {
+    const c = contentOf(SNAPSHOT);
+    expect(rowOf(c, "Renewal of")).toBeUndefined();
+    expect(rowOf(c, "Term")?.[0]).not.toContain("starts on");
+  });
+});
+
 describe("licensePdfContent: the summary and the footer (05 §9 regions 6, 7; Q-186)", () => {
   const c = contentOf(SNAPSHOT);
 

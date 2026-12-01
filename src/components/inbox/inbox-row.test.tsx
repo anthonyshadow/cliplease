@@ -29,6 +29,7 @@ import {
   WAITING_EXCLUSIVE_REQUEST,
   WAITING_REQUEST,
 } from "../../../tests/helpers/inbox-fixtures";
+import { BARE_DOLLAR } from "../../../tests/helpers/money";
 import { latestToast } from "../../../tests/helpers/sheet-dom";
 import { InboxList } from "./inbox-list";
 import { InboxRow } from "./inbox-row";
@@ -315,6 +316,43 @@ describe("InboxRow's exclusive tag and line (04 §11.5; 07 D111; AD-72)", () => 
     const row = rowOf(request);
     expect(within(row).queryByText("Exclusive")).toBeNull();
     expect(within(row).queryByText(/^Exclusive request/)).toBeNull();
+  });
+});
+
+describe("InboxRow's Renewed row (04 §9.11; 07 D127; P22e)", () => {
+  const renewed: CreatorRequest = {
+    ...waiting,
+    renewal: true,
+    exclusive: true,
+    status: "approved",
+    displayStatus: "approved",
+    scope: "Exclusive · Paid social ads · 1 year · Worldwide",
+    licensePriceCents: 472500,
+    amountTotalCents: 519750,
+    licenseCode: "CL-H2QW-8MZT",
+    transferStatus: "succeeded",
+    transferAmountCents: 472500,
+    transferCurrency: "cad",
+  };
+
+  it("reads {title} · Renewed · You get {price}, with its scope, the Exclusive and Approved pills, the new code, View license and Paid out", () => {
+    const { container } = inList(renewed);
+    const row = within(firstRow(container));
+    expect(
+      row.getByText("First snow · Renewed · You get CA$4,725.00"),
+    ).toBeTruthy();
+    expect(
+      row.getByText("Exclusive · Paid social ads · 1 year · Worldwide"),
+    ).toBeTruthy();
+    expect(row.getByText("Exclusive")).toBeTruthy();
+    expect(row.getByText("Approved")).toBeTruthy();
+    expect(row.getByText("CL-H2QW-8MZT")).toBeTruthy();
+    expect(
+      row.getByRole("link", { name: "View license" }).getAttribute("href"),
+    ).toBe("/dashboard/licenses");
+    expect(row.getByText("Paid out")).toBeTruthy();
+    expect(row.queryByRole("button")).toBeNull();
+    expect(firstRow(container).textContent).not.toMatch(BARE_DOLLAR);
   });
 });
 

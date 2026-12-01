@@ -21,8 +21,9 @@ import { ownedBy } from "./owned-by";
 // My licenses (S30, S31; 03 §7.11, §7.6; 07 D126): a signed-in buyer's licenses, matched by the session's email in its
 // stored form (normalizeEmail, which license_request_buyer_email_lower holds every row to) on approved requests only.
 // Never through the buyer key: this module doesn't import it (02 §9.5). Every query's error goes through
-// rethrowRedacted, since its message would carry the email (02 §9.9, 07 D47). A renewal chain (every exclusive license,
-// 07 D133) is one row: its running term, else its latest, with the chain's renewal view (07 D126, D134).
+// rethrowRedacted, since its message would carry the email (02 §9.9, 07 D47). Every term of a renewal chain (every
+// exclusive license, 07 D133) is its own row (07 D126, 05 WF-14): the chain's renewal view sits on its current term's
+// row (renewal_plan.current_license_id, 07 D134), and the running term's row names a paid upcoming next term (04 §9.37).
 
 /** 03 §7.11: the newest 100 (license_request_buyer_email_created_idx). */
 const LIST_LIMIT = 100;
@@ -41,16 +42,21 @@ export type BuyerLicenseRow = {
   startsAt: string;
   /** null = perpetual. */
   endsAt: string | null;
-  /** The chain's renewal view (02 §5.14); null for a standard license, and a plan-less pre-0005 dev one (Q-217). */
+  /**
+   * The chain's renewal view (02 §5.14) on its current term's row; null on its other terms, for a standard license, and
+   * a plan-less pre-0005 dev one (Q-217).
+   */
   renewal: RenewalView | null;
+  /** The chain's paid next term when it hasn't started, on the row of the term it renews (04 §9.37 line 4). */
+  nextTerm: { code: string; startsAt: string } | null;
 };
 
 /** A license on /licenses/[licenseId] and its two download routes: /l's shape plus its status at the request's time. */
 export type BuyerLicenseDetail = BuyerLicense & { status: RecordStatus };
 
 /**
- * The buyer's licenses, at most 100 requests: one row per renewal chain (its running term, else its latest) and one
- * per standard license; rows whose renewal needs the buyer first, then newest request first (the id breaks a tie).
+ * The buyer's licenses, at most 100 requests: one row per term (a renewal chain's every term, a standard license);
+ * rows whose renewal needs the buyer first, then newest request first (the id breaks a tie).
  */
 export async function listBuyerLicenses(
   user: Pick<SessionUser, "email">,
@@ -79,24 +85,30 @@ export async function listBuyerLicenses(
   const views = await loadRenewalViews(db, [...planIds], now).catch(
     (error: unknown) => rethrowRedacted(error, "buyers.renewals_failed"),
   );
-  // A chain's place is its newest request's; its row is the term its view shows.
-  const placed = new Set<string>();
-  const shown = rows.flatMap((row) => {
-    const planId = row.renewalPlanId;
-    if (planId === null) return [row];
-    if (placed.has(planId)) return [];
-    placed.add(planId);
-    const shownId = views.get(planId)?.licenseId;
-    return [rows.find((r) => r.licenseId === shownId) ?? row];
-  });
-  const listed = shown.map(
-    ({ revokedAt, startsAt, endsAt, renewalPlanId, ...row }) => ({
-      ...row,
-      status: recordStatus({ revokedAt, startsAt, endsAt }, now),
-      startsAt: startsAt.toISOString(),
-      endsAt: endsAt?.toISOString() ?? null,
-      renewal: renewalPlanId ? (views.get(renewalPlanId) ?? null) : null,
-    }),
+  const byId = new Map(rows.map((r) => [r.licenseId, r]));
+  const listed = rows.map(
+    ({ revokedAt, startsAt, endsAt, renewalPlanId, ...row }) => {
+      const view = renewalPlanId ? views.get(renewalPlanId) : undefined;
+      const current = view ? byId.get(view.licenseId) : undefined;
+      // The chain's current term starts later, where this one ends: the next term (T16, J9.1).
+      const next =
+        current &&
+        current.licenseId !== row.licenseId &&
+        current.startsAt > now &&
+        current.startsAt.getTime() === endsAt?.getTime()
+          ? current
+          : undefined;
+      return {
+        ...row,
+        status: recordStatus({ revokedAt, startsAt, endsAt }, now),
+        startsAt: startsAt.toISOString(),
+        endsAt: endsAt?.toISOString() ?? null,
+        renewal: view?.licenseId === row.licenseId ? view : null,
+        nextTerm: next
+          ? { code: next.code, startsAt: next.startsAt.toISOString() }
+          : null,
+      };
+    },
   );
   // Rows whose renewal needs the buyer first (04 §9.37); the sort is stable, so each group keeps its order.
   const first = (r: BuyerLicenseRow) =>

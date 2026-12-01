@@ -41,6 +41,7 @@ export type BuyerLicense = {
     | "currency"
     | "buyerEmail"
     | "termKey"
+    | "approvedAt"
   >;
   /** The revoke's buyer_refund succeeded (03 §7.6; 07 D86): its words only, never an id or amount. */
   refunded: boolean;
@@ -79,6 +80,8 @@ export async function readBuyerLicense(
         currency: licenseRequest.currency,
         buyerEmail: licenseRequest.buyerEmail,
         termKey: licenseRequest.termKey,
+        // A renewal term's payment time (07 D116): /l's "Renewal of … · paid {date}".
+        approvedAt: licenseRequest.approvedAt,
       },
       refunded: movementSucceeded("buyer_refund"),
     })

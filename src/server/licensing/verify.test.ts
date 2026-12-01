@@ -135,6 +135,7 @@ describe("getPublicLicenseView: the record (research/license.md §6.3; 01 J10.1,
       },
       exclusions: { music: true, people: false },
       exclusive: false,
+      renewalOfCode: null,
       termsVersion: "v1",
     });
   });

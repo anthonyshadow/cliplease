@@ -46,7 +46,9 @@ export type RowActionEvents = {
  * (with the 16 px seal for an approval) and its line where the actions were; "You get" stays only for an approval
  * (owner answer Q-128 a). After any result the focus moves to the row's status, which the result's line describes (05
  * §6.3). An exclusive request carries the neutral tag (04 §11.5; 07 D111) on its name line while it waits, and beside the
- * status once it has an outcome or in History; under its scope, what approving does, only while Approve is there.
+ * status once it has an outcome or in History; under its scope, what approving does, only while Approve is there. A
+ * paid renewal is History's Renewed row (04 §9.11; P22e): its scope line, "{title} · Renewed · You get {price}", the new
+ * term's code with View license, and the payout line.
  */
 export function InboxRow({
   request,
@@ -61,6 +63,7 @@ export function InboxRow({
   focusTargetId?: string;
 }) {
   const waiting = request.status === "awaiting_approval";
+  const renewed = request.renewal && request.status === "approved";
   const price = formatMoney(request.licensePriceCents, request.currency);
   const { pending, approve, decline } = useRequestActions(request);
   const [liveLine, setLiveLine] = useState<ResultLine | null>(null);
@@ -141,7 +144,7 @@ export function InboxRow({
         ) : (
           licensee
         )}
-        {waiting ? (
+        {waiting || renewed ? (
           <p className="text-callout text-ink-2 wrap-anywhere">
             {request.scope}
           </p>
@@ -160,7 +163,9 @@ export function InboxRow({
               className="mr-1 inline-block align-[-0.125em]"
             />
           ) : null}
-          {`${request.title} · ${youGet ? INBOX_COPY.youGet(price) : price}`}
+          {renewed
+            ? `${request.title} · ${INBOX_COPY.renewed} · ${INBOX_COPY.youGet(price)}`
+            : `${request.title} · ${youGet ? INBOX_COPY.youGet(price) : price}`}
         </p>
         {outcome ? null : <AutoApproveLine request={request} />}
         <RequestOutcome request={request} />

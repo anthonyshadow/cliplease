@@ -52,6 +52,8 @@ export type BuyerStatus = RequestFacts & {
  * its kind (04 §11.5).
  */
 export type CreatorRequest = RequestFacts & {
+  /** A paid renewal (origin auto_renewal or manual_renewal): History's Renewed row (04 §9.11; P22e). */
+  renewal: boolean;
   /** The premium stored at T1: ×1.00 on a standard request. */
   exclusiveMultiplierBps: number;
   /** When its license would end if approved now, for the "If you approve" line (ISO); null unless exclusive and waiting. */

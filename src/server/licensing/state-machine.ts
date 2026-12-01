@@ -827,7 +827,7 @@ export async function finishCapture(
  * The creator's pay for an approved request (07 D75, 02 §8.2 step 5): sendCreatorTransfer after the response, outside
  * the T5 transaction, run as the system on behalf of `actor` (a creator's Approve, the webhook, the cron).
  */
-function scheduleCreatorTransfer(requestId: string, actor: Actor): void {
+export function scheduleCreatorTransfer(requestId: string, actor: Actor): void {
   afterResponse(() =>
     sendCreatorTransfer(requestId, { source: transferSourceOf(actor) }),
   );

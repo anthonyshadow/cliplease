@@ -55,6 +55,21 @@ export function pmDetachKey(paymentMethodId: string): string {
   return `pm-detach:${paymentMethodId}`;
 }
 
+/** A renewal row's off-session charge (07 §9.2): `attempt` is the row's stripe_attempt of this claim. */
+export function renewalChargeKey(requestId: string, attempt: number): string {
+  return `renewal-charge:${requestId}:${attempt}`;
+}
+
+/** A renewal row's buyer-present Checkout (07 §9.2): `attempt` is the row's stripe_attempt of this claim. */
+export function renewalCheckoutKey(requestId: string, attempt: number): string {
+  return `renewal-checkout:${requestId}:${attempt}`;
+}
+
+/** A session's expiry (02 §8.5): one per session, whatever retries it. */
+export function checkoutExpireKey(sessionId: string): string {
+  return `checkout-expire:${sessionId}`;
+}
+
 /** The charge's and the creator transfer's transfer_group (separate charges and transfers, 07 D74). */
 export const transferGroupFor = (requestId: string) =>
   `license-request:${requestId}`;

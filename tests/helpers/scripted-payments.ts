@@ -18,12 +18,14 @@ import type {
   PiStatus,
   StripeCallOutcome,
 } from "../../src/server/payments/driver";
+import { renewalPaymentOf } from "../../src/server/payments/fake-card";
 import { createFakeDriver } from "../../src/server/payments/fake-driver";
 import {
   refundKey,
   transferKey,
   transferReversalKey,
 } from "../../src/server/payments/keys";
+import { txDepth } from "./tx-depth";
 
 // A payments double for [int] tests (P16b): the fake driver's answers (07 D35) unless a script says otherwise, and a log
 // of every call to any of its methods, so "asks Stripe nothing" sees them all. Tests inject it by mocking
@@ -85,6 +87,73 @@ export type PaymentScripts = {
   fetchPayoutsStatus?: Partial<PayoutsAnswer> | Error;
   /** A saved card's detach (P22c): its answer, or an Error it throws. */
   detachPaymentMethod?: StripeCallOutcome | Error;
+  /** P22e: the renewal reconcile throws (Stripe can't be asked), or a session's expiry throws. */
+  findRenewalPayments?: Error;
+  expireCheckout?: Error;
+};
+
+/**
+ * One off-session renewal charge's fate (P22e; 07 D120's faults), queued by renewalCharges(); `ok` by default. ok and
+ * succeeded_but_threw record a succeeded PaymentIntent in the renewal ledger (the latter then throws, as a lost
+ * connection); ok may lay fields over it (a mismatching payment). The failures answer their class and record nothing.
+ */
+export type RenewalChargeScript =
+  | "ok"
+  | { kind: "ok"; overrides: Partial<Authorization> }
+  | "transient"
+  | "succeeded_but_threw"
+  | { kind: "retry_later"; declineCode?: string }
+  | { kind: "needs_authentication" }
+  | {
+      kind: "needs_new_card";
+      code?: string;
+      declineCode?: string;
+      adviceCode?: string;
+    };
+
+/** A renewal call as the double saw it (P22e): its key, amount, Customer and card, and the db.transaction depth. */
+export type RenewalCall = {
+  method:
+    | "chargeRenewal"
+    | "findRenewalPayments"
+    | "createRenewalCheckout"
+    | "expireCheckout";
+  currency: Currency;
+  requestId: string | null;
+  key: string | null;
+  amountCents: number | null;
+  customerId: string | null;
+  paymentMethodId: string | null;
+  /** 0 outside any db.transaction (tx-depth.ts; 07 D24). */
+  txDepth: number;
+  /** createRenewalCheckout's whole input. */
+  input?: unknown;
+};
+
+/** A succeeded renewal payment on Stripe's side: what findRenewalPayments lists and getAuthorization reports. */
+type RenewalPaymentEntry = {
+  requestId: string;
+  currency: Currency;
+  paymentIntentId: string;
+  chargeId: string;
+  amountCents: number;
+  customerId: string | null;
+  paymentMethodId: string | null;
+  setupFutureUsage: "off_session" | null;
+  paidAt: Date;
+  overrides: Partial<Authorization>;
+};
+
+/** A renewal Checkout on Stripe's side (P22e). */
+type RenewalSession = {
+  requestId: string;
+  currency: Currency;
+  state: "open" | "complete" | "expired";
+  expiresAt: Date;
+  amountTotalCents: number;
+  customerId: string | null;
+  saveCard: boolean;
+  paymentIntentId: string | null;
 };
 
 export type ScriptedCall = {
@@ -498,6 +567,11 @@ function lostAnswer(key: string): Error {
 export function createScriptedPayments() {
   const scripts: PaymentScripts = {};
   const log: ScriptedCall[] = [];
+  /** P22e: queued renewal charge fates, succeeded renewal payments, renewal sessions and the renewal calls. */
+  const renewalChargeQueue: RenewalChargeScript[] = [];
+  const renewalPayments: RenewalPaymentEntry[] = [];
+  const renewalSessions = new Map<string, RenewalSession>();
+  const renewalCalls: RenewalCall[] = [];
   /** Each hooked method's calls (also in `log`), queued outcomes and onCall hooks, in order. */
   const calls: { [M in HookedMethod]: CallOf[M][] } = {
     capture: [],
@@ -1101,6 +1175,39 @@ export function createScriptedPayments() {
     );
   }
 
+  /** A succeeded renewal payment as getAuthorization reports it (P22e): the fake's shape, with the entry's overrides. */
+  function renewalAuthorizationOf(p: RenewalPaymentEntry): Authorization {
+    return { ...renewalPaymentOf(p), ...p.overrides };
+  }
+
+  /** Puts a succeeded renewal payment on Stripe's side: `pi_scripted_<request id>_<n>` unless named. */
+  function addRenewalPayment(
+    i: Omit<
+      RenewalPaymentEntry,
+      "paymentIntentId" | "chargeId" | "paidAt" | "overrides"
+    > & {
+      paymentIntentId?: string;
+      overrides?: Partial<Authorization>;
+    },
+  ): RenewalPaymentEntry {
+    const n =
+      renewalPayments.filter((p) => p.requestId === i.requestId).length + 1;
+    const paymentIntentId =
+      i.paymentIntentId ?? `pi_scripted_${i.requestId}_${n}`;
+    const entry: RenewalPaymentEntry = {
+      ...i,
+      paymentIntentId,
+      chargeId: `ch_scripted_${i.requestId}_${n}`,
+      paidAt: new Date(),
+      overrides: i.overrides ?? {},
+    };
+    renewalPayments.push(entry);
+    return entry;
+  }
+
+  const logRenewal = (call: Omit<RenewalCall, "txDepth">) =>
+    renewalCalls.push({ ...call, txDepth: txDepth() });
+
   /** The double on `currency`'s account; every currency shares the scripts, the PaymentIntents and the log. */
   function driverFor(currency: Currency): PaymentsDriver {
     const known = drivers.get(currency);
@@ -1179,6 +1286,23 @@ export function createScriptedPayments() {
         async (sessionId: string) => {
           const script = scripts.retrieveCheckout;
           if (script instanceof Error) throw script;
+          const session = renewalSessions.get(sessionId);
+          if (session) {
+            return {
+              sessionId,
+              requestId: session.requestId,
+              paymentIntentId: session.paymentIntentId,
+              amountTotalCents: session.amountTotalCents,
+              currency: session.currency,
+              status: session.state,
+              url:
+                session.state === "open"
+                  ? `https://checkout.scripted/${sessionId}`
+                  : null,
+              expiresAt: session.state === "open" ? session.expiresAt : null,
+              ...script,
+            };
+          }
           return { ...(await fake.retrieveCheckout(sessionId)), ...script };
         },
       ),
@@ -1201,6 +1325,16 @@ export function createScriptedPayments() {
           }
           const script = scripts.getAuthorization;
           if (script instanceof Error) throw script;
+          const renewal = renewalPayments.find(
+            (p) => p.paymentIntentId === paymentIntentId,
+          );
+          if (renewal) {
+            return {
+              ...renewalAuthorizationOf(renewal),
+              ...script,
+              ...(typeof answer === "object" ? answer : {}),
+            };
+          }
           const status = pis.get(paymentIntentId);
           return {
             ...(await fake.getAuthorization(paymentIntentId)),
@@ -1234,6 +1368,151 @@ export function createScriptedPayments() {
         const script = scripts.detachPaymentMethod;
         if (script instanceof Error) throw script;
         return script ?? fake.detachPaymentMethod(paymentMethodId, key);
+      },
+      // P22e's renewal calls: answered from the scripts, the renewal ledger and the sessions, never the fake's rows.
+      async chargeRenewal(i) {
+        logRenewal({
+          method: "chargeRenewal",
+          currency,
+          requestId: i.requestId,
+          key: i.idempotencyKey,
+          amountCents: i.amountCents,
+          customerId: i.customerId,
+          paymentMethodId: i.paymentMethodId,
+        });
+        const fate = renewalChargeQueue.shift() ?? "ok";
+        const record = (overrides: Partial<Authorization> = {}) =>
+          addRenewalPayment({
+            requestId: i.requestId,
+            currency,
+            amountCents: i.amountCents,
+            customerId: i.customerId,
+            paymentMethodId: i.paymentMethodId,
+            setupFutureUsage: null,
+            overrides,
+          });
+        const failed = (
+          kind:
+            | "needs_authentication"
+            | "needs_new_card"
+            | "retry_later"
+            | "transient",
+          codes: {
+            code?: string | null;
+            declineCode?: string | null;
+            adviceCode?: string | null;
+          },
+        ) => ({
+          ok: false as const,
+          kind,
+          code: codes.code ?? null,
+          declineCode: codes.declineCode ?? null,
+          adviceCode: codes.adviceCode ?? null,
+          paymentIntentId: null,
+        });
+        if (fate === "ok" || (typeof fate === "object" && fate.kind === "ok")) {
+          const paid = record(typeof fate === "object" ? fate.overrides : {});
+          return {
+            ok: true,
+            paymentIntentId: paid.paymentIntentId,
+            chargeId: paid.chargeId,
+          };
+        }
+        if (fate === "succeeded_but_threw") {
+          record();
+          throw new Error("scripted: the connection dropped after the charge");
+        }
+        if (fate === "transient") {
+          return failed("transient", { code: "api_connection_error" });
+        }
+        switch (fate.kind) {
+          case "retry_later":
+            return failed("retry_later", {
+              code: "card_declined",
+              declineCode: fate.declineCode ?? "insufficient_funds",
+            });
+          case "needs_authentication":
+            return failed("needs_authentication", {
+              code: "authentication_required",
+              declineCode: "authentication_required",
+            });
+          case "needs_new_card":
+            return failed("needs_new_card", {
+              code: fate.code ?? "card_declined",
+              declineCode: fate.declineCode ?? null,
+              adviceCode: fate.adviceCode ?? null,
+            });
+        }
+      },
+      async findRenewalPayments({ customerId, requestId }) {
+        logRenewal({
+          method: "findRenewalPayments",
+          currency,
+          requestId,
+          key: null,
+          amountCents: null,
+          customerId,
+          paymentMethodId: null,
+        });
+        if (scripts.findRenewalPayments) throw scripts.findRenewalPayments;
+        return renewalPayments
+          .filter((p) => p.requestId === requestId && p.currency === currency)
+          .map((p) => {
+            const a = renewalAuthorizationOf(p);
+            return {
+              paymentIntentId: p.paymentIntentId,
+              status: a.status,
+              amountCents: a.amountCents,
+              currency: a.currency,
+              chargeId: a.chargeId,
+            };
+          });
+      },
+      async createRenewalCheckout(i) {
+        logRenewal({
+          method: "createRenewalCheckout",
+          currency,
+          requestId: i.requestId,
+          key: i.idempotencyKey,
+          amountCents: i.licensePriceCents + i.platformFeeCents,
+          customerId: i.customerId,
+          paymentMethodId: null,
+          input: i,
+        });
+        const n =
+          [...renewalSessions.values()].filter(
+            (s) => s.requestId === i.requestId,
+          ).length + 1;
+        const sessionId = `cs_scripted_${i.requestId}_${n}`;
+        renewalSessions.set(sessionId, {
+          requestId: i.requestId,
+          currency,
+          state: "open",
+          expiresAt: i.expiresAt,
+          amountTotalCents: i.licensePriceCents + i.platformFeeCents,
+          customerId: i.customerId,
+          saveCard: i.saveCard,
+          paymentIntentId: null,
+        });
+        return { sessionId, url: `https://checkout.scripted/${sessionId}` };
+      },
+      async expireCheckout(sessionId, key) {
+        logRenewal({
+          method: "expireCheckout",
+          currency,
+          requestId: renewalSessions.get(sessionId)?.requestId ?? null,
+          key,
+          amountCents: null,
+          customerId: null,
+          paymentMethodId: null,
+        });
+        if (scripts.expireCheckout) throw scripts.expireCheckout;
+        const session = renewalSessions.get(sessionId);
+        if (!session) return fake.expireCheckout(sessionId, key);
+        if (session.state === "complete")
+          return { ok: true, status: "complete" };
+        session.state = "expired";
+        return { ok: true, status: "expired" };
       },
     };
     drivers.set(currency, driver);
@@ -1315,6 +1594,9 @@ export function createScriptedPayments() {
     if (authorizationAnswers.length > 0) {
       unused.push(`authorizations: ${authorizationAnswers.length} unused`);
     }
+    if (renewalChargeQueue.length > 0) {
+      unused.push(`renewalCharges: ${renewalChargeQueue.length} unused`);
+    }
     for (const method of HOOKED) {
       for (const hook of hooks[method]) {
         if (hook.times !== undefined && hook.left > 0) {
@@ -1363,6 +1645,64 @@ export function createScriptedPayments() {
       Object.assign(scripts, next);
     },
     next,
+    /** P22e: queues the next chargeRenewal fates, one per call; `ok` when none is left. */
+    renewalCharges(...fates: RenewalChargeScript[]) {
+      renewalChargeQueue.push(...fates);
+    },
+    /** P22e: every renewal call, with its key, amount, Customer, card and db.transaction depth. */
+    renewalCalls: (method?: RenewalCall["method"]) =>
+      renewalCalls.filter((c) => method === undefined || c.method === method),
+    /** P22e: the succeeded renewal payments on Stripe's side, for a request. */
+    renewalPaymentsOf: (requestId: string) =>
+      renewalPayments.filter((p) => p.requestId === requestId),
+    /**
+     * P22e: puts a succeeded renewal payment on Stripe's side with no charge call (a duplicate, a late payment, a
+     * mismatching one); returns its PaymentIntent id.
+     */
+    addRenewalPayment: (i: {
+      requestId: string;
+      amountCents: number;
+      customerId: string | null;
+      currency?: Currency;
+      paymentMethodId?: string | null;
+      overrides?: Partial<Authorization>;
+    }) =>
+      addRenewalPayment({
+        requestId: i.requestId,
+        currency: i.currency ?? "cad",
+        amountCents: i.amountCents,
+        customerId: i.customerId,
+        paymentMethodId: i.paymentMethodId ?? null,
+        setupFutureUsage: null,
+        overrides: i.overrides,
+      }).paymentIntentId,
+    /**
+     * P22e: the buyer pays renewal session `sessionId` (a recovery Checkout): a succeeded payment on its Customer with a
+     * card saved for later (`pm_fake_<request id>` unless named), at `paidAt` (now unless given), the session complete.
+     * Returns the PaymentIntent id.
+     */
+    completeRenewalSession(
+      sessionId: string,
+      paymentMethodId?: string,
+      paidAt?: Date,
+    ) {
+      const session = renewalSessions.get(sessionId);
+      if (!session) throw new Error(`completeRenewalSession: no ${sessionId}`);
+      const paid = addRenewalPayment({
+        requestId: session.requestId,
+        currency: session.currency,
+        amountCents: session.amountTotalCents,
+        customerId: session.customerId,
+        paymentMethodId: paymentMethodId ?? `pm_fake_${session.requestId}`,
+        setupFutureUsage: session.saveCard ? "off_session" : null,
+        overrides: paidAt ? { authorizedAt: paidAt } : undefined,
+      });
+      session.state = "complete";
+      session.paymentIntentId = paid.paymentIntentId;
+      return paid.paymentIntentId;
+    },
+    /** P22e: a renewal session's state on Stripe's side. */
+    renewalSession: (sessionId: string) => renewalSessions.get(sessionId),
     /** Queues the next getAuthorization answers, one per call. */
     authorizations(...answers: AuthorizationAnswer[]) {
       authorizationAnswers.push(...answers);

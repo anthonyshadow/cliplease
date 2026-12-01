@@ -92,6 +92,9 @@ export type LicensePdfContent = {
 
 type HeaderLabel = (typeof LICENSE_V1_HEADER)[number][0];
 
+/** The Term row's word for a renewal term that starts after it was issued (05 §9 region 12). */
+const STARTS_ON = "starts on";
+
 function headerTemplate(label: HeaderLabel): string {
   const row = LICENSE_V1_HEADER.find(([name]) => name === label);
   if (!row) throw new Error(`License v1: no header row ${label}`);
@@ -178,13 +181,14 @@ function postingLines(s: LicenseSnapshotV1): PdfLine[] {
 }
 
 /**
- * The label column (05 §9 regions 4, 8–10): the header's rows, Rights after Territory, then the postings. "Renewal of
- * {code}" (region 11) comes with renewal terms (P22e).
+ * The label column (05 §9 regions 4, 8–12): the header's rows (`term` the Term row's text), Rights after Territory,
+ * "Renewal of {code}" for a renewal term (07 D113), then the postings.
  */
 function headerRows(
   s: LicenseSnapshotV1,
   value: (label: HeaderLabel) => string,
   licensor: PdfLine[],
+  term: string,
 ): PdfRow[] {
   const row = (label: HeaderLabel): PdfRow => ({
     label,
@@ -196,12 +200,20 @@ function headerRows(
     row("Licensee"),
     row("Video"),
     row("Use"),
-    row("Term"),
+    { label: "Term", lines: [{ text: term }] },
     row("Territory"),
     {
       label: LICENSE_RECORD_COPY.rights.label,
       lines: [{ text: rightsLabel(s) }],
     },
+    ...(s.renewalOfCode
+      ? [
+          {
+            label: LICENSE_RECORD_COPY.renewalOf,
+            lines: [{ text: s.renewalOfCode }],
+          },
+        ]
+      : []),
     // The Paid row's two sentences, the currency line on its own (05 §9 region 9; 07 D98).
     {
       label: "Paid",
@@ -255,6 +267,18 @@ function recordWords(
   const values = licenseValues(s, facts, line1);
   const fill = (text: string) => fillLicenseV1(text, values);
   const value = (label: HeaderLabel) => fill(headerTemplate(label));
+  // A renewal term paid before it starts reads "starts on" (05 §9 region 12; 07 D117), from the snapshot alone, so every
+  // render of it stays the same file (01 J9.2).
+  const startsLater =
+    s.renewalOfCode !== null && Date.parse(s.startsAt) > Date.parse(s.issuedAt);
+  const term = startsLater
+    ? fill(
+        headerTemplate("Term").replace(
+          "{start_date}",
+          `${STARTS_ON} {start_date}`,
+        ),
+      )
+    : value("Term");
   // 07 D43, D70 (05 §9 region 4): the lg badge's lines, then its explainer; no other licensor line (07 D93).
   const licensor: PdfLine[] = [
     { text: value("Licensor") },
@@ -273,7 +297,7 @@ function recordWords(
     codeLabel: "License code" satisfies HeaderLabel,
     code: s.code,
     verifyUrl: facts.verifyUrl,
-    rows: headerRows(s, value, licensor),
+    rows: headerRows(s, value, licensor, term),
     officialRecord: `Official record: ${value("Official record")}`,
     summary: {
       heading: summary.heading,

@@ -1,20 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { formatEmailDateTime } from "@/lib/format";
+import type { PaymentFailureVariant } from "@/lib/renewals/charge-rules";
 import {
   RENEWAL_REMINDER_MODES,
   type RenewalReminderMode,
 } from "@/lib/renewals/reminders";
 import {
   renewalLockedSubject,
+  renewalPaymentFailedSubject,
   renewalReminderSubject,
+  renewalSucceededSubject,
 } from "@/server/email/subjects";
 import { BARE_DOLLAR } from "../../tests/helpers/money";
 import { AGREED_PRICE } from "../../tests/helpers/renewal-view-fixtures";
 import type { RenewalFactsData } from "./components/renewal-facts";
 import { renderEmail } from "./render";
-import { cardLabel, type RenewalEmailData } from "./renewal-copy";
+import { cardEnding, cardLabel, type RenewalEmailData } from "./renewal-copy";
 import { RenewalLocked } from "./renewal-locked";
+import { RenewalPaymentFailed } from "./renewal-payment-failed";
 import { RenewalReminder } from "./renewal-reminder";
+import { type RenewalReceipt, RenewalSucceeded } from "./renewal-succeeded";
 
 // renewal-locked and renewal-reminder with RenewalFacts (07 D123, D133–D135; 04 §9.37; 05 §8, owner answer Q-226): the
 // worked example, a 1-year term ending (and renewing) Sat 20 Nov 2027 15:00 UTC, charged at 06:30 UTC that day. The
@@ -128,7 +133,88 @@ describe("renewal-reminder: the three modes (05 §8; 07 D133, D135)", () => {
     );
     expect(cardLabel({ brand: "wat", last4: "1111" })).toBe("card •••• 1111");
     expect(cardLabel(null)).toBe("card");
+    expect(cardEnding({ brand: "visa", last4: "4242" })).toBe(
+      "Visa ending 4242",
+    );
+    expect(cardEnding({ brand: "wat", last4: "1111" })).toBe(
+      "card ending 1111",
+    );
+    expect(cardEnding(null)).toBe("card");
   });
+});
+
+describe("renewal-succeeded (07 D123, D133; 05 §8; owner answer Q-230)", () => {
+  const receipt = (over: Partial<RenewalReceipt> = {}): RenewalReceipt => ({
+    code: "CL-H2QW-8MZT",
+    paid: AGREED_PRICE,
+    startsAt: "20 Nov 2027, 15:00 UTC",
+    endsAt: "20 Nov 2028, 15:00 UTC",
+    endDay: "20 Nov 2028",
+    lockLine: null,
+    url: "http://localhost:3100/l/BUYER-KEY",
+    ...over,
+  });
+  const succeeded = (r: RenewalReceipt = receipt()) =>
+    renderEmail(<RenewalSucceeded receipt={r} next={data()} />);
+
+  it("names the new term in its subject; the charge, its card, the new term, the currency, the next renewal and Get file and license", async () => {
+    expect(renewalSucceededSubject("CL-H2QW-8MZT", "20 Nov 2028")).toBe(
+      "Renewed: your license CL-H2QW-8MZT runs until 20 Nov 2028",
+    );
+    const { html, text } = await succeeded();
+    expect(text).toContain(
+      `We charged ${BREAKDOWN} to your Visa •••• 4242. Your new term runs from 20 Nov 2027, 15:00 UTC to 20 Nov 2028, 15:00 UTC.`,
+    );
+    expect(text).toContain("Amounts in Canadian dollars (CAD).");
+    expect(text).toContain("Get file and license");
+    expect(html).toContain("http://localhost:3100/l/BUYER-KEY");
+    expect(html).toContain("CL-7K3M-9QXA · Caught a wave");
+    expect(text).not.toContain("is locked at");
+    expect(visible(html)).not.toMatch(BARE_DOLLAR);
+  });
+
+  it("a 30-day term's receipt carries its lock line (07 D133)", async () => {
+    const line =
+      "Your renewal price for Sat 20 Nov 2027, 10:00 AM EST (15:00 UTC) is locked at CA$5,197.50.";
+    const { text } = await succeeded(receipt({ lockLine: line }));
+    expect(text).toContain(line);
+  });
+});
+
+describe("renewal-payment-failed: its four variants (07 D136; 05 §8; owner answer Q-230)", () => {
+  const failed = (variant: PaymentFailureVariant) =>
+    renderEmail(<RenewalPaymentFailed data={data()} variant={variant} />);
+  const DATE = "Sat 20 Nov 2027, 10:00 AM EST (15:00 UTC)";
+
+  it.each<[PaymentFailureVariant, string]>([
+    ["soft", "We couldn't charge CA$5,197.50 to your Visa ending 4242."],
+    [
+      "needs_authentication",
+      "We couldn't charge CA$5,197.50 for your renewal of “Caught a wave”. Your bank asked you to confirm this payment.",
+    ],
+    ["new_card", "This card can't be charged. Pay with another card."],
+    [
+      "confirm",
+      `Your renewal wasn't charged automatically. Pay CA$5,197.50 by ${DATE} to keep your license.`,
+    ],
+  ])(
+    "%s: its first line, Pay now to the license in My licenses, RenewalFacts, never a retry promise",
+    async (variant, first) => {
+      expect(renewalPaymentFailedSubject()).toBe(
+        "Your renewal payment didn't go through",
+      );
+      const { html, text } = await failed(variant);
+      expect(text).toContain(first);
+      const payBy = `Pay by ${DATE} to keep your license without a break.`;
+      if (variant === "confirm") expect(text).not.toContain(payBy);
+      else expect(text).toContain(payBy);
+      expect(text).toContain("Pay now");
+      expect(html).toContain(MANAGE_URL);
+      expect(html).toContain("CL-7K3M-9QXA · Caught a wave");
+      expect(text).not.toMatch(/try (again|your card)/i);
+      expect(visible(html)).not.toMatch(BARE_DOLLAR);
+    },
+  );
 });
 
 describe("RenewalFacts (04 §9.37)", () => {

@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   cancelKey,
   captureKey,
+  checkoutExpireKey,
   checkoutSessionKey,
   pmDetachKey,
   refundKey,
+  renewalChargeKey,
+  renewalCheckoutKey,
   stripeCancelReason,
   transferGroupFor,
   transferKey,
@@ -35,6 +38,14 @@ describe("payment keys (07 §2.4, D74)", () => {
     // A new claim, a new key: never the transfer's.
     expect(refundKey(ID, 2)).not.toBe(refundKey(ID, 1));
     expect(transferReversalKey(ID, 1)).not.toBe(transferKey(ID, 1));
+  });
+
+  it("keys a renewal's charge and Checkout by row and attempt, and a session's expiry by the session (07 §9.2, 02 §8.5)", () => {
+    expect(renewalChargeKey(ID, 1)).toBe(`renewal-charge:${ID}:1`);
+    expect(renewalCheckoutKey(ID, 2)).toBe(`renewal-checkout:${ID}:2`);
+    expect(checkoutExpireKey("cs_fake_x_r2")).toBe(
+      "checkout-expire:cs_fake_x_r2",
+    );
   });
 
   it("keys a saved card's detach by the card alone (07 §9.2)", () => {

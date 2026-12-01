@@ -108,19 +108,22 @@ function DownloadFailedLine() {
  * PDF** (secondary); expired, "Expired. Only the license PDF stays available." and the PDF as the primary (07 D16); an
  * upcoming term, the PDF alone as the primary (the original needs a valid license, 03 §5.3, 07 D117). A revoked
  * license shows none: the page says why instead. `failed`: a route sent the buyer back (`?download=failed`),
- * so DownloadFailedLine sits under the buttons until a plain click on either starts the next try.
+ * so DownloadFailedLine sits under the buttons until a plain click on either starts the next try. `secondary`: another
+ * control is the page's primary (05 WF-15), so neither download is.
  */
 export function LicenseDownloads({
   status,
   original,
   pdfHref,
   failed: sentBack,
+  secondary = false,
 }: {
   status: "valid" | "upcoming" | "expired";
   /** The original's route, its type as the label names it ("MP4") and its size. */
   original: { href: string; type: string; bytes: number };
   pdfHref: string;
   failed: boolean;
+  secondary?: boolean;
 }) {
   const [failed, setFailed] = useState(sentBack);
   const retry = () => setFailed(false);
@@ -134,7 +137,7 @@ export function LicenseDownloads({
             original.type,
             formatBytes(original.bytes),
           )}
-          variant="primary"
+          variant={secondary ? "secondary" : "primary"}
           onPress={retry}
         />
       ) : status === "expired" ? (
@@ -143,7 +146,7 @@ export function LicenseDownloads({
       <DownloadLink
         href={pdfHref}
         label={COPY.downloadPdf}
-        variant={valid ? "secondary" : "primary"}
+        variant={valid || secondary ? "secondary" : "primary"}
         onPress={retry}
       />
       {failed ? <DownloadFailedLine /> : null}

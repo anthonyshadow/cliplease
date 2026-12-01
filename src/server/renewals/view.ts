@@ -44,19 +44,6 @@ type Term = {
 
 const iso = (d: Date | null) => d?.toISOString() ?? null;
 
-/** The chain's running term at `now`, else its latest (by start). */
-function currentTerm(terms: readonly Term[], now: Date): Term | null {
-  const running = terms.find(
-    (t) => t.startsAt <= now && (t.endsAt === null || now < t.endsAt),
-  );
-  if (running) return running;
-  return terms.reduce<Term | null>(
-    (latest, t) =>
-      latest === null || t.startsAt > latest.startsAt ? t : latest,
-    null,
-  );
-}
-
 const PROPOSAL_COLUMNS = {
   planId: renewalPriceProposal.renewalPlanId,
   status: renewalPriceProposal.status,
@@ -79,6 +66,7 @@ export async function loadRenewalViews(
     .select({
       id: renewalPlan.id,
       videoId: renewalPlan.videoId,
+      currentLicenseId: renewalPlan.currentLicenseId,
       status: renewalPlan.status,
       autoRenew: renewalPlan.autoRenew,
       autoRenewOffReason: renewalPlan.autoRenewOffReason,
@@ -122,6 +110,11 @@ export async function loadRenewalViews(
         and(
           inArray(license.videoId, videoIds),
           inArray(license.renewalPlanId, ids),
+          // Each chain's current term only: the view follows it (T5, T16 move it).
+          inArray(
+            license.id,
+            plans.map((p) => p.currentLicenseId),
+          ),
         ),
       ),
     q
@@ -134,6 +127,7 @@ export async function loadRenewalViews(
         platformFeeCents: licenseRequest.platformFeeCents,
         totalCents: licenseRequest.amountTotalCents,
         renewalBuyerActionAt: licenseRequest.renewalBuyerActionAt,
+        renewalNextAttemptAt: licenseRequest.renewalNextAttemptAt,
         renewalLastDeclineCode: licenseRequest.renewalLastDeclineCode,
       })
       .from(licenseRequest)
@@ -180,11 +174,12 @@ export async function loadRenewalViews(
         ),
       ),
   ]);
-  const termsOf = Map.groupBy(
+  const termOf = new Map(
     terms.flatMap((t) =>
-      isOneOf(TERM_KEYS, t.termKey) ? [{ ...t, termKey: t.termKey }] : [],
+      isOneOf(TERM_KEYS, t.termKey)
+        ? [[t.licenseId, { ...t, termKey: t.termKey }] as const]
+        : [],
     ),
-    (t) => t.planId,
   );
   // At most one of each per plan: license_request_open_renewal_uidx, renewal_price_proposal_open_uidx and
   // renewal_reservation_video_active_uidx. The declined increases come newest first.
@@ -199,7 +194,8 @@ export async function loadRenewalViews(
   const declinedOf = firstOf(declined);
   const reservationOf = firstOf(reservations);
   for (const plan of plans) {
-    const term = currentTerm(termsOf.get(plan.id) ?? [], now);
+    // The chain's state follows its current term (T5, T16 move it): after a renewal, the paid upcoming term.
+    const term = termOf.get(plan.currentLicenseId);
     if (!term) continue;
     const openRow = openRowOf.get(plan.id) ?? null;
     const openProposal = openOf.get(plan.id) ?? null;
@@ -260,6 +256,7 @@ export async function loadRenewalViews(
       reservationEndsAt: iso(reservation?.endsAt ?? null),
       revokedAt: iso(term.revokedAt),
       renewalLastDeclineCode: openRow?.renewalLastDeclineCode ?? null,
+      renewalNextAttemptAt: iso(openRow?.renewalNextAttemptAt ?? null),
       creatorHandle: plan.creatorHandle,
     });
   }
@@ -302,6 +299,7 @@ export function nonRenewableView(
     reservationEndsAt: null,
     revokedAt: iso(term.revokedAt),
     renewalLastDeclineCode: null,
+    renewalNextAttemptAt: null,
     creatorHandle: term.creatorHandle,
   };
 }

@@ -170,6 +170,7 @@ function rowOf(l: Issued["license"], status: BuyerLicenseRow["status"]) {
           renewalDate: l.endsAt?.toISOString(),
         })
       : null,
+    nextTerm: null,
   };
 }
 

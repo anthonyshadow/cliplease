@@ -63,6 +63,7 @@ const CREATOR_KEYS = [
   "licensePriceCents",
   "licenseeName",
   "posterUrl",
+  "renewal",
   "scope",
   "slug",
   "status",

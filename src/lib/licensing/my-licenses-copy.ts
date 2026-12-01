@@ -19,6 +19,9 @@ export const MY_LICENSES_COPY = {
   /** A row's dates, formatPostDate each (UTC). */
   dates: (start: string, end: string) => `${start} – ${end} (UTC)`,
   perpetual: (start: string) => `From ${start} · No end date`,
+  /** The running term's line when its chain's next term is paid and upcoming (04 §9.37 line 4, §11.11). */
+  nextTerm: (code: string, startDate: string) =>
+    `Next term ${code} starts on ${startDate}.`,
   /** The detail's BackLink. */
   back: "My licenses",
   /** /l's link to the license in My licenses (Q-193). */

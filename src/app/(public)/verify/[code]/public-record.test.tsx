@@ -53,6 +53,7 @@ const VIEW: PublicLicenseView = {
   },
   exclusions: { music: false, people: false },
   exclusive: false,
+  renewalOfCode: null,
   termsVersion: "v1",
 };
 
@@ -193,5 +194,34 @@ describe("PublicRecord (05 §4.5)", () => {
       BADGE_COPY.verifiedExplainer,
       BADGE_COPY.postingsExplainer,
     ]);
+  });
+
+  it("shows an upcoming renewal term: «Upcoming», Starts on, Exclusive until and Renewal of linking to its record, no amount (07 D113, D117)", () => {
+    const { container } = render(
+      <PublicRecord
+        view={{
+          ...VIEW,
+          status: "upcoming",
+          sentence: "Starts on 15 Oct 2027, 14:32 UTC.",
+          startsAt: "2027-10-15T14:32:00.000Z",
+          endsAt: "2028-10-15T14:32:00.000Z",
+          exclusive: true,
+          renewalOfCode: "CL-5RJN-3VDE",
+        }}
+        domain={DOMAIN}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Upcoming" }),
+    ).toBeTruthy();
+    expect(container.textContent).toContain(
+      "Starts on 15 Oct 2027, 14:32 UTC.",
+    );
+    expect(container.textContent).toContain("Exclusive until");
+    expect(screen.getByText("Renewal of")).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "CL-5RJN-3VDE" }).getAttribute("href"),
+    ).toBe("/verify/CL-5RJN-3VDE");
+    expect(container.textContent).not.toMatch(/CA\$|(^|[^A-Z])\$\d/);
   });
 });

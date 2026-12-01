@@ -1,15 +1,21 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache } from "react";
-import { RenewalPanel } from "@/components/buyer/renewal-panel";
+import {
+  type RenewalCheckoutLine,
+  RenewalPanel,
+} from "@/components/buyer/renewal-panel";
 import {
   LICENSE_FACTS_CARD,
   LicenseFacts,
 } from "@/components/cleared/license-facts";
 import { LicenseFiles } from "@/components/cleared/license-files";
+import { AutoRefresh } from "@/components/layout/auto-refresh";
 import { CopyLinkField } from "@/components/ui/copy-link-field";
 import { StatusPill } from "@/components/ui/status-pill";
+import { ToastOnMount } from "@/components/ui/toast";
 import { BackLink } from "@/components/videos/back-link";
+import { formatLicenseDate, formatMoney } from "@/lib/format";
 import { INBOX_COPY } from "@/lib/licensing/inbox";
 import {
   isDownloadFailed,
@@ -17,6 +23,8 @@ import {
   licenseStatusPill,
 } from "@/lib/licensing/license-record";
 import { PRIVATE_PAGE } from "@/lib/private-page";
+import { renewalCheckoutReturn } from "@/lib/renewals/checkout-return";
+import { RENEWAL_COPY, renewalHasPrimary } from "@/lib/renewals/display";
 import { originalExtension } from "@/lib/upload/limits";
 import {
   myLicenseDownloadPath,
@@ -28,8 +36,13 @@ import { getSessionUser, requireUser } from "@/server/auth/session";
 import { getBuyerLicense } from "@/server/buyers/queries";
 import { env } from "@/server/env";
 import { afterResponse } from "@/server/licensing/effects";
+import {
+  type RenewalReturn,
+  reconcileRenewalCheckoutReturn,
+} from "@/server/renewals/checkout";
 import { runRenewalStepsForPlan } from "@/server/renewals/cron";
 import { licenseRenewalView } from "@/server/renewals/view";
+import { payRenewalNow } from "./actions";
 
 const COPY = LICENSE_RECORD_COPY.myLicenses;
 const BUYER = LICENSE_RECORD_COPY.buyer;
@@ -55,11 +68,34 @@ export async function generateMetadata({
 }
 
 /**
+ * A Checkout return's reconcile can record the renewal and send the creator's transfer after the response (07 D75):
+ * every route that can send one stops within 60 s, inside the transfer claim's 2-minute lease (P19b).
+ */
+export const maxDuration = 60;
+
+/** The panel's line for a Checkout return (04 §11.11): checking, paid, canceled, or none. */
+function checkoutLine(
+  returned: RenewalReturn | null,
+  canceled: boolean,
+): RenewalCheckoutLine | null {
+  if (returned?.state === "pending") return { kind: "checking" };
+  if (returned?.state === "paid") {
+    const startDate = formatLicenseDate(returned.startsAt);
+    return {
+      kind: "paid",
+      message: RENEWAL_COPY.checkoutReturn.paid(startDate),
+    };
+  }
+  return canceled ? { kind: "canceled" } : null;
+}
+
+/**
  * S31 `/licenses/[licenseId]` (05 §4.10 callouts 1–3 and 8; 04 §9.37; 07 D16, D98, D113, D126), in the (buyer) layout's
  * one centered column: ‹ My licenses; the title, "@{handle} · {code}", the status pill and «Exclusive» or "Standard";
  * the license's facts as /l prints them; its files through the session routes, with /l's gates and failed line (owner
- * answer Q-185); "Anyone can check this license:" with the public record's link. The read-only RenewalPanel sits
- * between the facts and the files: a chain's state, or «Doesn't renew» for a standard license (P22b; 07 D133). Signed
+ * answer Q-185); "Anyone can check this license:" with the public record's link. The RenewalPanel sits between the
+ * facts and the files: a chain's state, or «Doesn't renew» for a standard license (P22b; 07 D133), with Pay now in
+ * payment_needed and a Checkout return's line (`?session_id=` reconciled first; `?checkout=canceled`; P22e). Signed
  * out → the sign-in; another email's, an unknown or a malformed id → the generic 404, never a 403. No loading.tsx: a
  * streamed route answers 200, and these 404s must be real (owner answer Q-110 a, as /l).
  */
@@ -75,7 +111,23 @@ export default async function MyLicensePage({
   const { snapshot } = license;
   const pill = licenseStatusPill(status);
   const query = await searchParams;
+  // Stripe's return first (07 D120): a paid renewal shows in the view below.
+  const { sessionId, canceled } = renewalCheckoutReturn(query);
+  const returned =
+    sessionId && license.renewalPlanId
+      ? await reconcileRenewalCheckoutReturn(license.renewalPlanId, sessionId)
+      : null;
+  const checkout = checkoutLine(returned, canceled);
   const renewal = await licenseRenewalView(found, new Date());
+  // Pay now, decided once (05 WF-15: the page's one primary while it shows): hidden while a return is checked.
+  const price = renewal.lockedPrice;
+  const payNow =
+    price && renewalHasPrimary(renewal) && checkout?.kind !== "checking"
+      ? {
+          action: payRenewalNow.bind(null, license.id),
+          total: formatMoney(price.totalCents, price.currency),
+        }
+      : null;
   // The chain's renewal steps after the response (07 D124): the lock, a due reminder, an ending, never a charge. This
   // view may be one step behind; a reload shows the result.
   const { planId } = renewal;
@@ -109,7 +161,17 @@ export default async function MyLicensePage({
           amountTotalCents={request.amountTotalCents}
         />
       </div>
-      <RenewalPanel mode="account" view={renewal} />
+      {/* "Checking your payment…": every 3 s for 30 s, as /r (05 §4.10 callout 19). */}
+      {checkout?.kind === "checking" ? <AutoRefresh burst /> : null}
+      {checkout?.kind === "paid" ? (
+        <ToastOnMount message={checkout.message} />
+      ) : null}
+      <RenewalPanel
+        mode="account"
+        view={renewal}
+        payNow={payNow}
+        checkout={checkout}
+      />
       <LicenseFiles
         status={status}
         revokedAt={license.revokedAt}
@@ -125,6 +187,7 @@ export default async function MyLicensePage({
         }}
         pdfHref={myLicenseDownloadPath(license.id, "pdf")}
         failed={isDownloadFailed(query)}
+        secondary={payNow !== null}
       />
       <div className="flex flex-col gap-2">
         <p className="text-callout text-ink">{BUYER.verifyLead}</p>

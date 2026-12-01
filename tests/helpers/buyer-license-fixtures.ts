@@ -50,6 +50,7 @@ export function buyerLicenseDetail(
       currency: "cad",
       buyerEmail: BUYER.email,
       termKey: "y1",
+      approvedAt: new Date(FIRST_SNOW.startsAt),
     },
     refunded,
     status,

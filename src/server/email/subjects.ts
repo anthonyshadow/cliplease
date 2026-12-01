@@ -28,3 +28,10 @@ export const renewalReminderSubject = (
   mode: RenewalReminderMode,
   date: string,
 ): string => RENEWAL_EMAIL_COPY.reminder.subject[mode](date);
+
+/** renewal-succeeded: "Renewed: your license CL-… runs until 20 Nov 2028" (05 §8, owner answer Q-230). */
+export const renewalSucceededSubject = RENEWAL_EMAIL_COPY.succeeded.subject;
+
+/** renewal-payment-failed: "Your renewal payment didn't go through" (07 D136; 05 §8). */
+export const renewalPaymentFailedSubject = (): string =>
+  RENEWAL_EMAIL_COPY.paymentFailed.subject;

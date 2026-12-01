@@ -31,6 +31,7 @@ export const WAITING_REQUEST: CreatorRequest = {
   createdAt: "2026-10-27T19:10:00.000Z",
   exclusive: false,
   autoRenewOptIn: false,
+  renewal: false,
   exclusiveMultiplierBps: 10000,
   approveEndsAt: null,
   transferStatus: null,

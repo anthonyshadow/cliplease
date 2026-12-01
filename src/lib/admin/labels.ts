@@ -36,6 +36,12 @@ export const ADMIN_EVENT_FLAGS = [
   "license.refund_failed",
   "license.reversal_failed",
   "renewal_plan.pm_detach_failed",
+  // P22e (07 D120, D136): a renewal that failed, money that moved too late or twice, a missed run, a changed card.
+  "renewal.charge_failed",
+  "renewal.money_moved_late",
+  "renewal.duplicate_payment",
+  "renewal.not_attempted",
+  "renewal_plan.card_reconfirm_required",
 ] as const;
 
 /** Whether Events shows audit action `action` flagged (red, a warning icon and "Flagged" for screen readers). */

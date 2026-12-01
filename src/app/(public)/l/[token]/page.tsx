@@ -72,6 +72,7 @@ export default async function LicenseDeliveryPage({
       }}
       territoryCode={request.territoryCode}
       amountTotalCents={request.amountTotalCents}
+      approvedAt={request.approvedAt}
       maskedEmail={maskEmail(request.buyerEmail)}
       links={{
         original: licenseDownloadPath(token, "original"),

@@ -13,6 +13,7 @@ import { myLicensePath } from "@/lib/urls";
 import type { BuyerLicenseRow as BuyerLicenseRowData } from "@/server/buyers/queries";
 
 const COPY = LICENSE_RECORD_COPY.myLicenses;
+const upcoming = licenseStatusPill("upcoming");
 
 /**
  * Line 3 (04 §9.37, §11.11), each day formatPostDate's UTC day (AD-64): "15 Oct 2026 – 15 Oct 2027 (UTC)", Perpetual
@@ -38,8 +39,10 @@ function datesText({
  * lines at most) with the status pill on the right; line 2 "@{handle} · {code}" and «Exclusive» or "Standard"; line 3
  * the UTC days; line 4, a renewal chain's only (every exclusive license, 07 D133): the status line (the renewal date,
  * the term's end, beside the auto-renewal status, 07 D134), then the renewal pill and its sentence when the sentence
- * adds to the line (Q-218). Its name is "{title}, {code}, {status}{, renewal state}" (04 §9.37), lines 2–4 its
- * description. The divider above every row after the first is inset 16 px.
+ * adds to the line (Q-218), on the chain's current term's row; the running term's row instead names a paid upcoming
+ * next term: the neutral «Upcoming» pill and "Next term {code} starts on {date}." (P22e). Its name is "{title}, {code},
+ * {status}{, renewal state}" (04 §9.37), lines 2–4 its description. The divider above every row after the first is
+ * inset 16 px.
  */
 export function BuyerLicenseRow({ license }: { license: BuyerLicenseRowData }) {
   const pill = licenseStatusPill(license.status);
@@ -86,6 +89,19 @@ export function BuyerLicenseRow({ license }: { license: BuyerLicenseRowData }) {
               )}
             </p>
             <p>{datesText(license)}</p>
+            {license.nextTerm ? (
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ink">
+                <StatusPill tone={upcoming.tone} dot={upcoming.dot}>
+                  {upcoming.label}
+                </StatusPill>
+                <span>
+                  {COPY.nextTerm(
+                    license.nextTerm.code,
+                    formatPostDate(new Date(license.nextTerm.startsAt)),
+                  )}
+                </span>
+              </p>
+            ) : null}
             {renewal ? (
               <div className="flex flex-col gap-1 text-ink">
                 {renewal.statusLine ? <p>{renewal.statusLine}</p> : null}

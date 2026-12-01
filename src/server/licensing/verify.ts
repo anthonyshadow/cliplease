@@ -48,6 +48,8 @@ export type PublicLicenseView = {
   };
   exclusions: { music: boolean; people: boolean };
   exclusive: boolean;
+  /** A renewal term's renewed code ("Renewal of", 07 D113); null for a first term. */
+  renewalOfCode: string | null;
   termsVersion: "v1";
 };
 
@@ -113,6 +115,7 @@ export async function getPublicLicenseView(
     },
     exclusions: { music: s.exclusions.music, people: s.exclusions.people },
     exclusive: s.exclusive,
+    renewalOfCode: s.renewalOfCode,
     termsVersion: s.termsVersion,
   };
 }

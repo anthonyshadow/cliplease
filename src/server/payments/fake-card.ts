@@ -1,9 +1,18 @@
 import "server-only";
-import type { LicenseRequestOrigin } from "@/lib/domain/values";
+import type { Currency, LicenseRequestOrigin } from "@/lib/domain/values";
 import type { Authorization } from "./driver";
+import { transferGroupFor } from "./keys";
 
-// The fake driver's saved card (07 D35, D115): derived from the request row, never stored. Pure, so the unit tests cover
-// both shapes without a database.
+// The fake driver's saved card (07 D35, D115) and its renewal payments (P22e): derived from the request row, never
+// stored. Pure, so the unit tests cover them without a database; the scripted double builds its renewal payments here too.
+
+/** The fake's card: a Visa ending 4242 that expires 12/2030. */
+export const FAKE_CARD = {
+  brand: "visa",
+  last4: "4242",
+  expMonth: 12,
+  expYear: 2030,
+} as const;
 
 export type SavedCardFields = Pick<
   Authorization,
@@ -33,6 +42,47 @@ export function savedCardOf(row: {
     customerId: `cus_fake_${row.id}`,
     paymentMethodId: `pm_fake_${row.id}`,
     setupFutureUsage: "off_session",
-    card: { brand: "visa", last4: "4242", expMonth: 12, expYear: 2030 },
+    card: FAKE_CARD,
+  };
+}
+
+/**
+ * A renewal row's PaymentIntent as Stripe reports it (02 §5.8 "Renewal parity"): succeeded, captured automatically, a
+ * platform charge on this currency's account (no destination, no application fee) with the row's metadata and transfer
+ * group, paid at `paidAt` with the fake's card.
+ */
+export function renewalPaymentOf(i: {
+  paymentIntentId: string;
+  chargeId: string;
+  requestId: string;
+  amountCents: number;
+  currency: Currency;
+  paidAt: Date;
+  customerId: string | null;
+  paymentMethodId: string | null;
+  setupFutureUsage: "off_session" | null;
+}): Authorization {
+  return {
+    paymentIntentId: i.paymentIntentId,
+    status: "succeeded",
+    amountCents: i.amountCents,
+    currency: i.currency,
+    applicationFeeCents: null,
+    destination: null,
+    transferGroup: transferGroupFor(i.requestId),
+    onBehalfOf: null,
+    chargeId: i.chargeId,
+    riskLevel: "normal",
+    amountRefundedCents: 0,
+    refundId: null,
+    captureMethod: "automatic",
+    metadataRequestId: i.requestId,
+    authorizedAt: i.paidAt,
+    captureBefore: null,
+    requestId: i.requestId,
+    customerId: i.customerId,
+    paymentMethodId: i.paymentMethodId,
+    setupFutureUsage: i.setupFutureUsage,
+    card: FAKE_CARD,
   };
 }

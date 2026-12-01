@@ -1,7 +1,12 @@
 import "server-only";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { db } from "@/db/client";
-import { creatorProfile, licenseRequest, moneyMovement } from "@/db/schema";
+import {
+  creatorProfile,
+  licenseRequest,
+  moneyMovement,
+  renewalPlan,
+} from "@/db/schema";
 import type { Currency, MoneyMovementKind } from "@/lib/domain/values";
 import { DAY_MS } from "@/lib/time";
 import { isUuid } from "@/lib/validation/uuid";
@@ -11,19 +16,29 @@ import type {
   PaymentsDriver,
   PiStatus,
 } from "./driver";
-import { savedCardOf } from "./fake-card";
+import { renewalPaymentOf, savedCardOf } from "./fake-card";
 import { transferGroupFor } from "./keys";
 
 /** A card hold lasts 7 days (07 D35). */
 const HOLD_MS = 7 * DAY_MS;
 
-const FAKE_ID = /^(cs|pi|pm)_fake_(.+)$/;
+/** A fake id: the kind, the request id and, for a renewal Checkout, `_r<attempt>`. */
+const FAKE_ID = /^(cs|pi|pm)_fake_(.+?)(?:_r(\d+))?$/;
 
-/** The request behind a fake id (`cs_fake_<id>`, `pi_fake_<id>`, `pm_fake_<id>`); anything else throws before any query. */
+/**
+ * The request behind a fake id (`cs_fake_<id>`, a renewal's `cs_fake_<id>_r<attempt>`, `pi_fake_<id>`, `pm_fake_<id>`);
+ * anything else throws before any query.
+ */
 function requestIdOf(kind: "cs" | "pi" | "pm", fakeId: string): string {
   const match = FAKE_ID.exec(fakeId);
   const requestId = match?.[2];
-  if (match?.[1] !== kind || !requestId || !isUuid(requestId)) {
+  const renewalSession = match?.[3] !== undefined;
+  if (
+    match?.[1] !== kind ||
+    !requestId ||
+    !isUuid(requestId) ||
+    (renewalSession && kind !== "cs")
+  ) {
     throw new Error(`fake driver: unknown ${kind}_fake id`);
   }
   return requestId;
@@ -44,8 +59,15 @@ async function requestRow(requestId: string, currency: Currency) {
       authorizedAt: licenseRequest.authorizedAt,
       origin: licenseRequest.origin,
       autoRenewOptIn: licenseRequest.autoRenewOptIn,
+      sessionId: licenseRequest.stripeCheckoutSessionId,
+      checkoutExpiresAt: licenseRequest.checkoutExpiresAt,
+      expiresAt: licenseRequest.expiresAt,
+      // A renewal row's chain (null for a checkout row): its Customer and saved card.
+      planFirstRequestId: renewalPlan.firstLicenseRequestId,
+      planPaymentMethodId: renewalPlan.stripePaymentMethodId,
     })
     .from(licenseRequest)
+    .leftJoin(renewalPlan, eq(renewalPlan.id, licenseRequest.renewalPlanId))
     .where(eq(licenseRequest.id, requestId));
   if (!row) throw new Error("fake driver: unknown request");
   if (row.currency !== currency) {
@@ -143,8 +165,49 @@ function piStatusOf(row: RequestRow): PiStatus {
     case "renewal_pending":
     case "renewal_canceled":
     case "renewal_failed":
-      throw new Error("fake driver: renewal payments arrive in P22e");
+      throw new Error(
+        "fake driver: a renewal row's payment is renewalAuthorization's",
+      );
   }
+}
+
+/**
+ * A renewal row's PaymentIntent `pi_fake_<id>` (02 §5.8 "Renewal parity"): always succeeded (the fake's charges never
+ * fail; only the reconcile, findRenewalPayments, says whether a row was paid), captured automatically, on the chain's
+ * Customer `cus_fake_<firstRequestId>`. A buyer-present payment (the row holds a session) saved its own card
+ * `pm_fake_<id>` for later; an off-session one used the plan's.
+ */
+function renewalAuthorization(
+  paymentIntentId: string,
+  row: RequestRow,
+): Authorization {
+  const buyerPresent = row.sessionId !== null;
+  return renewalPaymentOf({
+    paymentIntentId,
+    chargeId: `ch_fake_${row.id}`,
+    requestId: row.id,
+    amountCents: row.amountTotalCents,
+    currency: row.currency,
+    // The payment time: the stored one once paid, else now (the charge just happened).
+    paidAt: row.authorizedAt ?? new Date(),
+    customerId: row.planFirstRequestId
+      ? `cus_fake_${row.planFirstRequestId}`
+      : null,
+    paymentMethodId: buyerPresent
+      ? `pm_fake_${row.id}`
+      : row.planPaymentMethodId,
+    setupFutureUsage: buyerPresent ? "off_session" : null,
+  });
+}
+
+/** A renewal Checkout's state (02 §5.8): paid with this session, still open with it, else expired. */
+function renewalSessionStatus(
+  row: RequestRow,
+  sessionId: string,
+): "open" | "complete" | "expired" {
+  if (row.sessionId !== sessionId) return "expired";
+  if (row.status === "approved") return "complete";
+  return row.status === "renewal_pending" ? "open" : "expired";
 }
 
 /**
@@ -204,9 +267,11 @@ export function createFakeDriver({
     },
     async retrieveCheckout(sessionId) {
       const row = await requestRow(requestIdOf("cs", sessionId), currency);
+      const renewal = row.origin !== "checkout";
       // A stored PaymentIntent means the session completed, whatever happened next (02 §8.1).
-      const status =
-        row.status === "checkout_pending"
+      const status = renewal
+        ? renewalSessionStatus(row, sessionId)
+        : row.status === "checkout_pending"
           ? "open"
           : row.paymentIntentId
             ? "complete"
@@ -219,6 +284,13 @@ export function createFakeDriver({
         currency: row.currency,
         status,
         url: status === "open" ? checkoutUrl(row.id) : null,
+        // A renewal Checkout lasts until the row's deadline at most; a checkout row's until its own expiry.
+        expiresAt:
+          status !== "open"
+            ? null
+            : renewal
+              ? row.expiresAt
+              : row.checkoutExpiresAt,
       };
     },
     async getAuthorization(paymentIntentId): Promise<Authorization> {
@@ -226,6 +298,9 @@ export function createFakeDriver({
         requestIdOf("pi", paymentIntentId),
         currency,
       );
+      if (row.origin !== "checkout") {
+        return renewalAuthorization(paymentIntentId, row);
+      }
       const status = piStatusOf(row);
       const refunded = await returned(row.id, "buyer_refund", "re_fake_");
       const authorizedAt =
@@ -291,6 +366,43 @@ export function createFakeDriver({
       // Stateless: a detach always succeeds, a second one too (Stripe's already-detached is ok, 07 D125).
       requestIdOf("pm", paymentMethodId);
       return { ok: true };
+    },
+    async chargeRenewal({ requestId }) {
+      // Every call succeeds (02 §5.8); faults live only in the [int] scripted double.
+      await requestRow(requestId, currency);
+      return {
+        ok: true,
+        paymentIntentId: `pi_fake_${requestId}`,
+        chargeId: `ch_fake_${requestId}`,
+      };
+    },
+    async findRenewalPayments({ requestId }) {
+      // Derived from the row: a paid renewal row's PaymentIntent, never one for an unpaid row.
+      const row = await requestRow(requestId, currency);
+      if (row.origin === "checkout" || row.status !== "approved") return [];
+      return [
+        {
+          paymentIntentId: row.paymentIntentId ?? `pi_fake_${row.id}`,
+          status: "succeeded",
+          amountCents: row.amountTotalCents,
+          currency: row.currency,
+          chargeId: `ch_fake_${row.id}`,
+        },
+      ];
+    },
+    async createRenewalCheckout(i) {
+      await requestRow(i.requestId, currency);
+      // The attempt is the key's last segment: `renewal-checkout:<id>:<attempt>`.
+      const attempt = i.idempotencyKey.split(":").at(-1);
+      return {
+        sessionId: `cs_fake_${i.requestId}_r${attempt}`,
+        url: checkoutUrl(i.requestId),
+      };
+    },
+    async expireCheckout(sessionId) {
+      const row = await requestRow(requestIdOf("cs", sessionId), currency);
+      const complete = row.status === "approved" && row.sessionId === sessionId;
+      return { ok: true, status: complete ? "complete" : "expired" };
     },
     async parseWebhook() {
       // Webhooks come only from Stripe; the fake never accepts one (02 §5.8).

@@ -23,6 +23,7 @@ const ROW: BuyerLicenseRowData = {
   startsAt: FIRST_SNOW.startsAt,
   endsAt: FIRST_SNOW.endsAt,
   renewal: null,
+  nextTerm: null,
 };
 
 const row = (over: Partial<BuyerLicenseRowData> = {}) =>
@@ -162,5 +163,34 @@ describe("BuyerLicenseRow (04 §9.37; 05 §4.9)", () => {
     row({ status: "upcoming" });
     expect(link().textContent).toContain("Starts on 15 Oct 2026");
     expect(screen.getByText("Upcoming")).toBeTruthy();
+  });
+
+  it("names a paid upcoming next term on the running term's row, with the hollow Upcoming pill (P22e)", () => {
+    row({
+      exclusive: true,
+      nextTerm: { code: "CL-5RJN-3VDE", startsAt: "2027-10-15T14:32:00.000Z" },
+    });
+    expect(
+      screen.getByRole("link", {
+        name: "First snow, CL-7K3M-9QXA, Valid",
+        description: /Next term CL-5RJN-3VDE starts on 15 Oct 2027\./,
+      }),
+    ).toBe(link());
+    const pill = screen.getByText("Upcoming");
+    expect(pill.className).not.toContain("bg-cleared");
+    expect(link().textContent).not.toMatch(BARE_DOLLAR);
+  });
+
+  it("gives an upcoming renewal term its own row: «Upcoming», Starts on, and the chain's Line 4 (P22e)", () => {
+    row({
+      exclusive: true,
+      status: "upcoming",
+      startsAt: "2027-10-15T14:32:00.000Z",
+      endsAt: "2028-10-15T14:32:00.000Z",
+      renewal: renewalView({ autoRenew: true, displayState: "auto_renew_on" }),
+    });
+    expect(link().textContent).toContain("Starts on 15 Oct 2027");
+    expect(link().textContent).toContain("Auto-renewal on");
+    expect(link().textContent).not.toContain("Next term");
   });
 });

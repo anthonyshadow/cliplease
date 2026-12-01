@@ -78,6 +78,8 @@ export type CreatorLicense = {
   scope: string;
   /** license.created_at (= issued_at), ISO 8601. */
   issuedAt: string;
+  /** license.starts_at, ISO 8601: an upcoming term's "Starts on {date}" (07 D117). */
+  startsAt: string;
   licensePriceCents: number;
   currency: Currency;
   /** The revoke's buyer_refund succeeded, for «Revoked · refunded» (01 J9.8). */
@@ -130,6 +132,7 @@ export async function listCreatorLicenses(
       planAutoRenew: renewalPlan.autoRenew,
       openRenewalOrigin: openRenewal.origin,
       openRenewalBuyerActionAt: openRenewal.renewalBuyerActionAt,
+      openRenewalLastDeclineCode: openRenewal.renewalLastDeclineCode,
       reservationEndsAt: renewalReservation.endsAt,
     })
     .from(license)
@@ -180,6 +183,7 @@ export async function listCreatorLicenses(
     title: r.title,
     scope: scopeLabel(r),
     issuedAt: r.createdAt.toISOString(),
+    startsAt: r.startsAt.toISOString(),
     licensePriceCents: r.licensePriceCents,
     currency: r.currency,
     refunded: r.refunded,
@@ -205,6 +209,7 @@ function renewalOf(
     planAutoRenew: boolean | null;
     openRenewalOrigin: LicenseRequestOrigin | null;
     openRenewalBuyerActionAt: Date | null;
+    openRenewalLastDeclineCode: string | null;
     reservationEndsAt: Date | null;
   },
   now: Date,
@@ -229,6 +234,7 @@ function renewalOf(
       ? {
           origin: r.openRenewalOrigin,
           renewalBuyerActionAt: r.openRenewalBuyerActionAt,
+          renewalLastDeclineCode: r.openRenewalLastDeclineCode,
         }
       : null,
     openProposal: null,

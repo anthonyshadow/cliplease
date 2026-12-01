@@ -295,3 +295,68 @@ export async function clearPlanCard(
       ),
     );
 }
+
+/**
+ * The plan's card as a payment or the network changed it (07 D115, D120), in the caller's transaction under the plan
+ * lock: a new saved card's id and display facts (`card`, a recovery or manual Checkout that saved one; or the network's
+ * update of the same card), and `reconfirmRequiredAt` (now, when the brand changed; null once the buyer paid present).
+ * The Customer never changes.
+ */
+export async function updatePlanCard(
+  tx: Tx,
+  planId: string,
+  i: {
+    card?: {
+      paymentMethodId: string;
+      brand: string;
+      last4: string;
+      expMonth: number;
+      expYear: number;
+    };
+    reconfirmRequiredAt?: Date | null;
+  },
+): Promise<void> {
+  await tx
+    .update(renewalPlan)
+    .set({
+      ...(i.card && {
+        stripePaymentMethodId: i.card.paymentMethodId,
+        cardBrand: i.card.brand,
+        cardLast4: i.card.last4,
+        cardExpMonth: i.card.expMonth,
+        cardExpYear: i.card.expYear,
+      }),
+      cardReconfirmRequiredAt: i.reconfirmRequiredAt,
+    })
+    .where(eq(renewalPlan.id, planId));
+}
+
+/**
+ * Turns the plan's auto-renewal off for `reason` as the system's or the buyer's `actor` (03 T18's payment_failed /
+ * creator_unavailable; P22g's turning off and its system reasons), in the caller's transaction: only while it is on, the
+ * status untouched; audits `renewal_plan.auto_renew_off` with the reason. Returns whether it changed.
+ */
+export async function turnAutoRenewOff(
+  tx: Tx,
+  planId: string,
+  reason: AutoRenewOffReason,
+  actor: Actor,
+): Promise<boolean> {
+  const [row] = await tx
+    .update(renewalPlan)
+    .set({
+      autoRenew: false,
+      autoRenewOffReason: reason,
+      autoRenewChangedAt: sql`now()`,
+    })
+    .where(and(eq(renewalPlan.id, planId), eq(renewalPlan.autoRenew, true)))
+    .returning({ id: renewalPlan.id });
+  if (!row) return false;
+  await writeAudit(tx, actor, {
+    action: "renewal_plan.auto_renew_off",
+    entityType: "renewal_plan",
+    entityId: planId,
+    data: { reason },
+  });
+  return true;
+}

@@ -15,7 +15,9 @@ import { createConsoleDriver } from "./drivers/console";
 import { composeLicenseApprovedEmail } from "./license-emails";
 import {
   composeRenewalLockedEmail,
+  composeRenewalPaymentFailedEmail,
   composeRenewalReminderEmail,
+  composeRenewalSucceededEmail,
 } from "./renewal-emails";
 import { composeRequestEmail } from "./request-emails";
 import { signInCodeSubject } from "./subjects";
@@ -304,6 +306,14 @@ async function compose(row: EmailLog): Promise<Message | null> {
     }
     case "renewal-reminder": {
       const email = await composeRenewalReminderEmail(db, row.entityId);
+      return email && { template, ...email };
+    }
+    case "renewal-payment-failed": {
+      const email = await composeRenewalPaymentFailedEmail(db, row.entityId);
+      return email && { template, ...email };
+    }
+    case "renewal-succeeded": {
+      const email = await composeRenewalSucceededEmail(db, row.entityId);
       return email && { template, ...email };
     }
     default:
