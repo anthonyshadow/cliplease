@@ -76,7 +76,11 @@ function renewalOf(f: LicenseEmailFacts): LicenseApprovedProps["renewal"] {
   if (!isOneOf(RENEWABLE_TERM_KEYS, termKey) || endsAt === null) {
     throw new Error("license-approved: an auto-renewing chain without a term");
   }
-  const { lockAt } = renewalSchedule({ startsAt: f.startsAt, endsAt, termKey });
+  const { lockedFromStart } = renewalSchedule({
+    startsAt: f.startsAt,
+    endsAt,
+    termKey,
+  });
   return {
     autoRenew: true,
     // The plan's agreed price, as /l and My licenses show it (renewal view's agreedPrice).
@@ -84,7 +88,7 @@ function renewalOf(f: LicenseEmailFacts): LicenseApprovedProps["renewal"] {
     termKey,
     endsAt,
     timeZone: f.buyerTimeZone,
-    lockedFromStart: lockAt.getTime() <= f.startsAt.getTime(),
+    lockedFromStart,
     manageUrl: `${env.APP_URL}${myLicensePath(f.licenseId)}`,
     termsUrl: `${env.APP_URL}${renewalTermsPath}`,
   };

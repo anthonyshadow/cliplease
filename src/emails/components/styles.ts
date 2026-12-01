@@ -6,6 +6,8 @@ const FONT =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 const INK = "#111111";
 const INK_2 = "#616161";
+const HAIRLINE = "#E5E5E5";
+const LINK = "#0060DF";
 
 export const body = {
   backgroundColor: "#FFFFFF",
@@ -37,7 +39,7 @@ export const footnote = {
   color: INK_2,
   margin: 0,
 };
-export const hairline = { borderColor: "#E5E5E5", margin: "24px 0" };
+export const hairline = { borderColor: HAIRLINE, margin: "24px 0" };
 /** An ink pill 44 px tall: 12 px above and below a 20 px line. */
 export const button = {
   backgroundColor: INK,
@@ -49,4 +51,37 @@ export const button = {
   padding: "12px 24px",
   textDecoration: "none",
 };
-export const link = { color: "#0060DF", wordBreak: "break-all" as const };
+export const link = { color: LINK, wordBreak: "break-all" as const };
+
+/** RenewalFacts (04 §9.37): label ink-2 13 px, value ink 15 px, rows divided by the hairline. */
+export const factsTable = {
+  width: "100%",
+  borderCollapse: "collapse" as const,
+  margin: "16px 0 0",
+  borderTop: `1px solid ${HAIRLINE}`,
+};
+export const factRow = { borderBottom: `1px solid ${HAIRLINE}` };
+export const factLabel = {
+  ...footnote,
+  padding: "10px 12px 10px 0",
+  verticalAlign: "top" as const,
+  width: "34%",
+};
+export const factValue = {
+  color: INK,
+  fontSize: "15px",
+  lineHeight: "20px",
+  padding: "10px 0",
+  verticalAlign: "top" as const,
+};
+/** The block's manage link: underlined link blue, a 44 px tap target (12 px above and below a 20 px line). */
+export const factLink = {
+  color: LINK,
+  // React Email's Link sets text-decoration-line: none; both properties override it for every client.
+  textDecorationLine: "underline",
+  textDecoration: "underline",
+  display: "inline-block",
+  fontSize: "15px",
+  lineHeight: "20px",
+  padding: "12px 0",
+};

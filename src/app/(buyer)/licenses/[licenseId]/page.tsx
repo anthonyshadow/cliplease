@@ -27,6 +27,8 @@ import {
 import { getSessionUser, requireUser } from "@/server/auth/session";
 import { getBuyerLicense } from "@/server/buyers/queries";
 import { env } from "@/server/env";
+import { afterResponse } from "@/server/licensing/effects";
+import { runRenewalStepsForPlan } from "@/server/renewals/cron";
 import { licenseRenewalView } from "@/server/renewals/view";
 
 const COPY = LICENSE_RECORD_COPY.myLicenses;
@@ -74,6 +76,10 @@ export default async function MyLicensePage({
   const pill = licenseStatusPill(status);
   const query = await searchParams;
   const renewal = await licenseRenewalView(found, new Date());
+  // The chain's renewal steps after the response (07 D124): the lock, a due reminder, an ending, never a charge. This
+  // view may be one step behind; a reload shows the result.
+  const { planId } = renewal;
+  if (planId) afterResponse(() => runRenewalStepsForPlan(planId));
   return (
     <>
       <BackLink href={myLicensesPath}>{COPY.back}</BackLink>

@@ -560,7 +560,8 @@ describe("T5: approval turns auto-renewal on with the saved card (07 D114, D115,
       "We email you 7 days and 48 hours before each renewal.",
     );
     expect(sent.text).toMatch(
-      /Your renewal price for .+ \(\d{2}:\d{2} UTC\) is locked at CA\$2,598\.75\./,
+      // The UTC date joins the time when the buyer's local day differs (formatEmailDateTime): evenings in the Americas.
+      /Your renewal price for .+ \((?:[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}, )?\d{2}:\d{2} UTC\) is locked at CA\$2,598\.75\./,
     );
   });
 

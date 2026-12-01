@@ -321,6 +321,16 @@ export async function videoRow(id: string): Promise<Video> {
   return row;
 }
 
+/** The renewal plan's row as stored, failing the test when there is none. */
+export async function planRow(id: string): Promise<RenewalPlan> {
+  const [row] = await db
+    .select()
+    .from(renewalPlan)
+    .where(eq(renewalPlan.id, id));
+  if (!row) throw new Error("no plan");
+  return row;
+}
+
 /** The license request's row as stored, failing the test when there is none. */
 export async function requestRow(id: string): Promise<LicenseRequest> {
   const [row] = await db

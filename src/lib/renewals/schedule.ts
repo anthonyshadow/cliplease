@@ -19,6 +19,8 @@ import {
 export type RenewalSchedule = {
   /** The price locks: max(startsAt, endsAt − 45 days), so a 30-day term is locked from its start. */
   lockAt: Date;
+  /** lockAt ≤ startsAt (a 30-day term): no renewal-locked; the term's issuing email carries the lock line (07 D133). */
+  lockedFromStart: boolean;
   /** = renewalChargeSlot(endsAt): the charge, in the renewal date's run. */
   dueAt: Date;
   /** No off-session attempt from here on. */
@@ -64,6 +66,24 @@ export function reminderDueAtsFor(
   return { d30: at("d30"), d7: at("d7"), h48: at("h48") };
 }
 
+/**
+ * A term's reminder slots (RENEWAL_REMINDER_SLOTS_BY_TERM, longest first), each `target` minus its offset, without a
+ * slot due before the term's start (07 D135).
+ */
+export function termReminderDueAts(
+  target: Date,
+  startsAt: Date,
+  termKey: RenewableTermKey,
+): Partial<Record<RenewalReminderSlot, Date>> {
+  const all = reminderDueAtsFor(target);
+  const start = timeOf(startsAt, "startsAt");
+  const due: Partial<Record<RenewalReminderSlot, Date>> = {};
+  for (const slot of RENEWAL_REMINDER_SLOTS_BY_TERM[termKey]) {
+    if (all[slot].getTime() >= start) due[slot] = all[slot];
+  }
+  return due;
+}
+
 /** The schedule of one term of a renewal chain (02 §5.13, 07 §10.3's worked timelines). */
 export function renewalSchedule(t: {
   startsAt: Date;
@@ -73,19 +93,14 @@ export function renewalSchedule(t: {
   const startsAt = timeOf(t.startsAt, "startsAt");
   const endsAt = timeOf(t.endsAt, "endsAt");
   const dueAt = renewalChargeSlot(t.endsAt);
-  const all = reminderDueAtsFor(dueAt);
-  const reminderDueAt: Partial<Record<RenewalReminderSlot, Date>> = {};
-  for (const slot of RENEWAL_REMINDER_SLOTS_BY_TERM[t.termKey]) {
-    if (all[slot].getTime() >= startsAt) reminderDueAt[slot] = all[slot];
-  }
+  const lockAt = Math.max(startsAt, endsAt - RENEWAL_PRICE_LOCK_DAYS * DAY_MS);
   return {
-    lockAt: new Date(
-      Math.max(startsAt, endsAt - RENEWAL_PRICE_LOCK_DAYS * DAY_MS),
-    ),
+    lockAt: new Date(lockAt),
+    lockedFromStart: lockAt <= startsAt,
     dueAt,
     cutoffAt: new Date(endsAt - RENEWAL_CHARGE_CUTOFF_MINUTES * MINUTE_MS),
     deadlineAt: new Date(endsAt),
-    reminderDueAt,
+    reminderDueAt: termReminderDueAts(dueAt, t.startsAt, t.termKey),
     reservationEndsAt: new Date(endsAt + RENEWAL_RESERVATION_DAYS * DAY_MS),
   };
 }

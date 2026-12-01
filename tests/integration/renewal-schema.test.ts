@@ -10,12 +10,7 @@ import {
   renewalPriceProposal,
   renewalReservation,
 } from "../../src/db/schema";
-import type {
-  License,
-  LicenseRequest,
-  RenewalPlan,
-  Video,
-} from "../../src/db/schema/types";
+import type { License, LicenseRequest, Video } from "../../src/db/schema/types";
 import { REQUEST_EMAIL_COPY } from "../../src/emails/request-copy";
 import { computeEndsAt } from "../../src/lib/licensing/ends-at";
 import { LicenseSnapshotV1Schema } from "../../src/lib/licensing/snapshot";
@@ -50,6 +45,7 @@ import {
   insertRenewalPriceProposal,
   insertRenewalRequest,
   insertRenewalReservation,
+  planRow,
   RENEWAL_AMOUNTS,
   randomHex,
   requestRow,
@@ -105,15 +101,6 @@ async function freshChain(
 ) {
   return insertRenewalChain(await freshVideo(), term, overrides);
 }
-
-const planRow = async (id: string): Promise<RenewalPlan> => {
-  const [row] = await db
-    .select()
-    .from(renewalPlan)
-    .where(eq(renewalPlan.id, id));
-  if (!row) throw new Error("no plan");
-  return row;
-};
 
 const plansStartedBy = (requestId: string) =>
   db

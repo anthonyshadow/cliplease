@@ -136,6 +136,23 @@ describe("BuyerLicenseRow (04 §9.37; 05 §4.9)", () => {
     expect(link().textContent).not.toMatch(/4242|Visa/);
   });
 
+  it("adds the lock line once the price locked, and none before (owner answer Q-227)", () => {
+    const opted = renewalView({
+      autoRenew: true,
+      displayState: "auto_renew_on",
+    });
+    row({ exclusive: true, renewal: opted });
+    expect(link().textContent).not.toContain("Price locked");
+    cleanup();
+    row({
+      exclusive: true,
+      renewal: { ...opted, lockedPrice: opted.agreedPrice },
+    });
+    expect(
+      screen.getByText("Price locked: CA$5,197.50, renews on 20 Nov 2027."),
+    ).toBeTruthy();
+  });
+
   it("gives a standard license no Line 4", () => {
     row();
     expect(link().textContent).not.toMatch(/renew/i);

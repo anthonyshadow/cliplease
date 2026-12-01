@@ -128,6 +128,11 @@ export async function loadRenewalViews(
       .select({
         planId: licenseRequest.renewalPlanId,
         origin: licenseRequest.origin,
+        renewsLicenseId: licenseRequest.renewsLicenseId,
+        currency: licenseRequest.currency,
+        licensePriceCents: licenseRequest.licensePriceCents,
+        platformFeeCents: licenseRequest.platformFeeCents,
+        totalCents: licenseRequest.amountTotalCents,
         renewalBuyerActionAt: licenseRequest.renewalBuyerActionAt,
         renewalLastDeclineCode: licenseRequest.renewalLastDeclineCode,
       })
@@ -237,6 +242,16 @@ export async function loadRenewalViews(
       autoRenewChangedAt: iso(plan.autoRenewChangedAt),
       agreedPrice: currentRenewalPrice(plan, null, null),
       currentPrice,
+      lockedPrice:
+        openRow?.origin === "auto_renewal" &&
+        openRow.renewsLicenseId === term.licenseId
+          ? {
+              currency: openRow.currency,
+              licensePriceCents: openRow.licensePriceCents,
+              platformFeeCents: openRow.platformFeeCents,
+              totalCents: openRow.totalCents,
+            }
+          : null,
       // An open increase is what currentRenewalPrice offers (07 D138).
       pendingChange:
         openProposal && isOpenIncrease(openProposal)
@@ -282,6 +297,7 @@ export function nonRenewableView(
     autoRenewChangedAt: null,
     agreedPrice: null,
     currentPrice: null,
+    lockedPrice: null,
     pendingChange: null,
     reservationEndsAt: null,
     revokedAt: iso(term.revokedAt),

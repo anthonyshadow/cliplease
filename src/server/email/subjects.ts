@@ -1,6 +1,8 @@
 import "server-only";
+import { RENEWAL_EMAIL_COPY } from "@/emails/renewal-copy";
 import { REQUEST_EMAIL_COPY } from "@/emails/request-copy";
 import { APP_NAME } from "@/lib/app-name";
+import type { RenewalReminderMode } from "@/lib/renewals/reminders";
 
 // Email subjects (05 §8), built from APP_NAME. A subject never contains a sign-in code, token or link (07 D34).
 export const signInCodeSubject = (): string => `Your ${APP_NAME} sign-in code`;
@@ -17,3 +19,12 @@ export const licenseApprovedSubject = REQUEST_EMAIL_COPY.approvedSubject;
 /** request-declined: "Not approved: you weren't charged", whatever the reason. */
 export const requestDeclinedSubject = (): string =>
   REQUEST_EMAIL_COPY.declinedSubject;
+
+/** renewal-locked: "Your renewal price is locked: CA$5,197.50 on 20 Nov 2027" (07 D123). */
+export const renewalLockedSubject = RENEWAL_EMAIL_COPY.locked.subject;
+
+/** renewal-reminder, by mode: "Your license renews on 20 Nov 2027" (05 §8, owner answer Q-226). */
+export const renewalReminderSubject = (
+  mode: RenewalReminderMode,
+  date: string,
+): string => RENEWAL_EMAIL_COPY.reminder.subject[mode](date);

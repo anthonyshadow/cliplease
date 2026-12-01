@@ -44,6 +44,14 @@ bunx tsx scripts/dev-shift-license.ts <licenseId> --ends-in 44d
 
 Development and test only: it refuses any other `APP_ENV` (exit 1). `--ends-in` takes whole days or hours, `44d`, `3h` or `-1d` (a term that ended a day ago). It moves the license so it ends that long from now, and by the same offset every other term of its renewal chain, the license snapshot's start and end (so `/l`, the PDF and `/verify` agree), the chain's open renewal row (an automatic one is charged at the new renewal date's slot), its open price proposals, its active reservation and the renewal emails about them. It never touches consent records, checkout requests, money movements or another chain, and calls no cron route. It prints one JSON line of counts, `{"licenseId":…,"shiftedMs":…,"licenses":…,"renewalRows":…,"proposals":…,"reservations":…,"emails":…}`. `NODE_ENV=test bunx tsx scripts/dev-shift-license.ts …` targets the test database.
 
+Then run the renewals cron (07 D124), which locks the renewal price 45 days before the end (a 30-day term from its start), queues the reminders that are due and ends chains that ran out without auto-renewal:
+
+```bash
+curl -i -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/renewals
+```
+
+It answers `{"renewalsOpened":…,"noticesQueued":…,"plansEnded":…,"emailsSent":…}`; a second call right after answers all zeros. Opening the license in My licenses (`/licenses/<licenseId>`) runs the same steps for that chain after the page answers (never a charge), so a reload shows what changed. A walk through the schedule: `--ends-in 44d` (the price locks: `renewal-locked` in the console), `--ends-in 30d`, `8d` and `2d` (the three reminders), `-1d` on a chain whose auto-renewal is off (it ends).
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

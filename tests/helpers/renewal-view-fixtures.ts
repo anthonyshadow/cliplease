@@ -29,6 +29,7 @@ export const renewalView = (over: Partial<RenewalView> = {}): RenewalView => ({
   autoRenewChangedAt: null,
   agreedPrice: AGREED_PRICE,
   currentPrice: AGREED_PRICE,
+  lockedPrice: null,
   pendingChange: null,
   reservationEndsAt: null,
   revokedAt: null,

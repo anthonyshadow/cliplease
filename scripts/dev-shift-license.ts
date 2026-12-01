@@ -1,9 +1,9 @@
 // The renewal dev clock (02 §8.7 "Dev clock"; 07 D124, D134): moves a license's term so it ends `--ends-in` from now,
 // with its chain's later and earlier terms, open renewal row, open proposals, active reservation and renewal notices by
 // the same offset (scripts/lib/shift-license.ts), and prints one JSON line of counts. Development and test only; it
-// calls no cron route (P22d adds the renewals call). tsx runs this file as CommonJS: no top-level await. Env is loaded
-// first and the database client, which validates the environment (src/server/env.ts), is imported dynamically after
-// the APP_ENV check. It never prints a secret, a URL or an email.
+// calls no cron route: the renewals cron is curled after it (the README). tsx runs this file as CommonJS: no top-level
+// await. Env is loaded first and the database client, which validates the environment (src/server/env.ts), is imported
+// dynamically after the APP_ENV check. It never prints a secret, a URL or an email.
 import { loadEnvConfig } from "@next/env";
 import { z } from "zod";
 import { parseEndsIn, shiftLicense, shiftRefusal } from "./lib/shift-license";

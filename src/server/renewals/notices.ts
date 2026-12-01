@@ -1,0 +1,141 @@
+import "server-only";
+import { and, asc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { db } from "@/db/client";
+import { license, licenseRequest, renewalPlan } from "@/db/schema";
+import { isOneOf, RENEWABLE_TERM_KEYS } from "@/lib/domain/values";
+import { formatPostDate } from "@/lib/format";
+import { RENEWAL_REMINDER_OFFSETS } from "@/lib/renewals/constants";
+import {
+  dueRenewalReminder,
+  renewalReminderMode,
+} from "@/lib/renewals/reminders";
+import { queueEmail } from "../email/send";
+import { renewalReminderSubject } from "../email/subjects";
+import { errorName, logEvent } from "../log";
+import { collectEmail, type RenewalRunContext } from "./run-context";
+
+// The renewal reminders (07 D123, D135; docs/08 §6): every chain's current term gets its slots (30 days → d7, h48; 6
+// months and 1 year → d30, d7, h48), counted back from one anchor in every mode: the open row's renewal_due_at, else
+// renewalChargeSlot(ends_at). Only the latest due slot is queued (owner answer Q-228). Keyed per license and slot, so a
+// rerun or a race queues nothing twice. P22f adds renewal-price-reminder here, P22g renewal-reservation-reminder.
+
+/** The d30 slot's offset and 3 days more: renewal_due_at is 3–27 h before ends_at (33 days in all). */
+const NOTICE_WINDOW_HOURS = RENEWAL_REMINDER_OFFSETS.d30 + 3 * 24;
+
+const openRow = alias(licenseRequest, "open_row");
+const termRequest = alias(licenseRequest, "term_request");
+
+/** No paid renewal of the term yet (a renewed term's notices are obsolete). */
+const NOT_RENEWED = sql`not exists (select 1 from ${licenseRequest} a where a.renews_license_id = ${license.id} and a.status = 'approved')`;
+
+/**
+ * Terms that may owe a reminder: an active plan's current term, not revoked, not renewed, ending within NOTICE_WINDOW_HOURS, with the database's clock, after
+ * `after` (a page's last term) in (ends_at, id) order.
+ */
+async function noticeCandidates(
+  opts: { limit: number; planId?: string },
+  after: { endsAt: Date; licenseId: string } | null,
+) {
+  return db
+    .select({
+      licenseId: license.id,
+      startsAt: license.startsAt,
+      endsAt: license.endsAt,
+      termKey: termRequest.termKey,
+      autoRenew: renewalPlan.autoRenew,
+      cardReconfirmRequiredAt: renewalPlan.cardReconfirmRequiredAt,
+      buyerEmail: renewalPlan.buyerEmail,
+      renewalDueAt: openRow.renewalDueAt,
+      now: sql<Date>`now()`.mapWith(license.startsAt),
+    })
+    .from(renewalPlan)
+    .innerJoin(license, eq(license.id, renewalPlan.currentLicenseId))
+    .innerJoin(termRequest, eq(termRequest.id, license.licenseRequestId))
+    .leftJoin(
+      openRow,
+      and(
+        eq(openRow.renewsLicenseId, license.id),
+        eq(openRow.status, "renewal_pending"),
+      ),
+    )
+    .where(
+      and(
+        eq(renewalPlan.status, "active"),
+        isNull(license.revokedAt),
+        sql`${license.endsAt} > now()`,
+        sql`${license.endsAt} <= now() + make_interval(hours => ${NOTICE_WINDOW_HOURS}::int)`,
+        NOT_RENEWED,
+        opts.planId ? eq(renewalPlan.id, opts.planId) : undefined,
+        after
+          ? or(
+              gt(license.endsAt, after.endsAt),
+              and(
+                eq(license.endsAt, after.endsAt),
+                gt(license.id, after.licenseId),
+              ),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(asc(license.endsAt), asc(license.id))
+    .limit(opts.limit);
+}
+
+/**
+ * Queues each due renewal-reminder (`renewal-reminder/<licenseId>/<slot>`, entity `license`, to the plan's buyer_email),
+ * reading candidates `limit` at a time until none are left or `stopAt` (epoch ms) passes. One term's failure is logged
+ * by its id and the rest go on. Returns how many it queued.
+ */
+export async function sendRenewalNotices(
+  opts: { limit: number; planId?: string; stopAt?: number },
+  ctx?: RenewalRunContext,
+): Promise<number> {
+  let queued = 0;
+  let after: { endsAt: Date; licenseId: string } | null = null;
+  for (;;) {
+    const page = await noticeCandidates(opts, after);
+    for (const term of page) {
+      if (!term.endsAt || !isOneOf(RENEWABLE_TERM_KEYS, term.termKey)) {
+        continue;
+      }
+      const due = dueRenewalReminder(
+        {
+          startsAt: term.startsAt,
+          endsAt: term.endsAt,
+          termKey: term.termKey,
+          renewalDueAt: term.renewalDueAt,
+        },
+        term.now,
+      );
+      if (!due) continue;
+      const mode = renewalReminderMode({
+        autoRenew: term.autoRenew,
+        cardReconfirmRequired: term.cardReconfirmRequiredAt !== null,
+      });
+      const endsAt = term.endsAt;
+      try {
+        // One statement, so its own transaction: a reminder changes nothing else.
+        const id = await queueEmail(db, {
+          template: "renewal-reminder",
+          entityType: "license",
+          entityId: term.licenseId,
+          idempotencyKey: `renewal-reminder/${term.licenseId}/${due.slot}`,
+          to: term.buyerEmail,
+          subject: renewalReminderSubject(mode, formatPostDate(endsAt)),
+        });
+        if (id) queued += 1;
+        collectEmail(ctx, id);
+      } catch (error) {
+        logEvent("error", "renewals.notice_failed", {
+          licenseId: term.licenseId,
+          error: errorName(error),
+        });
+      }
+    }
+    const last = page.at(-1);
+    if (page.length < opts.limit || !last?.endsAt) return queued;
+    if (opts.stopAt !== undefined && Date.now() >= opts.stopAt) return queued;
+    after = { endsAt: last.endsAt, licenseId: last.licenseId };
+  }
+}

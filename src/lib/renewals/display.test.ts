@@ -369,6 +369,7 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
         },
         { label: "Ends", value: "20 Nov 2027" },
       ],
+      lockLine: null,
       note: null,
     });
   });
@@ -416,6 +417,46 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
     expect(copy.note).toBe(
       "We charge your card on the renewal date, before your current term ends (at most about a day before).",
     );
+  });
+
+  it("auto_renew_on before the lock: no lock line; after it: the locked price in the sentence, the row and the lock line (Q-227)", () => {
+    expect(
+      renewalDisplayCopy(
+        view({ displayState: "auto_renew_on", autoRenew: true }),
+      ).lockLine,
+    ).toBeNull();
+    // A higher agreed price after the lock (P22f's applied change) never moves the locked one (I37).
+    const locked = renewalDisplayCopy(
+      view({
+        displayState: "auto_renew_on",
+        autoRenew: true,
+        agreedPrice: {
+          currency: "cad",
+          licensePriceCents: 525_000,
+          platformFeeCents: 52_500,
+          totalCents: 577_500,
+        },
+        lockedPrice: AGREED_PRICE,
+      }),
+    );
+    expect(locked.sentence).toBe(
+      "Renews automatically on 20 Nov 2027 for CA$5,197.50.",
+    );
+    expect(locked.facts[1]).toEqual({
+      label: "Renewal price",
+      value: "CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50)",
+    });
+    expect(locked.lockLine).toBe(
+      "Price locked: CA$5,197.50, renews on 20 Nov 2027.",
+    );
+  });
+
+  it("no lock line once auto-renewal is off, even with a row still open", () => {
+    expect(
+      renewalDisplayCopy(
+        view({ displayState: "auto_renew_off", lockedPrice: AGREED_PRICE }),
+      ).lockLine,
+    ).toBeNull();
   });
 
   it("price_change_pending: the new total and the deadline in the viewer's zone", () => {
@@ -536,6 +577,7 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
       sentence: "Ends on 20 Nov 2027.",
       reasonLine: null,
       facts: [{ label: "Ends", value: "20 Nov 2027" }],
+      lockLine: null,
       note: null,
     });
     const perpetual = renewalDisplayCopy(

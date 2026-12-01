@@ -27,6 +27,7 @@ export type EmailAudience = "buyer" | "creator";
 export function EmailLayout({
   headline,
   paragraphs,
+  block,
   context,
   button,
   audience,
@@ -35,6 +36,8 @@ export function EmailLayout({
   headline: string;
   /** Text, or text with a link (license-approved's renewal links). */
   paragraphs: readonly ReactNode[];
+  /** A block after the paragraphs: the renewal emails' RenewalFacts (04 §9.37). */
+  block?: ReactNode;
   context: readonly string[];
   button: { label: string; url: string };
   audience: EmailAudience;
@@ -55,13 +58,18 @@ export function EmailLayout({
               {paragraph}
             </Text>
           ))}
-          <Section style={{ margin: "12px 0 24px" }}>
-            {context.map((line) => (
-              <Text key={line} style={s.footnote}>
-                {line}
-              </Text>
-            ))}
-          </Section>
+          {block ? (
+            <Section style={{ margin: "0 0 24px" }}>{block}</Section>
+          ) : null}
+          {context.length > 0 ? (
+            <Section style={{ margin: "12px 0 24px" }}>
+              {context.map((line) => (
+                <Text key={line} style={s.footnote}>
+                  {line}
+                </Text>
+              ))}
+            </Section>
+          ) : null}
           <Section>
             <Button href={button.url} style={s.button}>
               {button.label}

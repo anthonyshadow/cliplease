@@ -35,6 +35,9 @@ export const CRON: Actor = { kind: "system", source: "cron" };
 /** Auto-approve (07 D81): audited as actor_type system with data.source 'auto_approve'. */
 export const AUTO_APPROVE: Actor = { kind: "system", source: "auto_approve" };
 
+/** The renewals engine (07 D124): the cron, the lazy per-plan run and the card detaches. */
+export const RENEWALS: Actor = { kind: "system", source: "renewals" };
+
 /** `a` as a creator actor; any other actor here is a programming error. */
 export function requireCreatorActor(a: Actor): CreatorActor {
   if (a.kind !== "creator") throw new Error("a creator actor is required");

@@ -95,6 +95,9 @@ export function BuyerLicenseRow({ license }: { license: BuyerLicenseRowData }) {
                   </StatusPill>
                   {renewal.sentence ? <span>{renewal.sentence}</span> : null}
                 </p>
+                {renewal.lockLine ? (
+                  <p className="text-ink-2 wrap-anywhere">{renewal.lockLine}</p>
+                ) : null}
               </div>
             ) : null}
           </div>

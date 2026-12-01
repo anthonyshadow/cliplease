@@ -57,6 +57,8 @@ export type RenewalView = {
   agreedPrice: RenewalPrice | null;
   /** currentRenewalPrice: what renewing costs now. */
   currentPrice: RenewalPrice | null;
+  /** The term's open auto-renewal row's amounts: the price locked at lockAt (I37); null before the lock. */
+  lockedPrice: RenewalPrice | null;
   /** The open increase (pending, or expired and unanswered, 07 D138). */
   pendingChange: { newPrice: RenewalPrice; respondBy: string | null } | null;
   reservationEndsAt: string | null;
@@ -84,6 +86,8 @@ export type RenewalDisplayCopy = {
   /** Why auto-renewal is off: shown in auto_renew_off and reserved only. */
   reasonLine: string | null;
   facts: RenewalFact[];
+  /** "Price locked: {total}, renews on {renewal_date}." once the price locked, auto-renewal on (owner answer Q-227). */
+  lockLine: string | null;
   /** The DRAFT charge line under the facts (auto-renewal on, 07 D134). */
   note: string | null;
 };
@@ -118,6 +122,9 @@ export const RENEWAL_COPY = {
     endedOn: (date: string) => `Ended on ${date}.`,
     revokedChain: "This license was revoked, so it won't renew.",
   },
+  /** My licenses' row and detail page once the price locked (owner answer Q-227; new copy, DRAFT). */
+  priceLocked: (total: string, date: string) =>
+    `Price locked: ${total}, renews on ${date}.`,
   reason: {
     buyer_turned_off: (date: string) =>
       `You turned off auto-renewal on ${date}.`,
@@ -170,6 +177,13 @@ export function renewalIntervalLabel(
 }
 
 const day = (at: Date | string) => formatPostDate(new Date(at));
+
+/**
+ * The renewal price a chain states, on My licenses and in every renewal email (04 §9.37): with auto-renewal on, what it
+ * charges (the locked price once the term's renewal row is open, I37, else the agreed one); off, what renewing costs now.
+ */
+export const renewalPriceOf = (v: RenewalView): RenewalPrice | null =>
+  v.autoRenew ? (v.lockedPrice ?? v.agreedPrice) : v.currentPrice;
 
 /** "CA$5,197.50", or nothing without a price. */
 const totalOf = (p: RenewalPrice | null) =>
@@ -302,7 +316,7 @@ function sentenceFor(v: RenewalView, timeZone: string): string | null {
   switch (v.displayState) {
     case "auto_renew_on":
       return v.endsAt
-        ? s.autoRenewOn(day(v.endsAt), totalOf(v.agreedPrice))
+        ? s.autoRenewOn(day(v.endsAt), totalOf(renewalPriceOf(v)))
         : null;
     case "price_change_pending": {
       const respondBy = respondByText(v, timeZone);
@@ -317,7 +331,7 @@ function sentenceFor(v: RenewalView, timeZone: string): string | null {
       const end = v.endsAt ? day(v.endsAt) : "";
       return v.renewalLastDeclineCode &&
         NOT_CHARGED_CODES.includes(v.renewalLastDeclineCode)
-        ? s.paymentNotCharged(totalOf(v.agreedPrice), end)
+        ? s.paymentNotCharged(totalOf(renewalPriceOf(v)), end)
         : s.paymentNeeded(end);
     }
     case "auto_renew_off":
@@ -373,7 +387,7 @@ function factsFor(v: RenewalView): RenewalFact[] {
     case "payment_needed":
       return [
         { label: f.autoRenewal, value: f.on },
-        ...price(v.agreedPrice),
+        ...price(renewalPriceOf(v)),
         { label: f.renewsOn, value: end },
         ...(v.displayState === "payment_needed"
           ? [{ label: f.payBy, value: end }]
@@ -382,7 +396,7 @@ function factsFor(v: RenewalView): RenewalFact[] {
     case "auto_renew_off":
       return [
         { label: f.autoRenewal, value: f.off },
-        ...price(v.currentPrice),
+        ...price(renewalPriceOf(v)),
         { label: f.ends, value: end },
       ];
     case "not_renewable":
@@ -417,6 +431,10 @@ export function renewalDisplayCopy(
     sentence: sentenceFor(v, timeZone),
     reasonLine: reasonLineFor(v, timeZone),
     facts: factsFor(v),
+    lockLine:
+      on && v.lockedPrice && v.endsAt
+        ? RENEWAL_COPY.priceLocked(totalOf(v.lockedPrice), day(v.endsAt))
+        : null,
     note: on ? RENEWAL_COPY.chargeLine : null,
   };
 }

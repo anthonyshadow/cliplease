@@ -267,3 +267,31 @@ async function planOf(tx: Tx, requestId: string): Promise<string> {
   if (!row) throw new Error("createRenewalPlan: the conflicting plan is gone");
   return row.planId;
 }
+
+/**
+ * Forgets plan `planId`'s card once it was detached at Stripe (07 D115; 02 §5.13 detachSavedCard): the payment method
+ * and display facts go, the Customer stays. Only while the plan still holds `paymentMethodId` and auto-renewal is off,
+ * so a card saved since (a recovery or Renew now Checkout, P22e–P22g) is never cleared.
+ */
+export async function clearPlanCard(
+  executor: Pick<Tx, "update">,
+  planId: string,
+  paymentMethodId: string,
+): Promise<void> {
+  await executor
+    .update(renewalPlan)
+    .set({
+      stripePaymentMethodId: null,
+      cardBrand: null,
+      cardLast4: null,
+      cardExpMonth: null,
+      cardExpYear: null,
+    })
+    .where(
+      and(
+        eq(renewalPlan.id, planId),
+        eq(renewalPlan.stripePaymentMethodId, paymentMethodId),
+        eq(renewalPlan.autoRenew, false),
+      ),
+    );
+}

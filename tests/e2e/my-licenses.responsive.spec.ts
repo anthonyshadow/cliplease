@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { APP_NAME } from "../../src/lib/app-name";
+import { formatPostDate } from "../../src/lib/format";
 import { LICENSE_RECORD_COPY } from "../../src/lib/licensing/license-record";
 import { RENEWAL_COPY } from "../../src/lib/renewals/display";
 import { signInPath } from "../../src/lib/sign-in";
@@ -31,6 +32,12 @@ import {
   ORGANIC_30_WORLDWIDE,
 } from "./helpers/licenses";
 import { pressLocator } from "./helpers/press";
+import {
+  endsAtOf,
+  licenseIdOf,
+  runRenewalsCron,
+  shiftLicense,
+} from "./helpers/renewals";
 import { requestCode, signInWithEmail, uniqueEmail } from "./helpers/sign-in";
 import { cleanCreatedVideos } from "./helpers/videos";
 
@@ -38,8 +45,10 @@ import { cleanCreatedVideos } from "./helpers/videos";
 // projects. The buyer sign-in (`next` under /licenses, both steps) and a fresh address's empty /licenses; then a standard
 // license and a 1-year exclusive one (a renewal chain, P22b) a creator approved in the Inbox, their buyer signed in on a
 // fresh context at the project's own viewport (never buyLicense's 390 × 844 one): /licenses with the chain's Line 4, the
-// chain's /licenses/[licenseId] with its Renewal panel, and the standard one valid, expired and revoked (forced in the
-// test database, Q-188). Each is a reading page on `canvas` (no data-app): <main> keeps the tier's gutter, the page is one
+// chain's /licenses/[licenseId] with its Renewal panel, the standard one valid, expired and revoked (forced in the
+// test database, Q-188), then the chain ended by the renewals cron a day after its end (P22d, the dev clock). A third
+// test (P22d) takes an opted-in chain's page before its price lock, then its row and page with the lock line after the
+// cron locked it 44 days before its end (owner answer Q-227). Each is a reading page on `canvas` (no data-app): <main> keeps the tier's gutter, the page is one
 // centered column of at most 640 px, and the buyer NavBar (wordmark, My licenses, the avatar trigger, each a 44 px target)
 // is the same at every tier with no TabBar. The creator finds My licenses in the MoreSheet below lg (Tablet included)
 // and in the avatar Menu from lg. No page-level sideways scroll at any width, no console error.
@@ -248,6 +257,89 @@ test("G.6: My licenses and a license's page (valid, expired, revoked) are one ce
       name: new RegExp(`, ${code}, ${STATUS.revoked}$`),
     }),
   ).toBeVisible();
+
+  // The never-on chain a day after its end: the renewals cron ends it (P22d; OQ-47), and its page reads Ended.
+  if (!baseURL) throw new Error("the cron call needs the config's baseURL");
+  const chainLicenseId = await licenseIdOf(chain.requestId);
+  shiftLicense(chainLicenseId, "-1d");
+  await runRenewalsCron(baseURL);
+  const endedOn = main.getByText(
+    `Ended on ${formatPostDate(await endsAtOf(chainLicenseId))}.`,
+    { exact: true },
+  );
+  await buyer.goto(myLicensePath(chainLicenseId));
+  await expect(endedOn).toBeVisible();
+  await atEveryWidth(buyer, testInfo, async (at) => {
+    await expectBuyerPage(buyer, at);
+    await expectInsideColumn(panel);
+    await expectInsideColumn(endedOn);
+  });
+  await context.close();
+  expect(errors).toEqual([]);
+});
+
+test("P22d: an opted-in chain's row and page before and after the price lock, the lock line inside the column at every tier (Q-227)", async ({
+  page,
+  browser,
+  baseURL,
+}, testInfo) => {
+  test.setTimeout(600_000);
+  if (!baseURL) throw new Error("the cron call needs the config's baseURL");
+  const { shareUrl } = await publishDemoVideo(page);
+  await offerExclusive(page);
+  const { requestId, code, email } = await licenseVideo(
+    page,
+    browser,
+    shareUrl,
+    {
+      use: "paid_social",
+      term: "y1",
+      territory: "worldwide",
+      exclusive: true,
+      autoRenew: true,
+      email: uniqueEmail(testInfo, "locked"),
+    },
+  );
+  const licenseId = await licenseIdOf(requestId);
+
+  // Before the lock: auto-renewal on, no lock line.
+  const context = await browser.newContext({ baseURL });
+  const buyer = await context.newPage();
+  const errors = collectConsoleErrors(buyer);
+  await signInWithEmail(buyer, email, myLicensesPath);
+  const main = buyer.locator("main");
+  const panel = main.getByRole("region", { name: RENEWAL_COPY.heading });
+  await buyer.goto(myLicensePath(licenseId));
+  await expect(
+    panel.getByText(RENEWAL_COPY.pills.auto_renew_on.label, { exact: true }),
+  ).toBeVisible();
+  await expect(panel.getByText(/^Price locked/)).toHaveCount(0);
+  await atEveryWidth(buyer, testInfo, async (at) => {
+    await expectBuyerPage(buyer, at);
+    await expectInsideColumn(panel);
+  });
+
+  // 44 days before the end: the cron locks the price; the row and the page carry the lock line.
+  shiftLicense(licenseId, "44d");
+  await runRenewalsCron(baseURL);
+  const lockLine = `Price locked: CA$5,197.50, renews on ${formatPostDate(await endsAtOf(licenseId))}.`;
+  await buyer.goto(myLicensesPath);
+  const row = main.getByRole("listitem").filter({ hasText: code });
+  const rowLock = row.getByText(lockLine, { exact: true });
+  await expect(rowLock).toBeVisible();
+  await atEveryWidth(buyer, testInfo, async (at) => {
+    await expectBuyerPage(buyer, at);
+    await expectInsideColumn(row);
+    await expectInsideColumn(rowLock);
+  });
+  await buyer.goto(myLicensePath(licenseId));
+  const panelLock = panel.getByText(lockLine, { exact: true });
+  await expect(panelLock).toBeVisible();
+  await atEveryWidth(buyer, testInfo, async (at) => {
+    await expectBuyerPage(buyer, at);
+    await expectInsideColumn(panel);
+    await expectInsideColumn(panelLock);
+  });
   await context.close();
   expect(errors).toEqual([]);
 });

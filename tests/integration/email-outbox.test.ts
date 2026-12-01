@@ -489,7 +489,8 @@ describe("sending (02 §5.10 step 2)", () => {
       { buyerTokenEnc: "v1.test.iv.tag.buyer" },
     );
     const quiet = captureLogEvents("email.send_failed");
-    await expect(sendQueuedEmails(ids)).resolves.toBeUndefined();
+    // Only request-new went out (sendQueuedEmails counts what it sent, P22d).
+    await expect(sendQueuedEmails(ids)).resolves.toBe(1);
     quiet();
     expect(await rowOf(row.id, "request-received")).toMatchObject({
       status: "failed",

@@ -13,6 +13,10 @@ import { env } from "@/server/env";
 import { errorName, logEvent } from "@/server/log";
 import { createConsoleDriver } from "./drivers/console";
 import { composeLicenseApprovedEmail } from "./license-emails";
+import {
+  composeRenewalLockedEmail,
+  composeRenewalReminderEmail,
+} from "./renewal-emails";
 import { composeRequestEmail } from "./request-emails";
 import { signInCodeSubject } from "./subjects";
 import type { EmailDriver, EmailProvider, EmailTemplateId } from "./types";
@@ -59,11 +63,12 @@ export function recipientHash(address: string): string {
 }
 
 /**
- * Inserts one queued email_log row inside `tx`, the transaction of the change that causes it. Returns its id, or null
- * when the key is already queued (ON CONFLICT DO NOTHING).
+ * Inserts one queued email_log row inside `tx`, the transaction of the change that causes it, or on `db` for a notice
+ * that changes nothing else (a renewal reminder). Returns its id, or null when the key is already queued (ON CONFLICT
+ * DO NOTHING).
  */
 export async function queueEmail(
-  tx: Tx,
+  tx: Pick<Tx, "insert">,
   email: {
     template: Exclude<EmailTemplateId, "sign-in-code">;
     entityType: "user" | "license_request" | "license" | "social_account";
@@ -103,11 +108,15 @@ export async function sendSignInCode(to: string, code: string): Promise<void> {
   });
 }
 
-/** Sends the queued rows `emailLogIds` (just committed by a transition), one after another. Never throws. */
+/**
+ * Sends the queued rows `emailLogIds` (just committed by a transition or a renewals run), one after another. Returns how
+ * many were sent. Never throws.
+ */
 export async function sendQueuedEmails(
   emailLogIds: readonly string[],
-): Promise<void> {
-  if (emailLogIds.length === 0) return;
+): Promise<number> {
+  let sent = 0;
+  if (emailLogIds.length === 0) return sent;
   try {
     const rows = await db
       .select()
@@ -119,10 +128,11 @@ export async function sendQueuedEmails(
         ),
       )
       .orderBy(asc(emailLog.createdAt));
-    for (const row of rows) await sendRow(row);
+    for (const row of rows) if (await sendRow(row)) sent += 1;
   } catch (error) {
     logEvent("error", "email.outbox_failed", { error: errorName(error) });
   }
+  return sent;
 }
 
 /**
@@ -286,6 +296,14 @@ async function compose(row: EmailLog): Promise<Message | null> {
     }
     case "license-approved": {
       const email = await composeLicenseApprovedEmail(db, row.entityId);
+      return email && { template, ...email };
+    }
+    case "renewal-locked": {
+      const email = await composeRenewalLockedEmail(db, row.entityId);
+      return email && { template, ...email };
+    }
+    case "renewal-reminder": {
+      const email = await composeRenewalReminderEmail(db, row.entityId);
       return email && { template, ...email };
     }
     default:
