@@ -15,6 +15,7 @@ import {
   renewalHasPrimary,
   renewalIntervalLabel,
   renewalStatusLine,
+  renewOfferOf,
 } from "./display";
 import type { RenewalPrice } from "./price";
 
@@ -23,7 +24,6 @@ import type { RenewalPrice } from "./price";
 
 const ENDS = new Date("2027-11-20T15:00:00Z");
 const NOW = new Date("2027-01-15T12:00:00Z");
-const TZ = "America/New_York";
 
 /** The worked example's chain, auto-renewal off, nothing open. */
 const input = (
@@ -373,7 +373,7 @@ describe("creatorRenewalLabel (01 §3.0, 04 §11.12)", () => {
 
 describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
   it("auto_renew_off (never on): the pill and the status line, no repeated sentence (Q-218), the never-on line (Q-219)", () => {
-    const copy = renewalDisplayCopy(view(), { timeZone: TZ });
+    const copy = renewalDisplayCopy(view());
     expect(copy).toEqual({
       pill: { label: "Auto-renew off", tone: "neutral", dot: "hollow" },
       statusLine: "Ends on 20 Nov 2027 · Auto-renewal off",
@@ -401,7 +401,6 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
     ] as const) {
       const copy = renewalDisplayCopy(
         view({ termKey, endsAt, renewalDate: endsAt }),
-        { timeZone: TZ },
       );
       expect(copy.pill.label).toBe("Auto-renew off");
       expect(copy.statusLine).toBe(
@@ -414,7 +413,6 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
   it("auto_renew_on: the renewal date and total, the agreed price and the charge line", () => {
     const copy = renewalDisplayCopy(
       view({ displayState: "auto_renew_on", autoRenew: true }),
-      { timeZone: TZ },
     );
     expect(copy.pill).toEqual({
       label: "Auto-renew on",
@@ -489,7 +487,6 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
           respondBy: "2027-08-31T15:00:00.000Z",
         },
       }),
-      { timeZone: TZ },
     );
     expect(copy.pill).toEqual({
       label: "New price",
@@ -507,7 +504,6 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
   it("payment_needed: Pay by the end date, and 07 D136's variant", () => {
     const copy = renewalDisplayCopy(
       view({ displayState: "payment_needed", autoRenew: true }),
-      { timeZone: TZ },
     );
     expect(copy.pill).toEqual({ label: "Payment needed", tone: "awaiting" });
     expect(copy.statusLine).toBe("Renews on 20 Nov 2027 · Auto-renewal on");
@@ -540,7 +536,6 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
             autoRenew: true,
             renewalLastDeclineCode: code,
           }),
-          { timeZone: TZ },
         ).sentence,
       ).toBe(
         "Your renewal wasn't charged automatically. Pay CA$5,197.50 by 20 Nov 2027 to keep your license.",
@@ -580,7 +575,6 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
         autoRenewOffReason: "payment_failed",
         reservationEndsAt: "2027-12-20T15:00:00.000Z",
       }),
-      { timeZone: TZ },
     );
     expect(copy.pill).toEqual({ label: "Reserved for you", tone: "awaiting" });
     expect(copy.statusLine).toBeNull();
@@ -596,9 +590,7 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
   });
 
   it("ended: the end date, no status line, no reason line", () => {
-    const copy = renewalDisplayCopy(view({ displayState: "ended" }), {
-      timeZone: TZ,
-    });
+    const copy = renewalDisplayCopy(view({ displayState: "ended" }));
     expect(copy.pill).toEqual({ label: "Ended", tone: "neutral" });
     expect(copy.statusLine).toBeNull();
     expect(copy.sentence).toBe("Ended on 20 Nov 2027.");
@@ -613,7 +605,6 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
         revokedAt: "2027-01-10T09:00:00.000Z",
         autoRenewOffReason: "license_revoked",
       }),
-      { timeZone: TZ },
     );
     expect(copy.pill.label).toBe("Ended");
     expect(copy.sentence).toBe("This license was revoked, so it won't renew.");
@@ -629,7 +620,7 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
       agreedPrice: null,
       currentPrice: null,
     });
-    const copy = renewalDisplayCopy(standard, { timeZone: TZ });
+    const copy = renewalDisplayCopy(standard);
     expect(copy).toEqual({
       pill: { label: "Doesn't renew", tone: "neutral", dot: "hollow" },
       statusLine: null,
@@ -641,10 +632,11 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
       decreaseLine: null,
       priceChange: null,
     });
-    const perpetual = renewalDisplayCopy(
-      { ...standard, termKey: "perpetual", endsAt: null },
-      { timeZone: TZ },
-    );
+    const perpetual = renewalDisplayCopy({
+      ...standard,
+      termKey: "perpetual",
+      endsAt: null,
+    });
     expect(perpetual.sentence).toBe("No end date.");
     expect(perpetual.facts).toEqual([{ label: "Ends", value: "No end date" }]);
   });
@@ -669,7 +661,7 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
           respondBy: "2027-08-31T15:00:00.000Z",
         },
       },
-      "You didn't answer the price change by Tue 31 Aug, 11:00 AM EDT, so auto-renewal turned off. You can still accept CA$5,717.25 to turn it back on, or decline.",
+      "Auto-renewal turned off after a price change. You can still renew at CA$5,717.25.",
     ],
     ["payment_failed", {}, "Your renewal payment didn't go through."],
     [
@@ -685,9 +677,8 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
     ["license_revoked", {}, "This license was revoked."],
   ])("the reason line for %s", (reason, over, line) => {
     expect(
-      renewalDisplayCopy(view({ autoRenewOffReason: reason, ...over }), {
-        timeZone: TZ,
-      }).reasonLine,
+      renewalDisplayCopy(view({ autoRenewOffReason: reason, ...over }))
+        .reasonLine,
     ).toBe(line);
   });
 
@@ -708,7 +699,6 @@ describe("renewalDisplayCopy (04 §9.37, §11.11)", () => {
           pendingChange: { newPrice: INCREASED, respondBy: NOW.toISOString() },
           reservationEndsAt: "2027-12-20T15:00:00.000Z",
         }),
-        { timeZone: TZ },
       );
       expect(JSON.stringify(copy)).not.toMatch(/(^|[^A-Z])\$\d/);
     }
@@ -803,7 +793,7 @@ describe("the new price and decrease lines (04 §11.11; owner answers Q-239, Q-2
     });
 
   it("a notified increase: the card's lines, no extension, and the decline notice's body", () => {
-    const copy = renewalDisplayCopy(pending(false), { timeZone: TZ });
+    const copy = renewalDisplayCopy(pending(false));
     expect(copy.pill).toEqual({
       label: "New price",
       tone: "neutral",
@@ -821,14 +811,12 @@ describe("the new price and decrease lines (04 §11.11; owner answers Q-239, Q-2
       optOut:
         "Don't want to renew at this price? Decline before 20 Nov 2027 and auto-renewal turns off. Your license stays valid until 20 Nov 2027.",
       noticeBody:
-        "Declining turns off auto-renewal right away, so we won't renew your license or charge you CA$5,775.00. Your license stays valid until 20 Nov 2027. Until then you can still renew at CA$5,775.00 from this page, and if you don't, we'll hold the video for you for 30 days after your license ends.",
+        "Declining turns off auto-renewal right away, so we won't renew your license or charge you CA$5,775.00. Your license stays valid until 20 Nov 2027. Until then you can still renew at CA$5,775.00 from this page. After it ends, @maya.films can license this video to others.",
     });
   });
 
   it("after a free extension: the extension line with the new end", () => {
-    const copy = renewalDisplayCopy(pending(true, "2027-12-05T15:00:00.000Z"), {
-      timeZone: TZ,
-    });
+    const copy = renewalDisplayCopy(pending(true, "2027-12-05T15:00:00.000Z"));
     expect(copy.priceChange?.extended).toBe(
       "To give you 45 days' notice, we extended your current term to 5 Dec 2027 at no charge.",
     );
@@ -861,5 +849,66 @@ describe("the new price and decrease lines (04 §11.11; owner answers Q-239, Q-2
         view({ recentDecrease: { newPrice: LOWERED, fromNextTerm: false } }),
       ).decreaseLine,
     ).toBeNull();
+  });
+});
+
+describe("renewOfferOf (07 D121, D122, D133)", () => {
+  const off = view({ displayState: "auto_renew_off" });
+
+  it("Renew now with auto-renewal off: not open before the lock, open at it, closed once a Checkout can't get 30 minutes", () => {
+    expect(renewOfferOf(off, new Date("2027-10-06T14:59:59Z"))?.window).toBe(
+      "not_open",
+    );
+    const open = renewOfferOf(off, new Date("2027-10-06T15:00:00Z"));
+    expect(open).toMatchObject({
+      kind: "manual",
+      window: "open",
+      opensOn: "6 Oct 2027",
+      termStartsAt: "2027-11-20T15:00:00.000Z",
+      termEndsAt: "2028-11-20T15:00:00.000Z",
+    });
+    expect(renewOfferOf(off, new Date("2027-11-20T14:30:00Z"))?.window).toBe(
+      "open",
+    );
+    expect(renewOfferOf(off, new Date("2027-11-20T14:30:01Z"))?.window).toBe(
+      "closed",
+    );
+  });
+
+  it("none for a video no longer available, a revoked license, auto-renewal on or a standard license", () => {
+    const now = new Date("2027-10-20T15:00:00Z");
+    for (const v of [
+      view({
+        displayState: "auto_renew_off",
+        autoRenewOffReason: "video_unavailable",
+      }),
+      view({
+        displayState: "auto_renew_off",
+        autoRenewOffReason: "license_revoked",
+      }),
+      view({ displayState: "auto_renew_on", autoRenew: true }),
+      view({ displayState: "not_renewable" }),
+    ]) {
+      expect(renewOfferOf(v, now)).toBeNull();
+    }
+  });
+
+  it("Renew for during the reservation: open until 30 minutes before its end, the new term from now", () => {
+    const now = new Date("2027-11-25T15:00:00Z");
+    const offer = renewOfferOf(
+      view({
+        displayState: "reserved",
+        reservationEndsAt: "2027-12-20T15:00:00.000Z",
+      }),
+      now,
+    );
+    expect(offer).toMatchObject({
+      kind: "reservation",
+      window: "open",
+      opensOn: "20 Nov 2027",
+      reservedUntil: "20 Dec 2027",
+      termStartsAt: now.toISOString(),
+      termEndsAt: "2028-11-25T15:00:00.000Z",
+    });
   });
 });

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { cache } from "react";
 import { db } from "../../db/client";
 import {
@@ -13,6 +13,7 @@ import {
 import type { Video } from "../../db/schema/types";
 import type {
   Currency,
+  LicenseAvailabilityState,
   OriginalFileStatus,
   PosterOrigin,
   PostingVerification,
@@ -26,6 +27,7 @@ import {
   type CreatorVideoAvailability,
   type VideoPageAvailability,
 } from "../../lib/licensing/availability";
+import { RENEWAL_RESERVATION_DAYS } from "../../lib/renewals/constants";
 import { isUuid } from "../../lib/validation/uuid";
 import { type BadgeInput, ownerBadge } from "../../lib/videos/ownership";
 import { type RightsLock, rightsLockOf } from "../../lib/videos/rights";
@@ -297,11 +299,23 @@ export async function getRequestCounts(
   return row ?? null;
 }
 
+/** A creator's availability line: the licensee named only while the video is licensed exclusively or held for them. */
+function availabilityWithLicensee<
+  T extends { state: LicenseAvailabilityState },
+>(display: T, name: string | undefined): T & { licenseeName: string | null } {
+  const named =
+    display.state === "exclusive_active" ||
+    display.state === "renewal_reserved";
+  return { ...display, licenseeName: named ? (name ?? null) : null };
+}
+
 /**
- * Each video's running exclusive licensee, the one whose license ends last (`until`'s), for the creator's lines (07
- * D110). Only here, never in public.ts: the public grid names no one. Never the buyer's email.
+ * Each video's latest exclusive licensee, the one whose license ends last, for the creator's lines (07 D110, D122):
+ * the running license's ("Licensed exclusively to {name} until …"), or during a renewal hold the ended term's ("Reserved
+ * for {name} until …"), so only a license running or ended within the hold's 30 days. Only here, never in public.ts:
+ * the public grid names no one. Never the buyer's email.
  */
-async function runningExclusiveLicensees(
+async function exclusiveLicensees(
   videoIds: readonly string[],
 ): Promise<Map<string, string>> {
   if (videoIds.length === 0) return new Map();
@@ -317,7 +331,7 @@ async function runningExclusiveLicensees(
         inArray(license.videoId, [...videoIds]),
         eq(license.exclusive, true),
         isNull(license.revokedAt),
-        gt(license.endsAt, sql`now()`),
+        sql`${license.endsAt} > now() - make_interval(hours => ${RENEWAL_RESERVATION_DAYS * 24}::int)`,
       ),
     )
     .orderBy(license.videoId, desc(license.endsAt));
@@ -343,11 +357,13 @@ export async function getVideoAvailability(
   if (!row) return null;
   const [facts, names] = await Promise.all([
     loadAvailabilityFacts(db, videoId),
-    runningExclusiveLicensees([videoId]),
+    exclusiveLicensees([videoId]),
   ]);
   return {
-    ...availabilityDisplayFromFacts(facts),
-    licenseeName: names.get(videoId) ?? null,
+    ...availabilityWithLicensee(
+      availabilityDisplayFromFacts(facts),
+      names.get(videoId),
+    ),
     perpetualRunning: row.perpetualRunning,
   };
 }
@@ -416,7 +432,7 @@ export async function listCreatorVideos(
   const ids = rows.map((row) => row.id);
   const [factsFor, names] = await Promise.all([
     availabilityFactsByVideo(db, ids),
-    runningExclusiveLicensees(ids),
+    exclusiveLicensees(ids),
   ]);
   const videos = rows.map(
     (row): CreatorVideoCardDTO => ({
@@ -440,10 +456,10 @@ export async function listCreatorVideos(
         : null,
       pendingCount: row.pendingCount,
       licenseCount: row.licenseCount,
-      availability: {
-        ...availabilityDisplayFromFacts(factsFor(row.id)),
-        licenseeName: names.get(row.id) ?? null,
-      },
+      availability: availabilityWithLicensee(
+        availabilityDisplayFromFacts(factsFor(row.id)),
+        names.get(row.id),
+      ),
     }),
   );
   return { handle: creator.handle, videos };

@@ -31,7 +31,13 @@ import { isUuid } from "@/lib/validation/uuid";
 import { writeAudit } from "../audit";
 import { type Actor, type AdminActor, requireAdminActor } from "../auth/actor";
 import { generateLicenseCode } from "../codes/license-code";
+import {
+  afterChainEnds,
+  type ChainEnd,
+  endChainOnRevoke,
+} from "../renewals/chain-end";
 import { createRenewalPlan, type SavedCardForPlan } from "../renewals/plan";
+import { lockVideoForLicensing } from "./availability";
 import { afterResponse } from "./effects";
 import {
   cancelUnsentTransfer,
@@ -134,18 +140,21 @@ export async function revokeLicense(
 ): Promise<RevokeResult> {
   const admin = requireAdminActor(a);
   if (!isUuid(licenseId)) throw new LicenseNotFoundError();
-  const result = await db.transaction((tx) =>
+  const done = await db.transaction((tx) =>
     revokeIn(tx, admin, licenseId, reason, note?.trim() || null),
   );
-  if (result.ok && result.changed) {
+  if (done.result.ok && done.result.changed) {
     afterResponse(() => refundRevokedLicense(licenseId));
   }
-  return result;
+  // The chain ends with its current term (07 D127): its emails, sessions and card after the commit.
+  afterChainEnds(done.chainEnds, admin);
+  return done.result;
 }
 
 /**
- * revokeLicense's transaction: the license row locked first (as the UPDATE would lock it), then its creator transfer,
- * so nothing is written before a transfer in flight refuses the revoke.
+ * revokeLicense's transaction: the video locked first (07 D110: a chain's end writes its plan and rows), then the license
+ * row (as the UPDATE would lock it), then its creator transfer, so nothing is written before a transfer in flight
+ * refuses the revoke. The license's chain ends when it is the current term (endChainOnRevoke).
  */
 async function revokeIn(
   tx: Tx,
@@ -153,7 +162,13 @@ async function revokeIn(
   licenseId: string,
   reason: RevokedReason,
   note: string | null,
-): Promise<RevokeResult> {
+): Promise<{ result: RevokeResult; chainEnds: ChainEnd[] }> {
+  const [target] = await tx
+    .select({ videoId: license.videoId })
+    .from(license)
+    .where(eq(license.id, licenseId));
+  if (!target) throw new LicenseNotFoundError();
+  await lockVideoForLicensing(tx, target.videoId);
   const [found] = await tx
     .select({
       code: license.code,
@@ -167,11 +182,16 @@ async function revokeIn(
     .where(eq(license.id, licenseId))
     .for("no key update", { of: license });
   if (!found) throw new LicenseNotFoundError();
-  if (found.revokedAt) return { ok: true, changed: false };
+  if (found.revokedAt) {
+    return { result: { ok: true, changed: false }, chainEnds: [] };
+  }
   const { requestId, currency } = found;
   const sent = await cancelUnsentTransfer(tx, requestId);
   if (sent.transfer === "in_flight") {
-    return { ok: false, reason: "transfer_in_progress" };
+    return {
+      result: { ok: false, reason: "transfer_in_progress" },
+      chainEnds: [],
+    };
   }
   await tx
     .update(license)
@@ -211,7 +231,8 @@ async function revokeIn(
       amountCents: sent.amountCents,
     });
   }
-  return { ok: true, changed: true };
+  const chainEnds = await endChainOnRevoke(tx, licenseId, requestId, admin);
+  return { result: { ok: true, changed: true }, chainEnds };
 }
 
 /** A license as licenseFor answers: issueLicense's, and whether it is exclusive. */

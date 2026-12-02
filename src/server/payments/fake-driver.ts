@@ -174,14 +174,17 @@ function piStatusOf(row: RequestRow): PiStatus {
 /**
  * A renewal row's PaymentIntent `pi_fake_<id>` (02 §5.8 "Renewal parity"): always succeeded (the fake's charges never
  * fail; only the reconcile, findRenewalPayments, says whether a row was paid), captured automatically, on the chain's
- * Customer `cus_fake_<firstRequestId>`. A buyer-present payment (the row holds a session) saved its own card
- * `pm_fake_<id>` for later; an off-session one used the plan's.
+ * Customer `cus_fake_<firstRequestId>`. A buyer-present payment (the row holds a session) paid with its own card
+ * `pm_fake_<id>`, saved for later unless a manual row's box was left unticked; an off-session one used the plan's.
  */
 function renewalAuthorization(
   paymentIntentId: string,
   row: RequestRow,
 ): Authorization {
   const buyerPresent = row.sessionId !== null;
+  // The session's saveCard, as the row decided it: a manual row only with its box (P22g; Stripe saves nothing else).
+  const savesCard =
+    buyerPresent && (row.origin !== "manual_renewal" || row.autoRenewOptIn);
   return renewalPaymentOf({
     paymentIntentId,
     chargeId: `ch_fake_${row.id}`,
@@ -196,7 +199,7 @@ function renewalAuthorization(
     paymentMethodId: buyerPresent
       ? `pm_fake_${row.id}`
       : row.planPaymentMethodId,
-    setupFutureUsage: buyerPresent ? "off_session" : null,
+    setupFutureUsage: savesCard ? "off_session" : null,
   });
 }
 

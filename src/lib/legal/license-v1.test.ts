@@ -127,7 +127,7 @@ describe("License v1 text", () => {
     expect(rows).toContainEqual({
       group: "You get",
       label: "Renewal",
-      text: "Renews {renewal_interval} for {renewal_total} unless you turn it off. A higher price needs your OK.",
+      text: "Renews {renewal_interval} for {renewal_total} unless you turn it off. A higher price comes with 45 days' notice.",
       when: "auto_renew",
     });
   });

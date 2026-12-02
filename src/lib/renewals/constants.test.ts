@@ -48,7 +48,6 @@ describe("renewal constants (07 §10.2)", () => {
     expect(C.RENEWAL_REMINDER_SLOTS_BY_TERM.d30).toEqual(["d7", "h48"]);
     expect(C.RENEWAL_REMINDER_SLOTS_BY_TERM.m6).toEqual(["d30", "d7", "h48"]);
     expect(C.RENEWAL_REMINDER_SLOTS_BY_TERM.y1).toEqual(["d30", "d7", "h48"]);
-    expect(C.PRICE_PROPOSAL_REMINDER_OFFSETS).toEqual({ d15: 360, h72: 72 });
     expect(C.RESERVATION_REMINDER_OFFSETS).toEqual({ d7: 168, h48: 48 });
   });
 
@@ -59,18 +58,16 @@ describe("renewal constants (07 §10.2)", () => {
     expect(C.RENEWAL_CHECKOUT_MIN_MINUTES).toBe(30);
   });
 
-  it("names the four consent texts so CHECK renewal_consent_text_version accepts them", () => {
+  it("names the three consent texts so CHECK renewal_consent_text_version accepts them", () => {
     const versions = [
       C.RENEWAL_TERMS_VERSION,
       C.AUTO_RENEW_OFF_WARNING_VERSION,
-      C.RENEWAL_PRICE_TEXT_VERSION,
       C.PRICE_DECLINE_NOTICE_VERSION,
     ];
     expect(versions).toEqual([
-      "renewal-v1",
+      "renewal-v2",
       "auto-renew-off-v1",
-      "renewal-price-v1",
-      "price-decline-v1",
+      "price-decline-v2",
     ]);
     for (const v of versions) expect(v).toMatch(/^[a-z-]+-v[0-9]+$/);
   });

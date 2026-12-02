@@ -1,20 +1,28 @@
-import type {
-  AutoRenewOffReason,
-  LicenseRequestOrigin,
-  RenewableTermKey,
-  RenewalDisplayState,
-  RenewalPlanStatus,
-  RenewalPriceDirection,
-  RenewalProposalStatus,
-  TermKey,
+import {
+  type AutoRenewOffReason,
+  isOneOf,
+  type LicenseRequestOrigin,
+  RENEWABLE_TERM_KEYS,
+  type RenewableTermKey,
+  type RenewalDisplayState,
+  type RenewalPlanStatus,
+  type RenewalPriceDirection,
+  type RenewalProposalStatus,
+  type TermKey,
 } from "@/lib/domain/values";
-import { formatDeadline, formatMoney, formatPostDate } from "@/lib/format";
+import { formatMoney, formatPostDate } from "@/lib/format";
 import {
   isPaymentNeeded,
   paymentFailureVariant,
   TRANSIENT_CODE,
 } from "./charge-rules";
 import type { RenewalPrice } from "./price";
+import {
+  buyerRenewalOf,
+  estimateRenewalDate,
+  type RenewalCheckoutWindow,
+  renewalCheckoutWindow,
+} from "./reservation";
 
 // What a renewal chain shows its buyer and its creator (01 §4.9; 04 §9.9, §9.37, §11.11, §11.12; 05 S30, S31; 07 D117,
 // D133, D134, D136, D138). Pure and client-safe: pages and components read RenewalView, never a server row. The renewal
@@ -174,8 +182,9 @@ export const RENEWAL_COPY = {
       `You turned off auto-renewal on ${date}.`,
     price_increase_declined: (total: string) =>
       `You declined the new price, so auto-renewal turned off. You can still renew at ${total}.`,
-    price_increase_not_answered: (respondBy: string, total: string) =>
-      `You didn't answer the price change by ${respondBy}, so auto-renewal turned off. You can still accept ${total} to turn it back on, or decline.`,
+    /** Legacy rows only: nothing writes this reason since owner answer Q-239 (no accept step). DRAFT. */
+    price_increase_not_answered: (total: string) =>
+      `Auto-renewal turned off after a price change. You can still renew at ${total}.`,
     payment_failed: "Your renewal payment didn't go through.",
     creator_unavailable: (handle: string) =>
       `@${handle} can't receive payments right now, so this renewal didn't go through. You did nothing wrong.`,
@@ -185,7 +194,7 @@ export const RENEWAL_COPY = {
     confirmPayment: "Your bank asked you to confirm this payment.",
     newCard: "This card can't be charged. Pay with another card.",
     declined: "Your bank declined this payment.",
-    /** Until P22g adds Renew now and "You can renew yourself from {lock_date}." (Q-219). */
+    /** Never on: the panel's Renew now block says when the buyer can renew (Q-219; P22g). */
     neverOn: "You didn't turn on auto-renewal.",
   },
   facts: {
@@ -213,10 +222,14 @@ export const RENEWAL_COPY = {
       renewal_closed: "Renewal is closed for this license.",
       already_paid: "Your renewal is already paid.",
       retry: "Couldn't start checkout. Try again.",
+      /** P22g (DRAFT): the chain ended, or auto-renewal is off for a disabled video or a revoked license. */
+      not_renewable: "This license can't be renewed.",
     },
   },
   /** The return from a renewal Checkout (04 §11.11). `startDate` is formatLicenseDate's. */
   checkoutReturn: {
+    /** A reservation purchase's term starts at the payment (04 §11.11; 07 D122). */
+    paidToday: "Renewal paid. Your new term starts today.",
     checking: "Checking your payment…",
     paid: (startDate: string) =>
       `Renewal paid. Your new term starts on ${startDate}.`,
@@ -239,11 +252,54 @@ export const RENEWAL_COPY = {
       `Don't want to renew at this price? Decline before ${date} and auto-renewal turns off. Your license stays valid until ${endDate}.`,
     decline: "Decline",
   },
+  /** Renew now (04 §11.11; 05 §4.10 callouts 13–15; 07 D121, D133): auto-renewal off, from the lock date. DRAFT. */
+  renewNow: {
+    heading: (term: string) => `Renew for another ${term}`,
+    /** `breakdown` is priceWithBreakdown's. */
+    price: (breakdown: string) => `${breakdown}, charged now.`,
+    dates: (start: string, end: string) =>
+      `Your new term runs from ${start} to ${end}.`,
+    label: (total: string) => `Renew now · ${total}`,
+    from: (date: string) => `You can renew from ${date}.`,
+    closed: "Renewal closed 30 minutes before your license ends.",
+  },
+  /** The reservation (04 §11.11; 05 §4.10 callout 16; 07 D122): verbatim where 04 has it. DRAFT. */
+  reservation: {
+    title: "We're holding this video for you",
+    body: (
+      endDate: string,
+      reservationEnd: string,
+      breakdown: string,
+      handle: string,
+    ) =>
+      `Your license ended on ${endDate}, so you can't use the video right now. Until ${reservationEnd}, no one else can license it, and you can renew for ${breakdown}. Nothing is charged unless you renew. After ${reservationEnd}, @${handle} can license it to others.`,
+    label: (total: string) => `Renew for ${total}`,
+    note: "A new term starts when you pay.",
+  },
+  /** "Renew for another …" by term (05 frames: year, 6 months, 30 days; 07 D133). */
+  termWord: { d30: "30 days", m6: "6 months", y1: "year" },
+  /** TurnOffAutoRenewSheet (04 §9.22, §11.11; 07 D121; OQ-47): the warning verbatim; Keep it on is the primary. DRAFT. */
+  turnOff: {
+    button: "Turn off auto-renewal",
+    title: "Turn off auto-renewal?",
+    body: (endDate: string, handle: string) =>
+      `Your license stays valid until ${endDate}. After that, @${handle} can license this video to others right away. Because you're turning it off yourself, we won't hold the video for you after your license ends.`,
+    keep: "Keep it on",
+    confirm: "Turn off auto-renewal",
+    pending: "Turning off…",
+    done: (endDate: string) =>
+      `Auto-renewal is off. Your license stays valid until ${endDate}.`,
+    alreadyPaid:
+      "Your renewal was already paid, so your new term stays. Auto-renewal is off for the terms after it.",
+    /** P22g plan §5: a charge in flight didn't finish within the wait. */
+    charging: "Your renewal is being charged right now. Try again in a minute.",
+  },
   /** The decline notice (04 §11.11; 07 D137; OQ-53): acknowledging it is the decline; dismissing it decides nothing. */
   declineNotice: {
     title: "Decline the new renewal price?",
-    body: (total: string, endDate: string) =>
-      `Declining turns off auto-renewal right away, so we won't renew your license or charge you ${total}. Your license stays valid until ${endDate}. Until then you can still renew at ${total} from this page, and if you don't, we'll hold the video for you for 30 days after your license ends.`,
+    /** v2 (owner answer Q-242): no 30-day hold after a decline. DRAFT. */
+    body: (total: string, endDate: string, handle: string) =>
+      `Declining turns off auto-renewal right away, so we won't renew your license or charge you ${total}. Your license stays valid until ${endDate}. Until then you can still renew at ${total} from this page. After it ends, @${handle} can license this video to others.`,
     confirm: "Decline and turn off auto-renewal",
     cancel: "Not now",
     pending: "Declining…",
@@ -290,8 +346,8 @@ export const renewalPriceOf = (v: RenewalView): RenewalPrice | null =>
   v.autoRenew ? (v.lockedPrice ?? v.agreedPrice) : v.currentPrice;
 
 /**
- * Whether the view's panel carries the page's primary (05 WF-15: one per state): Pay now in payment_needed, at the open
- * row's locked amount. P22g adds Renew now and Renew for (a new price has no Accept since owner answer Q-239).
+ * Whether the view's panel carries Pay now as the page's primary (05 WF-15: one per state): payment_needed, at the open
+ * row's locked amount (a new price has no Accept since owner answer Q-239). The page counts an open RenewOffer too.
  */
 export const renewalHasPrimary = (v: RenewalView): boolean =>
   v.displayState === "payment_needed" && v.lockedPrice !== null;
@@ -302,12 +358,6 @@ export const totalOf = (p: RenewalPrice | null) =>
 
 /** The day a view's term ended: when it was revoked, else its end. */
 const endedDay = (v: RenewalView) => day(v.revokedAt ?? v.endsAt ?? v.startsAt);
-
-/** {respond_by}: the open increase's deadline in the viewer's zone, or null without one. */
-const respondByText = (v: RenewalView, timeZone: string) =>
-  v.pendingChange?.respondBy
-    ? formatDeadline(new Date(v.pendingChange.respondBy), timeZone)
-    : null;
 
 /** The states whose rows need the buyer and sort first on My licenses (04 §9.37); a new price doesn't (Q-239). */
 const NEEDS_BUYER: ReadonlySet<RenewalDisplayState> = new Set([
@@ -325,7 +375,7 @@ export function priceWithBreakdown(p: RenewalPrice): string {
 /**
  * A license's renewal state (01 §4.9, 03 §5.6), in this precedence: a revoked term or an ended plan → ended; a reserved
  * plan before its reservation ends → reserved; no plan → not_renewable while the term runs or has no end, else ended
- * (not_renewable is a standard license, 07 D133); a term that has ended → ended (nothing renews or holds it until P22g);
+ * (not_renewable is a standard license, 07 D133); a term that has ended → ended (until closeEndedTerms reserves it);
  * an auto renewal row the buyer must pay themselves (isPaymentNeeded: waiting on them, or a decline Pay now fixes) →
  * payment_needed; auto-renewal on with a pending increase →
  * price_change_pending; then auto_renew_on or auto_renew_off.
@@ -469,7 +519,7 @@ function paymentReasonLine(code: string | null): string | null {
   }
 }
 
-function reasonLineFor(v: RenewalView, timeZone: string): string | null {
+function reasonLineFor(v: RenewalView): string | null {
   if (v.displayState === "payment_needed") {
     return paymentReasonLine(v.renewalLastDeclineCode);
   }
@@ -486,12 +536,8 @@ function reasonLineFor(v: RenewalView, timeZone: string): string | null {
         : null;
     case "price_increase_declined":
       return r.price_increase_declined(offered);
-    case "price_increase_not_answered": {
-      const respondBy = respondByText(v, timeZone);
-      return respondBy
-        ? r.price_increase_not_answered(respondBy, offered)
-        : null;
-    }
+    case "price_increase_not_answered":
+      return r.price_increase_not_answered(offered);
     case "payment_failed":
       return r.payment_failed;
     case "creator_unavailable":
@@ -554,14 +600,8 @@ function noteFor(v: RenewalView, on: boolean): string | null {
   return null;
 }
 
-/**
- * Every string a RenewalView shows (04 §9.37, §11.11). `timeZone` is the viewer's, for {respond_by}; a server render
- * names it in UTC until P22f passes the viewer's zone (no state that prints it is reachable before P22f).
- */
-export function renewalDisplayCopy(
-  v: RenewalView,
-  { timeZone = "UTC" }: { timeZone?: string } = {},
-): RenewalDisplayCopy {
+/** Every string a RenewalView shows (04 §9.37, §11.11): UTC days, as the pages print them. */
+export function renewalDisplayCopy(v: RenewalView): RenewalDisplayCopy {
   const on =
     v.displayState === "auto_renew_on" ||
     v.displayState === "price_change_pending";
@@ -569,7 +609,7 @@ export function renewalDisplayCopy(
     pill: RENEWAL_COPY.pills[v.displayState],
     statusLine: statusLineFor(v.displayState, v.endsAt),
     sentence: sentenceFor(v),
-    reasonLine: reasonLineFor(v, timeZone),
+    reasonLine: reasonLineFor(v),
     facts: factsFor(v),
     lockLine:
       on && v.lockedPrice && v.endsAt
@@ -609,6 +649,72 @@ function priceChangeFor(v: RenewalView): PriceChangeCopy | null {
     applies: c.applies(date, total),
     extended: p.extended ? c.extended(endDate) : null,
     optOut: c.optOut(date, endDate),
-    noticeBody: RENEWAL_COPY.declineNotice.body(total, endDate),
+    noticeBody: RENEWAL_COPY.declineNotice.body(
+      total,
+      endDate,
+      v.creatorHandle,
+    ),
+  };
+}
+
+/** What the buyer can renew themselves now (07 D121, D122): Renew now or Renew for, its window and the new term's dates. */
+export type RenewOffer = {
+  window: RenewalCheckoutWindow;
+  /** The day the window opens: Renew now's lock date, or the day the reserved term ended. */
+  opensOn: string;
+  price: RenewalPrice;
+  termKey: RenewableTermKey;
+  /** ISO: the new term's start (the current end; a reservation purchase: now) and end. */
+  termStartsAt: string;
+  termEndsAt: string;
+} & (
+  | { kind: "manual" }
+  /** Renew for: `reservedUntil` is the reservation's last day. */
+  | { kind: "reservation"; reservedUntil: string }
+);
+
+/**
+ * The buyer's own renewal offer for a view at `now` (buyerRenewalOf): Renew now while auto-renewal is off on a running
+ * term, Renew for during the reservation; null otherwise.
+ */
+export function renewOfferOf(v: RenewalView, now: Date): RenewOffer | null {
+  if (!isOneOf(RENEWABLE_TERM_KEYS, v.termKey) || !v.endsAt || !v.currentPrice)
+    return null;
+  const endsAt = new Date(v.endsAt);
+  const renewal =
+    v.displayState === "reserved" && v.reservationEndsAt
+      ? buyerRenewalOf(
+          {
+            kind: "reservation",
+            startsAt: endsAt,
+            endsAt: new Date(v.reservationEndsAt),
+          },
+          now,
+        )
+      : v.displayState === "auto_renew_off" && v.lockDate
+        ? buyerRenewalOf(
+            {
+              kind: "manual",
+              lockAt: new Date(v.lockDate),
+              endsAt,
+              offReason: v.autoRenewOffReason,
+            },
+            now,
+          )
+        : null;
+  if (!renewal) return null;
+  return {
+    ...(renewal.kind === "reservation"
+      ? { kind: renewal.kind, reservedUntil: day(renewal.deadline) }
+      : { kind: renewal.kind }),
+    window: renewalCheckoutWindow(renewal, now),
+    opensOn: day(renewal.opensAt),
+    price: v.currentPrice,
+    termKey: v.termKey,
+    termStartsAt: renewal.termStartsAt.toISOString(),
+    termEndsAt: estimateRenewalDate(
+      renewal.termStartsAt,
+      v.termKey,
+    ).toISOString(),
   };
 }

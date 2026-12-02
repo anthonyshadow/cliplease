@@ -3,6 +3,7 @@
 import { refresh } from "next/cache";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
+import { formatPostDate } from "@/lib/format";
 import { RENEWAL_COPY } from "@/lib/renewals/display";
 import { type ActionError, type ActionResult, formError } from "@/lib/result";
 import { myLicensePath } from "@/lib/urls";
@@ -10,24 +11,38 @@ import { toBuyerActor } from "@/server/auth/actor";
 import { requireUser } from "@/server/auth/session";
 import { startRenewalCheckout } from "@/server/renewals/checkout";
 import { declineRenewalPrice as decline } from "@/server/renewals/proposals";
+import { turnOffAutoRenew as turnOff } from "@/server/renewals/turn-off";
 import { requestContext } from "@/server/request-context";
 import { redactErrors } from "@/server/rethrow-redacted";
 
+const RenewalCheckoutInput = z.object({ autoRenew: z.enum(["on", "off"]) });
+
 /**
- * Pay now (04 §9.37; 05 §4.10 callout 12; 07 D120, D126): the signed-in buyer's recovery Checkout for license
- * `licenseId`'s chain. The domain call re-checks the email; then the buyer goes to Checkout (a client navigation; a 303
- * only for a form posted without JS). Otherwise the refusal, for the panel's banner.
+ * A renewal Checkout for the signed-in buyer's license `licenseId` (04 §9.37, §11.11; 05 §4.10 callouts 12–16; 07 D120,
+ * D121, D122, D126; 03 T20): Pay now while the chain's automatic row needs the buyer, else Renew now or Renew for with
+ * the form's box ("Renew automatically …"; Pay now posts none), the address and user agent going into the consents. The
+ * domain call re-checks the email, the window and the video; then the buyer goes to Checkout (a client navigation; a
+ * 303 only for a form posted without JS). Otherwise the refusal, for the panel's banner.
  */
 export async function payRenewalNow(
   licenseId: string,
   _state: ActionError | null,
+  formData: FormData,
 ): Promise<ActionError | null> {
   return redactErrors("renewals.checkout_start_failed", async () => {
     const id = String(licenseId);
     const user = await requireUser(myLicensePath(id));
-    const result = await startRenewalCheckout(toBuyerActor(user), {
-      licenseId: id,
+    const form = RenewalCheckoutInput.safeParse({
+      autoRenew: formData.get("autoRenew"),
     });
+    const result = await startRenewalCheckout(
+      toBuyerActor(user),
+      {
+        licenseId: id,
+        autoRenew: form.success && form.data.autoRenew === "on",
+      },
+      await requestContext(),
+    );
     if (result.ok) redirect(result.url);
     return formError(result.reason, RENEWAL_COPY.payNow.refused[result.reason]);
   });
@@ -65,5 +80,45 @@ export async function declineRenewalPrice(input: {
     return result.ok
       ? { ok: true, data: undefined }
       : formError(result.reason, RENEWAL_COPY.declineNotice.notActionable);
+  });
+}
+
+const TurnOffInput = z.object({
+  licenseId: z.uuid(),
+  /** The OQ-47 warning confirmed (07 D121): only TurnOffAutoRenewSheet's confirm sends it. */
+  confirmedWarning: z.literal(true),
+});
+
+/**
+ * Turn off auto-renewal (04 §9.22, §11.11; 07 D121; OQ-47): the signed-in buyer's license `licenseId`, after the
+ * warning; the address and user agent go into the consent row. Returns the toast's words; a charge still running after
+ * the wait is a refusal to try again. The page refreshes.
+ */
+export async function turnOffAutoRenew(input: {
+  licenseId: string;
+  confirmedWarning: true;
+}): Promise<ActionResult<{ message: string }>> {
+  return redactErrors("renewals.turn_off_failed", async () => {
+    const parsed = TurnOffInput.safeParse(input);
+    if (!parsed.success) notFound();
+    const user = await requireUser(myLicensePath(parsed.data.licenseId));
+    const result = await turnOff(
+      toBuyerActor(user),
+      parsed.data,
+      await requestContext(),
+    );
+    if (!result.ok) {
+      if (result.reason === "not_found") notFound();
+      return formError(result.reason, RENEWAL_COPY.turnOff.charging);
+    }
+    refresh();
+    return {
+      ok: true,
+      data: {
+        message: result.renewalAlreadyPaid
+          ? RENEWAL_COPY.turnOff.alreadyPaid
+          : RENEWAL_COPY.turnOff.done(formatPostDate(result.endsAt)),
+      },
+    };
   });
 }

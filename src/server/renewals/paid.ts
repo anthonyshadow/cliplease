@@ -1,7 +1,14 @@
 import "server-only";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db/client";
-import { auditEvent, license, licenseRequest, renewalPlan } from "@/db/schema";
+import {
+  auditEvent,
+  license,
+  licenseRequest,
+  renewalConsent,
+  renewalPlan,
+  renewalReservation,
+} from "@/db/schema";
 import type { Currency } from "@/lib/domain/values";
 import { formatPostDate } from "@/lib/format";
 import { PAYMENT_MISMATCH_CODE } from "@/lib/renewals/charge-rules";
@@ -24,7 +31,7 @@ import {
   retrieveCheckout,
 } from "../payments";
 import type { Authorization } from "../payments/driver";
-import { detachSavedCard } from "./auto-renew";
+import { detachSavedCard, queueAutoRenewChanged } from "./auto-renew";
 import {
   clearStoredSession,
   type RenewalFence,
@@ -32,7 +39,9 @@ import {
   renewalHeldBy,
 } from "./claim";
 import { applyPlanTransition, updatePlanCard } from "./plan";
-import { applyProposalsOnRenewal } from "./proposals";
+import { applyOpenProposals, supersedeOpenProposals } from "./proposals";
+import { closeReservations } from "./reservation";
+import { planPriceColumns } from "./rows";
 import { collectEmail, type RenewalRunContext } from "./run-context";
 
 // T16 (03 §5.1, §3.7.2; 07 D116, D120): a renewal row paid, whichever path saw it first (the charge's fenced finish, the
@@ -63,13 +72,25 @@ async function paidFacts(requestId: string) {
       amountTotalCents: licenseRequest.amountTotalCents,
       expiresAt: licenseRequest.expiresAt,
       paymentIntentId: licenseRequest.stripePaymentIntentId,
+      autoRenewOptIn: licenseRequest.autoRenewOptIn,
+      licensePriceCents: licenseRequest.licensePriceCents,
+      platformFeeCents: licenseRequest.platformFeeCents,
+      platformFeeBps: licenseRequest.platformFeeBps,
+      platformFeeMinCents: licenseRequest.platformFeeMinCents,
+      reservationId: licenseRequest.renewalReservationId,
+      reservationStatus: renewalReservation.status,
       planId: renewalPlan.id,
+      planStatus: renewalPlan.status,
       customerId: renewalPlan.stripeCustomerId,
       renewedEndsAt: license.endsAt,
     })
     .from(licenseRequest)
     .innerJoin(renewalPlan, eq(renewalPlan.id, licenseRequest.renewalPlanId))
     .innerJoin(license, eq(license.id, licenseRequest.renewsLicenseId))
+    .leftJoin(
+      renewalReservation,
+      eq(renewalReservation.id, licenseRequest.renewalReservationId),
+    )
     .where(eq(licenseRequest.id, requestId));
   return row ?? null;
 }
@@ -82,7 +103,7 @@ async function paidFacts(requestId: string) {
  * the admin (02 §8.6's runbook: never a change, never a refund). Then one transaction: the video, the plan and the row locked (with `opts.fence`, only while that
  * claim holds), `renewal_paid` at the payment time (07 D116), the new term (issueLicense: from the renewed term's end,
  * its creator_transfer of the license price), the plan's current term moved (term_renewed) and its open proposals applied
- * (applyProposalsOnRenewal), a buyer-present payment's
+ * (applyOpenProposals), a buyer-present payment's
  * card taken as the plan's, renewal-succeeded queued and `renewal.paid` audited. After the commit: the emails (into
  * `opts.ctx` for a cron run), the creator transfer, and a replaced card's detach.
  */
@@ -111,13 +132,23 @@ export async function markRenewalPaid(
     });
     return "late";
   }
+  // A chain that ended (a revoke, a disable, an expired reservation) takes no new term: flagged, never changed.
+  if (
+    row.planStatus === "ended" ||
+    (row.reservationId !== null && row.reservationStatus !== "active")
+  ) {
+    await flagOnce(row, pi, a, "renewal.money_moved_late", {
+      reason: "chain_ended",
+    });
+    return "late";
+  }
   const done = await db.transaction((tx) => payIn(tx, row, pi, a, opts.fence));
   if (!done) {
     const now = await paidFacts(requestId);
     if (!now) throw new Error("markRenewalPaid: the row is gone");
     return (await settledOutcome(now, pi, a)) ?? "unclaimed";
   }
-  if (opts.ctx) collectEmail(opts.ctx, done.emailLogId);
+  if (opts.ctx) for (const id of done.emailIds) collectEmail(opts.ctx, id);
   else runEffects(done.effects);
   scheduleCreatorTransfer(requestId, a);
   const replaced = done.replacedPaymentMethodId;
@@ -240,6 +271,14 @@ async function payIn(
     .where(eq(renewalPlan.id, row.planId))
     .for("update");
   if (!plan) throw new Error("markRenewalPaid: the plan is gone");
+  if (row.reservationId) {
+    const [reservation] = await tx
+      .select({ status: renewalReservation.status })
+      .from(renewalReservation)
+      .where(eq(renewalReservation.id, row.reservationId))
+      .for("update");
+    if (reservation?.status !== "active") return null;
+  }
   const [held] = await tx
     .select({ id: licenseRequest.id })
     .from(licenseRequest)
@@ -274,19 +313,54 @@ async function payIn(
       .set({ paymentAction: null, paymentActionAt: null })
       .where(eq(licenseRequest.id, row.id));
   }
-  // The new term starts where the renewed one ends: no day lost, «Upcoming» until then (J9.1, 07 D133).
-  const issued = await issueLicense(tx, row.id, row.renewedEndsAt, {
-    actor: a,
-  });
+  // The new term starts where the renewed one ends: no day lost, «Upcoming» until then (J9.1, 07 D133). A reservation
+  // purchase starts at the payment, never back-dated (07 D122): the ended term's rights stay ended.
+  const issued = await issueLicense(
+    tx,
+    row.id,
+    row.reservationId ? paidAt : row.renewedEndsAt,
+    { actor: a },
+  );
+  const manual = row.origin === "manual_renewal";
+  // The box on a manual renewal turns auto-renewal on with the new term (07 D121, 03 T20); without it the chain stays
+  // off with no reason: the new term renews only manually and gets no reservation (03 §5.6).
+  const turnsOn = manual && row.autoRenewOptIn && !plan.autoRenew;
   await applyPlanTransition(
     tx,
     plan.id,
-    "term_renewed",
-    { currentLicenseId: issued.licenseId },
+    row.reservationId ? "reservation_converted" : "term_renewed",
+    turnsOn
+      ? {
+          currentLicenseId: issued.licenseId,
+          autoRenew: true,
+          autoRenewOffReason: null,
+          autoRenewChangedAt: paidAt,
+        }
+      : { currentLicenseId: issued.licenseId },
     a,
   );
-  // The notified increase was just charged; a scheduled decrease prices the term after this one (Q-239; 07 D119).
-  await applyProposalsOnRenewal(tx, plan.id, a);
+  let autoRenewEmailId: string | null = null;
+  if (manual) {
+    // The buyer paid this price: it is the agreed one now, and a waiting increase has nothing left to price (07 D138).
+    await tx
+      .update(renewalPlan)
+      .set({ ...planPriceColumns(row), autoRenewOffReason: null })
+      .where(eq(renewalPlan.id, plan.id));
+    await supersedeOpenProposals(tx, plan.id);
+    if (turnsOn) autoRenewEmailId = await queueAutoRenewOn(tx, plan, row.id);
+  } else {
+    // The notified increase was just charged; a scheduled decrease prices the term after this one (Q-239; 07 D119).
+    await applyOpenProposals(tx, plan.id, a);
+  }
+  if (row.reservationId) {
+    await closeReservations(
+      tx,
+      eq(renewalReservation.id, row.reservationId),
+      { status: "converted", convertedLicenseRequestId: row.id },
+      a,
+      { renewalRequestId: row.id, licenseId: issued.licenseId },
+    );
+  }
   // A buyer-present payment (a recovery Checkout) confirmed the card: its saved card becomes the plan's (07 D115).
   let replacedPaymentMethodId: string | null = null;
   if (pi.setupFutureUsage === "off_session") {
@@ -299,6 +373,7 @@ async function payIn(
     await updatePlanCard(tx, plan.id, {
       card: newCard,
       reconfirmRequiredAt: null,
+      customerId: pi.customerId,
     });
     if (newCard) {
       replacedPaymentMethodId = plan.stripePaymentMethodId;
@@ -332,13 +407,39 @@ async function payIn(
       currency: row.currency,
     },
   });
+  const emailIds = [emailLogId, autoRenewEmailId].filter(
+    (id): id is string => id !== null,
+  );
   return {
-    emailLogId,
-    effects: emailLogId
-      ? [...moved.effects, { kind: "email" as const, emailLogId }]
-      : moved.effects,
+    emailIds,
+    effects: [
+      ...moved.effects,
+      ...emailIds.map((id) => ({ kind: "email" as const, emailLogId: id })),
+    ],
     replacedPaymentMethodId,
   };
+}
+
+/** auto-renew-changed (turned on) for a manual renewal paid with the box: keyed by its auto_renew_on consent (05 §8; I36). */
+async function queueAutoRenewOn(
+  tx: Tx,
+  plan: { id: string; buyerEmail: string },
+  rowId: string,
+): Promise<string | null> {
+  const [consent] = await tx
+    .select({ id: renewalConsent.id })
+    .from(renewalConsent)
+    .where(
+      and(
+        eq(renewalConsent.licenseRequestId, rowId),
+        eq(renewalConsent.kind, "auto_renew_on"),
+      ),
+    )
+    .orderBy(desc(renewalConsent.createdAt))
+    .limit(1);
+  if (!consent)
+    throw new Error("markRenewalPaid: the box has no consent (I36)");
+  return queueAutoRenewChanged(tx, plan, "on", consent.id);
 }
 
 /** A renewal row as the helpers below need it. */

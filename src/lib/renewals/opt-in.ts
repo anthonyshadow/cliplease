@@ -1,6 +1,5 @@
 import type { Currency, RenewableTermKey } from "@/lib/domain/values";
 import { formatMoney, formatPostDate, joinList, sentences } from "@/lib/format";
-import { computeEndsAt } from "@/lib/licensing/ends-at";
 import { GENERIC_ERROR_MESSAGE } from "@/lib/result";
 import { SIGN_IN_COPY } from "@/lib/sign-in";
 import { EMAIL_MESSAGE } from "@/lib/validation/email";
@@ -55,16 +54,6 @@ export const renewalRemindersLabel = (termKey: RenewableTermKey) =>
     "and",
   );
 
-/** A term bought at `now`: its end, which is also its renewal date (07 D134; computeEndsAt, 07 D33). */
-export function estimateRenewalDate(
-  now: Date,
-  termKey: RenewableTermKey,
-): Date {
-  const endsAt = computeEndsAt(now, termKey);
-  if (!endsAt) throw new Error("estimateRenewalDate: an exclusive term ends");
-  return endsAt;
-}
-
 /**
  * The submit line (07 D142): "Auto-renewal is on: CA$5,197.50 every year from 20 Nov 2027. Turn it off any time at
  * {appHost}/licenses." The host comes from APP_URL, never hard-coded (04 §9.32).
@@ -100,7 +89,7 @@ export function renewalTermsText(i: {
     `We'll charge ${i.card} ${priceWithBreakdown(i.price)} on ${i.renewalDate}, the day this term ends, and ${renewalIntervalLabel(i.termKey)} after that, until you turn auto-renewal off.`,
     RENEWAL_COPY.chargeLine,
     `We email you ${renewalRemindersLabel(i.termKey)} before each renewal.`,
-    "A higher price is never charged unless you accept it; if you don't, auto-renewal turns off.",
+    "If the price goes up, we email you at least 45 days before the renewal it applies to, and you can turn auto-renewal off before then.",
     `Turn it off any time in My licenses; your license stays valid until ${i.endDate}.`,
   );
 }

@@ -78,7 +78,9 @@ const decreased = (applies: DecreaseApplies) =>
   );
 
 const declined = () =>
-  renderEmail(<RenewalPriceResponse data={data(false)} declined={RAISED} />);
+  renderEmail(
+    <RenewalPriceResponse data={data(false)} declined={RAISED} handle="maya" />,
+  );
 
 const BREAKDOWN =
   "CA$5,775.00 per renewal (every year; license CA$5,250.00 + service fee CA$525.00)";
@@ -153,13 +155,13 @@ describe("renewal-price-decreased (05 §8; 07 D119 rules 1, 3, 4)", () => {
 });
 
 describe("renewal-price-response (07 D137)", () => {
-  it("declined: auto-renewal off, valid to the end, the declined price for a manual renewal and the 30-day hold", async () => {
+  it("declined: auto-renewal off, valid to the end, the declined price for a manual renewal, and no hold (Q-242)", async () => {
     expect(renewalPriceResponseSubject()).toBe(
       "You declined the new renewal price",
     );
     const { text } = await declined();
     expect(text).toContain(
-      `Auto-renewal is now off. Your license stays valid until ${DATE}; you can still renew at CA$5,775.00 until then, and we'll hold the video for you for 30 days after it ends.`,
+      `Auto-renewal is now off. Your license stays valid until ${DATE}, and you can still renew at CA$5,775.00 until then. After it ends, @maya can license this video to others.`,
     );
   });
 });

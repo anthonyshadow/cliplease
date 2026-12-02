@@ -21,6 +21,9 @@ export const CLAIM_FREE = or(
   sql`${licenseRequest.paymentActionAt} < now() - make_interval(mins => ${STUCK_CLAIM_MINUTES}::int)`,
 );
 
+/** CLAIM_FREE as a selectable boolean (a claim with no time counts as live). */
+export const CLAIM_IS_FREE = sql<boolean>`coalesce(${CLAIM_FREE}, false)`;
+
 /**
  * A payment in flight on the row: a live claim (not CLAIM_FREE) or a stored Checkout session. A renewal price can't be
  * declined (07 D137) or extended for (owner answer Q-236) while it is.

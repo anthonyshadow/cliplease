@@ -14,11 +14,13 @@ import { errorName, logEvent } from "@/server/log";
 import { createConsoleDriver } from "./drivers/console";
 import { composeLicenseApprovedEmail } from "./license-emails";
 import {
+  composeAutoRenewChangedEmail,
   composeRenewalLockedEmail,
   composeRenewalPaymentFailedEmail,
   composeRenewalPriceEmail,
   composeRenewalReminderEmail,
   composeRenewalSucceededEmail,
+  composeReservationEmail,
 } from "./renewal-emails";
 import { composeRequestEmail } from "./request-emails";
 import { signInCodeSubject } from "./subjects";
@@ -81,7 +83,8 @@ export async function queueEmail(
       | "license"
       | "social_account"
       | "renewal_plan"
-      | "renewal_price_proposal";
+      | "renewal_price_proposal"
+      | "renewal_reservation";
     entityId: string;
     idempotencyKey: string;
     to: string;
@@ -322,6 +325,19 @@ async function compose(row: EmailLog): Promise<Message | null> {
     }
     case "renewal-succeeded": {
       const email = await composeRenewalSucceededEmail(db, row.entityId);
+      return email && { template, ...email };
+    }
+    case "auto-renew-changed": {
+      const email = await composeAutoRenewChangedEmail(
+        db,
+        row.entityId,
+        row.idempotencyKey,
+      );
+      return email && { template, ...email };
+    }
+    case "renewal-reservation-started":
+    case "renewal-reservation-reminder": {
+      const email = await composeReservationEmail(db, template, row.entityId);
       return email && { template, ...email };
     }
     case "renewal-price-proposed":

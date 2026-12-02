@@ -160,6 +160,10 @@ export async function loadRenewalViews(
       .select({
         planId: renewalReservation.renewalPlanId,
         endsAt: renewalReservation.endsAt,
+        currency: renewalReservation.currency,
+        licensePriceCents: renewalReservation.licensePriceCents,
+        platformFeeCents: renewalReservation.platformFeeCents,
+        amountTotalCents: renewalReservation.amountTotalCents,
       })
       .from(renewalReservation)
       .where(
@@ -229,7 +233,15 @@ export async function loadRenewalViews(
       autoRenewOffReason: plan.autoRenewOffReason,
       autoRenewChangedAt: iso(plan.autoRenewChangedAt),
       agreedPrice: price,
-      currentPrice: price,
+      // During a reservation, what renewing costs is its locked price (07 D122).
+      currentPrice: reservation
+        ? {
+            currency: reservation.currency,
+            licensePriceCents: reservation.licensePriceCents,
+            platformFeeCents: reservation.platformFeeCents,
+            totalCents: reservation.amountTotalCents,
+          }
+        : price,
       lockedPrice:
         openRow?.origin === "auto_renewal" &&
         openRow.renewsLicenseId === term.licenseId

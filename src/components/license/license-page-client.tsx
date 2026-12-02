@@ -537,7 +537,7 @@ export function LicensePageClient({
           <RenewalOptIn
             termKey={selection.term}
             price={quote}
-            renderedAt={page.renderedAt}
+            termStartsAt={page.renderedAt}
             checked={ticked}
             onCheckedChange={tick}
           >

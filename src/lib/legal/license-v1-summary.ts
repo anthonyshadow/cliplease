@@ -54,7 +54,8 @@ export const LICENSE_V1_SUMMARY: LicenseSummary = {
         },
         {
           label: "Renewal",
-          text: "Renews {renewal_interval} for {renewal_total} unless you turn it off. A higher price needs your OK.",
+          // Owner answers Q-239, Q-243: the Terms' renewal rules it summarizes changed; License v1's own text didn't.
+          text: "Renews {renewal_interval} for {renewal_total} unless you turn it off. A higher price comes with 45 days' notice.",
           when: "auto_renew",
         },
       ],

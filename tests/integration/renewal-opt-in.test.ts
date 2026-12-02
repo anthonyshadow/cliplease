@@ -12,10 +12,8 @@ import type { LicenseRequest, Video } from "../../src/db/schema/types";
 import { REQUEST_EMAIL_COPY } from "../../src/emails/request-copy";
 import { computeEndsAt } from "../../src/lib/licensing/ends-at";
 import { RENEWAL_TERMS_VERSION } from "../../src/lib/renewals/constants";
-import {
-  buildRenewalConsentLine,
-  estimateRenewalDate,
-} from "../../src/lib/renewals/opt-in";
+import { buildRenewalConsentLine } from "../../src/lib/renewals/opt-in";
+import { estimateRenewalDate } from "../../src/lib/renewals/reservation";
 import { MINUTE_MS } from "../../src/lib/time";
 import { LAZY, WEBHOOK } from "../../src/server/auth/actor";
 import type { SessionUser } from "../../src/server/auth/session";

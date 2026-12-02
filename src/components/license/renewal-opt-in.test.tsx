@@ -18,7 +18,7 @@ const show = (
     <RenewalOptIn
       termKey={termKey}
       price={AGREED_PRICE}
-      renderedAt={RENDERED_AT}
+      termStartsAt={RENDERED_AT}
       checked={checked}
       onCheckedChange={onCheckedChange}
     >
@@ -99,7 +99,7 @@ describe("RenewalOptIn (04 §9.36; 07 D114, D134, D142)", () => {
       <RenewalOptIn
         termKey="y1"
         price={AGREED_PRICE}
-        renderedAt="2026-11-20T23:30:00.000Z"
+        termStartsAt="2026-11-20T23:30:00.000Z"
         checked={false}
         onCheckedChange={vi.fn()}
       />,

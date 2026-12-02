@@ -589,30 +589,6 @@ describe("closeEndedTerms: the end without a reservation (07 D122; OQ-47)", () =
       { endsIn: -HOUR_MS },
       (c) => insertRenewalRequest(c, c.license),
     ],
-    [
-      "price_increase_declined",
-      {
-        endsIn: -HOUR_MS,
-        autoRenew: false,
-        offReason: "price_increase_declined",
-      },
-    ],
-    [
-      "price_increase_not_answered",
-      {
-        endsIn: -HOUR_MS,
-        autoRenew: false,
-        offReason: "price_increase_not_answered",
-      },
-    ],
-    [
-      "payment_failed",
-      { endsIn: -HOUR_MS, autoRenew: false, offReason: "payment_failed" },
-    ],
-    [
-      "creator_unavailable",
-      { endsIn: -HOUR_MS, autoRenew: false, offReason: "creator_unavailable" },
-    ],
     ["a running term", { endsIn: DAY_MS, autoRenew: false }],
   ])("leaves alone %s", async (_name, options, after) => {
     const c = await chain(options);
@@ -628,8 +604,25 @@ describe("closeEndedTerms: the end without a reservation (07 D122; OQ-47)", () =
   });
 });
 
+describe("closeEndedTerms: the buyer's own choices end the chain (OQ-47; owner answer Q-242)", () => {
+  it.each(["price_increase_declined", "price_increase_not_answered"] as const)(
+    "%s: the plan ends, no reservation",
+    async (offReason) => {
+      const c = await chain({ endsIn: -HOUR_MS, autoRenew: false, offReason });
+      expect(await close(c)).toEqual({ reservationsStarted: 0, plansEnded: 1 });
+      expect((await planRow(c.plan.id)).status).toBe("ended");
+      expect(
+        await db
+          .select()
+          .from(renewalReservation)
+          .where(eq(renewalReservation.renewalPlanId, c.plan.id)),
+      ).toEqual([]);
+    },
+  );
+});
+
 describe("the cron and the lazy run (J13.24; 07 D124)", () => {
-  it("answers 401 without the right bearer and runs nothing; 60 s, no cache, exactly its seven keys", async () => {
+  it("answers 401 without the right bearer and runs nothing; 60 s, no cache, exactly its ten keys", async () => {
     expect(maxDuration).toBe(60);
     const c = await chain({ endsIn: 44 * DAY_MS });
     for (const authorization of [undefined, "Bearer wrong", "Basic x"]) {
@@ -640,6 +633,7 @@ describe("the cron and the lazy run (J13.24; 07 D124)", () => {
     expect(await renewalRowsOf(c.license.id)).toEqual([]);
     const counts = await countsOf(await cron(`Bearer ${env.CRON_SECRET}`));
     expect(Object.keys(counts).sort()).toEqual([
+      "cardsDetached",
       "chargeFailures",
       "charged",
       "emailsSent",
@@ -647,6 +641,8 @@ describe("the cron and the lazy run (J13.24; 07 D124)", () => {
       "plansEnded",
       "renewalsFailed",
       "renewalsOpened",
+      "reservationsExpired",
+      "reservationsStarted",
     ]);
   });
 
@@ -664,7 +660,10 @@ describe("the cron and the lazy run (J13.24; 07 D124)", () => {
       charged: 0,
       chargeFailures: 0,
       renewalsFailed: 0,
+      reservationsStarted: 0,
       plansEnded: 1,
+      reservationsExpired: 0,
+      cardsDetached: 0,
       emailsSent: 4,
     });
     await onlyRenewalRow(both.license.id);
@@ -678,7 +677,10 @@ describe("the cron and the lazy run (J13.24; 07 D124)", () => {
       charged: 0,
       chargeFailures: 0,
       renewalsFailed: 0,
+      reservationsStarted: 0,
       plansEnded: 0,
+      reservationsExpired: 0,
+      cardsDetached: 0,
       emailsSent: 0,
     });
     expect(await tableCounts()).toEqual(before);

@@ -3,13 +3,13 @@ import type { RenewableTermKey } from "@/lib/domain/values";
 import { AGREED_PRICE } from "../../../tests/helpers/renewal-view-fixtures";
 import {
   buildRenewalConsentLine,
-  estimateRenewalDate,
   INLINE_EMAIL_CODE_ERRORS,
   inlineEmailCodeErrorKey,
   RENEWAL_OPT_IN_COPY,
   renewalRemindersLabel,
   renewalTermsText,
 } from "./opt-in";
+import { estimateRenewalDate } from "./reservation";
 
 // 07 D114, D133, D134, D142 and §10's worked examples. The Verify step also runs this file under TZ=America/Los_Angeles
 // and TZ=Pacific/Auckland: nothing here depends on the process's zone.
@@ -80,7 +80,7 @@ describe("renewalTermsText (07 D142, D134; DRAFT)", () => {
         card: "this card",
       }),
     ).toBe(
-      "We'll charge this card CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50) on 20 Nov 2027, the day this term ends, and every year after that, until you turn auto-renewal off. We charge your card on the renewal date, before your current term ends (at most about a day before). We email you 30 days, 7 days and 48 hours before each renewal. A higher price is never charged unless you accept it; if you don't, auto-renewal turns off. Turn it off any time in My licenses; your license stays valid until 20 Nov 2027.",
+      "We'll charge this card CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50) on 20 Nov 2027, the day this term ends, and every year after that, until you turn auto-renewal off. We charge your card on the renewal date, before your current term ends (at most about a day before). We email you 30 days, 7 days and 48 hours before each renewal. If the price goes up, we email you at least 45 days before the renewal it applies to, and you can turn auto-renewal off before then. Turn it off any time in My licenses; your license stays valid until 20 Nov 2027.",
     );
   });
 

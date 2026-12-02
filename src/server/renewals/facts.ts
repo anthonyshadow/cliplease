@@ -3,6 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import type { db } from "@/db/client";
 import { license, licenseRequest, renewalPlan } from "@/db/schema";
 import type { RenewalEmailData } from "@/emails/renewal-copy";
+import type { TermKey } from "@/lib/domain/values";
 import { formatEmailDateTime, formatPostDate } from "@/lib/format";
 import { renewalPriceOf } from "@/lib/renewals/display";
 import {
@@ -24,6 +25,9 @@ export type RenewalFacts = {
   mode: RenewalReminderMode;
   /** The plan's buyer_email (07 D123). */
   recipientEmail: string;
+  /** The creator's handle and the term's length, as the view reads them. */
+  handle: string;
+  termKey: TermKey;
 };
 
 /**
@@ -86,6 +90,9 @@ export async function loadRenewalFacts(
             ? zoned(new Date(change.respondBy))
             : null,
         },
+        reservedUntil: view.reservationEndsAt
+          ? zoned(new Date(view.reservationEndsAt))
+          : null,
         manageUrl: `${env.APP_URL}${myLicensePath(licenseId)}`,
       },
     },
@@ -94,5 +101,7 @@ export async function loadRenewalFacts(
       cardReconfirmRequired: row.cardReconfirmRequiredAt !== null,
     }),
     recipientEmail: row.recipientEmail,
+    handle: view.creatorHandle,
+    termKey: view.termKey,
   };
 }

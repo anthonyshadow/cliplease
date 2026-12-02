@@ -160,7 +160,7 @@ describe("license-approved (05 §8, to the buyer; 01 J9.3; 07 D98)", () => {
       `We'll charge your card CA$5,197.50 (license CA$4,725.00 + service fee CA$472.50) on ${RENEWAL_DATE}, the day this term ends, and every year after that, until you turn auto-renewal off.`,
       "We charge your card on the renewal date, before your current term ends (at most about a day before).",
       "We email you 30 days, 7 days and 48 hours before each renewal.",
-      "A higher price is never charged unless you accept it; if you don't, auto-renewal turns off.",
+      "If the price goes up, we email you at least 45 days before the renewal it applies to, and you can turn auto-renewal off before then.",
       "Turn it off any time in My licenses; your license stays valid until 20 Nov 2027, 15:00 UTC.",
       "Manage or turn off auto-renewal in My licenses",
       `Renewal terms: ${TERMS_URL}`,

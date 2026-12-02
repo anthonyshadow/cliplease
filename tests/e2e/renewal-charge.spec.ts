@@ -13,9 +13,10 @@ import { expectNoBareDollar } from "./helpers/layout";
 import {
   endsAtOf,
   licenseIdOf,
+  ONE_YEAR_EXCLUSIVE,
   renewalOf,
   runRenewalsCron,
-  shiftLicense,
+  walkToChargeSlot,
 } from "./helpers/renewals";
 import { uniqueEmail } from "./helpers/sign-in";
 import { cleanCreatedVideos } from "./helpers/videos";
@@ -27,29 +28,6 @@ import { cleanCreatedVideos } from "./helpers/videos";
 // reads this chain's own rows, as renewal-schedule.spec does. [int] proves the counts.
 test.use({ reducedMotion: "reduce" });
 test.afterEach(cleanCreatedVideos);
-
-const ONE_YEAR_EXCLUSIVE = {
-  use: "paid_social",
-  term: "y1",
-  territory: "worldwide",
-  exclusive: true,
-  autoRenew: true,
-} as const;
-
-/** Lock at 44 days, the d30 reminder at 20 days, then the charge slot with 3 hours left: one cron call after each. */
-async function walkToChargeSlot(
-  licenseId: string,
-  baseURL: string,
-  beforeSlot?: () => Promise<void>,
-): Promise<void> {
-  for (const endsIn of ["44d", "20d"]) {
-    shiftLicense(licenseId, endsIn);
-    await runRenewalsCron(baseURL);
-  }
-  await beforeSlot?.();
-  shiftLicense(licenseId, "3h");
-  await runRenewalsCron(baseURL);
-}
 
 /** The buyer's own page in the context buyLicense signed in, off /r before its refresh. */
 async function buyerPage(context: BrowserContext) {

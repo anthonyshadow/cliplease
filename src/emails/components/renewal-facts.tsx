@@ -17,6 +17,8 @@ export type RenewalFactsData = {
   renewalPrice: RenewalPrice;
   /** An open increase awaiting the buyer's answer (P22f fills it): its price and, while `pending`, its deadline. */
   pendingChange: { newPrice: RenewalPrice; respondBy: string | null } | null;
+  /** The reservation's end (05 §8's reservation emails; P22g, additive), or null. */
+  reservedUntil?: string | null;
   /** `{APP_URL}/licenses/<licenseId>`: the page signs in with `next` when needed. */
   manageUrl: string;
 };
@@ -37,8 +39,9 @@ export function RenewalFacts({ facts }: { facts: RenewalFactsData }) {
     ],
     [facts.autoRenew ? f.renewsOn : f.ends, facts.date],
     [f.autoRenewal, facts.autoRenew ? f.on : f.off],
-    [f.renewalPrice, priceWithBreakdown(facts.renewalPrice)],
   ];
+  if (facts.reservedUntil) rows.push([f.reservedUntil, facts.reservedUntil]);
+  rows.push([f.renewalPrice, priceWithBreakdown(facts.renewalPrice)]);
   if (change) {
     rows.push([
       RENEWAL_EMAIL_COPY.facts.priceChange,

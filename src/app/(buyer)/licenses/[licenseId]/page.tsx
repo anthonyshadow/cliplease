@@ -24,7 +24,11 @@ import {
 } from "@/lib/licensing/license-record";
 import { PRIVATE_PAGE } from "@/lib/private-page";
 import { renewalCheckoutReturn } from "@/lib/renewals/checkout-return";
-import { RENEWAL_COPY, renewalHasPrimary } from "@/lib/renewals/display";
+import {
+  RENEWAL_COPY,
+  renewalHasPrimary,
+  renewOfferOf,
+} from "@/lib/renewals/display";
 import { originalExtension } from "@/lib/upload/limits";
 import {
   myLicenseDownloadPath,
@@ -41,6 +45,7 @@ import {
   reconcileRenewalCheckoutReturn,
 } from "@/server/renewals/checkout";
 import { runRenewalStepsForPlan } from "@/server/renewals/cron";
+import { settleEndedChain } from "@/server/renewals/reservation";
 import { licenseRenewalView } from "@/server/renewals/view";
 import { payRenewalNow } from "./actions";
 
@@ -80,11 +85,11 @@ function checkoutLine(
 ): RenewalCheckoutLine | null {
   if (returned?.state === "pending") return { kind: "checking" };
   if (returned?.state === "paid") {
-    const startDate = formatLicenseDate(returned.startsAt);
-    return {
-      kind: "paid",
-      message: RENEWAL_COPY.checkoutReturn.paid(startDate),
-    };
+    // A reservation purchase starts at the payment (07 D122): "starts today".
+    const message = returned.startedAtPayment
+      ? RENEWAL_COPY.checkoutReturn.paidToday
+      : RENEWAL_COPY.checkoutReturn.paid(formatLicenseDate(returned.startsAt));
+    return { kind: "paid", message };
   }
   return canceled ? { kind: "canceled" } : null;
 }
@@ -118,16 +123,24 @@ export default async function MyLicensePage({
       ? await reconcileRenewalCheckoutReturn(license.renewalPlanId, sessionId)
       : null;
   const checkout = checkoutLine(returned, canceled);
-  const renewal = await licenseRenewalView(found, new Date());
+  const now = new Date();
+  let renewal = await licenseRenewalView(found, now);
+  // Owner answer Q-241: an ended term or reservation is closed before the page renders, so the buyer sees the real state.
+  if (renewal.planId && renewal.displayState === "ended") {
+    await settleEndedChain(renewal.planId);
+    renewal = await licenseRenewalView(found, now);
+  }
   // Pay now, decided once (05 WF-15: the page's one primary while it shows): hidden while a return is checked.
+  const action = payRenewalNow.bind(null, license.id);
   const price = renewal.lockedPrice;
   const payNow =
     price && renewalHasPrimary(renewal) && checkout?.kind !== "checking"
-      ? {
-          action: payRenewalNow.bind(null, license.id),
-          total: formatMoney(price.totalCents, price.currency),
-        }
+      ? { action, total: formatMoney(price.totalCents, price.currency) }
       : null;
+  // Renew now / Renew for (07 D121, D122): the buyer's own renewal, hidden while a return is checked.
+  const offer =
+    checkout?.kind === "checking" ? null : renewOfferOf(renewal, now);
+  const renew = offer ? { action, offer } : null;
   // The chain's renewal steps after the response (07 D124): the lock, a due reminder, an ending, never a charge. This
   // view may be one step behind; a reload shows the result.
   const { planId } = renewal;
@@ -170,6 +183,7 @@ export default async function MyLicensePage({
         mode="account"
         view={renewal}
         payNow={payNow}
+        renew={renew}
         checkout={checkout}
       />
       <LicenseFiles
@@ -187,7 +201,7 @@ export default async function MyLicensePage({
         }}
         pdfHref={myLicenseDownloadPath(license.id, "pdf")}
         failed={isDownloadFailed(query)}
-        secondary={payNow !== null}
+        secondary={payNow !== null || offer?.window === "open"}
       />
       <div className="flex flex-col gap-2">
         <p className="text-callout text-ink">{BUYER.verifyLead}</p>

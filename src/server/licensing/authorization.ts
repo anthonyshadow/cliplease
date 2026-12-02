@@ -44,7 +44,11 @@ export function renewalPaymentMismatches(
     ["currency", auth.currency === row.currency],
     ["captureMethod", auth.captureMethod === "automatic"],
     ...routingChecks(row.id, auth),
-    ["customerId", auth.customerId === row.customerId],
+    // A chain with no Customer yet (never on: a manual renewal, P22g) takes the payment's; the request id binds it.
+    [
+      "customerId",
+      row.customerId === null || auth.customerId === row.customerId,
+    ],
   ]);
 }
 

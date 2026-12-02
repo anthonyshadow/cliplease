@@ -431,6 +431,7 @@ describe("the buyer is needed, and Pay now (J13.12, J13.13; 03 T20; 07 D120)", (
     expect(await reconcileRenewalCheckoutReturn(d.plan.id, sessionId)).toEqual({
       state: "paid",
       startsAt: d.license.endsAt,
+      startedAtPayment: false,
     });
   });
 

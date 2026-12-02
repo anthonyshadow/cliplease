@@ -137,8 +137,49 @@ export const RENEWAL_EMAIL_COPY = {
   /** One email per answer (07 D137); a decline is the only answer since owner answer Q-239. */
   priceResponse: {
     declinedSubject: "You declined the new renewal price",
-    declined: (endDate: string, total: string) =>
-      `Auto-renewal is now off. Your license stays valid until ${endDate}; you can still renew at ${total} until then, and we'll hold the video for you for 30 days after it ends.`,
+    /** Owner answer Q-242: no 30-day hold after a decline. */
+    declined: (endDate: string, total: string, handle: string) =>
+      `Auto-renewal is now off. Your license stays valid until ${endDate}, and you can still renew at ${total} until then. After it ends, @${handle} can license this video to others.`,
+  },
+  /**
+   * auto-renew-changed (05 §8; 07 D121, D127): the buyer turned it off, it was turned on (a renewal with the box), or the
+   * system turned it off (a disabled video, a revoked license). DRAFT (OQ-28).
+   */
+  autoRenewChanged: {
+    subject: {
+      off: "Auto-renewal is off",
+      on: "Auto-renewal is on",
+      system: "Auto-renewal was turned off",
+    },
+    off: (title: string, date: string, endDate: string, handle: string) =>
+      `You turned off auto-renewal for “${title}” on ${date}. Nothing more will be charged. Your license stays valid until ${endDate}. After that, @${handle} can license this video to others.`,
+    on: (total: string, date: string, interval: string) =>
+      `Auto-renewal is on. We'll charge ${total} on ${date} and ${interval} after, until you turn it off.`,
+    /** The revoked variant names no end: the license ended with the revoke. */
+    system: {
+      video_unavailable: (endDate: string) =>
+        `Auto-renewal was turned off because this video is no longer available. Your license stays valid until ${endDate}.`,
+      license_revoked:
+        "Auto-renewal was turned off because this license was revoked.",
+    },
+  },
+  /** The reservation's emails (05 §8; 07 D122): rights ended, held until, nothing charged automatically. DRAFT. */
+  reservation: {
+    startedSubject: (title: string, endDay: string) =>
+      `We're holding “${title}” for you until ${endDay}`,
+    reminderSubject: (title: string, endDay: string) =>
+      `Your hold on “${title}” ends on ${endDay}`,
+    started: (endDate: string, reservationEnd: string, total: string) =>
+      `Your exclusive license ended on ${endDate}. Until ${reservationEnd}, no one else can license this video, and you can renew it for ${total}. The reservation doesn't extend your license, and nothing is charged automatically.`,
+    reminder: (
+      title: string,
+      reservationEnd: string,
+      handle: string,
+      total: string,
+      term: string,
+    ) =>
+      `We're holding “${title}” for you until ${reservationEnd}. After that, @${handle} can license it to others. Renew now for ${total} to get a new term of ${term} from the day you pay.`,
+    button: RENEWAL_COPY.reservation.label,
   },
   /** RenewalFacts' own labels; the rest are RENEWAL_COPY.facts, as on the pages (04 §9.37). */
   facts: {
@@ -153,7 +194,7 @@ export const RENEWAL_EMAIL_COPY = {
   },
   button: {
     manage: "Manage auto-renewal",
-    /** The manual mode's button (05 §8); the action on My licenses comes with P22g. */
+    /** The manual mode's button (05 §8), to Renew now on My licenses. */
     renew: "Renew now",
   },
 } as const;

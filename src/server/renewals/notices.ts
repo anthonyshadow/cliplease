@@ -2,11 +2,20 @@ import "server-only";
 import { and, asc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db/client";
-import { auditEvent, license, licenseRequest, renewalPlan } from "@/db/schema";
+import {
+  auditEvent,
+  emailLog,
+  license,
+  licenseRequest,
+  renewalPlan,
+  renewalReservation,
+  video,
+} from "@/db/schema";
 import { isOneOf, RENEWABLE_TERM_KEYS } from "@/lib/domain/values";
 import { formatPostDate } from "@/lib/format";
 import {
   RENEWAL_REMINDER_OFFSETS,
+  RESERVATION_REMINDER_OFFSETS,
   type RenewalReminderSlot,
 } from "@/lib/renewals/constants";
 import {
@@ -14,8 +23,12 @@ import {
   type RenewalReminderMode,
   renewalReminderMode,
 } from "@/lib/renewals/reminders";
+import { HOUR_MS } from "@/lib/time";
 import { queueEmail } from "../email/send";
-import { renewalReminderSubject } from "../email/subjects";
+import {
+  renewalReminderSubject,
+  reservationReminderSubject,
+} from "../email/subjects";
 import { errorName, logEvent } from "../log";
 import { collectEmail, type RenewalRunContext } from "./run-context";
 
@@ -23,7 +36,7 @@ import { collectEmail, type RenewalRunContext } from "./run-context";
 // months and 1 year → d30, d7, h48), counted back from one anchor in every mode: the open row's renewal_due_at, else
 // renewalChargeSlot(ends_at). Only the latest due slot is queued (owner answer Q-228). Keyed per license and slot, so a
 // rerun or a race queues nothing twice; after a free extension (Q-240) the keys gain `/x<n>`, one set per renewal date.
-// P22g adds renewal-reservation-reminder here (a new price has no reminder of its own since owner answer Q-239).
+// sendReservationReminders queues renewal-reservation-reminder (P22g); a new price has no reminder of its own (Q-239).
 
 /** The d30 slot's offset and 3 days more: renewal_due_at is 3–27 h before ends_at (33 days in all). */
 const NOTICE_WINDOW_HOURS = RENEWAL_REMINDER_OFFSETS.d30 + 3 * 24;
@@ -180,4 +193,63 @@ export async function queueRenewalReminder(
   });
   collectEmail(ctx, id);
   return id !== null;
+}
+
+/**
+ * The reservation reminders (05 §8; 07 D122): `renewal-reservation-reminder/<reservationId>/<d7|h48>` at the
+ * reservation's end minus RESERVATION_REMINDER_OFFSETS, for active reservations only; the latest due slot only, as the
+ * renewal reminders (owner answer Q-228), skipping a slot already queued. One plan with `planId`. Returns how many it
+ * queued.
+ */
+export async function sendReservationReminders(
+  opts: { limit: number; planId?: string },
+  ctx?: RenewalRunContext,
+): Promise<number> {
+  const due = await db
+    .select({
+      id: renewalReservation.id,
+      endsAt: renewalReservation.endsAt,
+      to: renewalPlan.buyerEmail,
+      title: video.title,
+      now: sql<Date>`now()`.mapWith(renewalReservation.endsAt),
+    })
+    .from(renewalReservation)
+    .innerJoin(
+      renewalPlan,
+      eq(renewalPlan.id, renewalReservation.renewalPlanId),
+    )
+    .innerJoin(video, eq(video.id, renewalReservation.videoId))
+    .where(
+      and(
+        eq(renewalReservation.status, "active"),
+        sql`${renewalReservation.endsAt} > now()`,
+        sql`${renewalReservation.endsAt} - make_interval(hours => ${RESERVATION_REMINDER_OFFSETS.d7}::int) <= now()`,
+        // The latest due slot not queued yet, so a batch reaches past the reservations already reminded.
+        sql`not exists (select 1 from ${emailLog} e where e.idempotency_key = 'renewal-reservation-reminder/' || ${renewalReservation.id} || '/' || case when ${renewalReservation.endsAt} - make_interval(hours => ${RESERVATION_REMINDER_OFFSETS.h48}::int) <= now() then 'h48' else 'd7' end)`,
+        opts.planId
+          ? eq(renewalReservation.renewalPlanId, opts.planId)
+          : undefined,
+      ),
+    )
+    .orderBy(asc(renewalReservation.endsAt))
+    .limit(opts.limit);
+  let queued = 0;
+  for (const r of due) {
+    const slot =
+      r.endsAt.getTime() - RESERVATION_REMINDER_OFFSETS.h48 * HOUR_MS <=
+      r.now.getTime()
+        ? "h48"
+        : "d7";
+    const id = await queueEmail(db, {
+      template: "renewal-reservation-reminder",
+      entityType: "renewal_reservation",
+      entityId: r.id,
+      idempotencyKey: `renewal-reservation-reminder/${r.id}/${slot}`,
+      to: r.to,
+      subject: reservationReminderSubject(r.title, formatPostDate(r.endsAt)),
+    });
+    collectEmail(ctx, id);
+    if (id) queued += 1;
+  }
+  return queued;
 }

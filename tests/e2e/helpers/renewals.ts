@@ -6,6 +6,15 @@ import { withTestDb } from "./test-db";
 // worker's own fetch (the bearer never lands in a trace, as expiry.spec.ts calls its cron), and a chain's rows read
 // from the test database.
 
+/** The renewal specs' purchase: an opted-in 1-year worldwide exclusive (×3.00: CA$5,197.50). */
+export const ONE_YEAR_EXCLUSIVE = {
+  use: "paid_social",
+  term: "y1",
+  territory: "worldwide",
+  exclusive: true,
+  autoRenew: true,
+} as const;
+
 /** The renewals cron's route (07 D124). */
 export const RENEWALS_CRON_PATH = "/api/cron/renewals";
 
@@ -23,7 +32,7 @@ export function shiftLicense(licenseId: string, endsIn: string): void {
 /** The renewals cron's JSON (07 D124). */
 export type RenewalsCronCounts = Record<string, number>;
 
-/** One renewals cron run: 200, never cached, its seven keys (07 D124); its counts. */
+/** One renewals cron run: 200, never cached, its ten keys (07 D124; P22g); its counts. */
 export async function runRenewalsCron(
   baseURL: string,
 ): Promise<RenewalsCronCounts> {
@@ -36,6 +45,7 @@ export async function runRenewalsCron(
   expect(ran.headers.get("cache-control")).toBe("no-store");
   const counts: RenewalsCronCounts = await ran.json();
   expect(Object.keys(counts).sort()).toEqual([
+    "cardsDetached",
     "chargeFailures",
     "charged",
     "emailsSent",
@@ -43,6 +53,8 @@ export async function runRenewalsCron(
     "plansEnded",
     "renewalsFailed",
     "renewalsOpened",
+    "reservationsExpired",
+    "reservationsStarted",
   ]);
   return counts;
 }
@@ -132,4 +144,22 @@ export async function renewalOf(licenseId: string): Promise<{
     newLicenseId: row.new_id,
     newCode: row.new_code,
   };
+}
+
+/**
+ * Walks license `licenseId`'s term to its charge slot with the dev clock: 44 days (the lock), 20 days, then 3 hours
+ * before its end, a renewals cron call after each; `beforeSlot` runs before the last step.
+ */
+export async function walkToChargeSlot(
+  licenseId: string,
+  baseURL: string,
+  beforeSlot?: () => Promise<void>,
+): Promise<void> {
+  for (const endsIn of ["44d", "20d"]) {
+    shiftLicense(licenseId, endsIn);
+    await runRenewalsCron(baseURL);
+  }
+  await beforeSlot?.();
+  shiftLicense(licenseId, "3h");
+  await runRenewalsCron(baseURL);
 }

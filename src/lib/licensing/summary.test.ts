@@ -134,7 +134,7 @@ describe("licenseSummary (01 §4.7)", () => {
     } as const;
     expect(rowsOf(renewing)["You get"]).toEqual([
       "Exclusivity — @maya won't license this video to anyone else, for any use or place, for 1 year from approval.",
-      "Renewal — Renews every year for CA$5,197.50 unless you turn it off. A higher price needs your OK.",
+      "Renewal — Renews every year for CA$5,197.50 unless you turn it off. A higher price comes with 45 days' notice.",
     ]);
     expect(
       rowsOf({ ...renewing, renewal: { ...renewing.renewal, termKey: "d30" } })[

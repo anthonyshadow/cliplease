@@ -1,17 +1,26 @@
 import "server-only";
 import { retryEmailOutbox, sendQueuedEmails } from "../email/send";
 import { errorName, logEvent } from "../log";
-import { attemptDueRenewalCharges, failOverdueRenewals } from "./charge";
+import {
+  attemptDueRenewalCharges,
+  closeOverdueManualRows,
+  failOverdueRenewals,
+} from "./charge";
 import { openDueRenewals } from "./lock";
-import { sendRenewalNotices } from "./notices";
-import { closeEndedTerms } from "./reservation";
+import { sendRenewalNotices, sendReservationReminders } from "./notices";
+import {
+  closeEndedTerms,
+  detachEndedPaymentMethods,
+  expireRenewalReservations,
+} from "./reservation";
 import { newRenewalRunContext } from "./run-context";
 
 // The renewals engine's runs (02 §8.7; 07 D124). The daily cron runs every step in 02 §8.7's order; a page of a chain's
 // license runs that chain's steps after its response. Each step is a fenced write or a keyed outbox insert, so a second
-// run changes nothing. The steps so far: openDueRenewals → sendRenewalNotices → attemptDueRenewalCharges (the cron only:
-// a lazy run never charges) → failOverdueRenewals → closeEndedTerms. P22f puts expireRenewalPriceProposals first; P22g
-// adds expireRenewalReservations and detachEndedPaymentMethods after closeEndedTerms.
+// run changes nothing. The steps: openDueRenewals → sendRenewalNotices (and the reservation reminders) →
+// attemptDueRenewalCharges (the cron only: a lazy run never charges) → failOverdueRenewals → closeOverdueManualRows →
+// closeEndedTerms (a reservation or the end) → expireRenewalReservations → detachEndedPaymentMethods (the cron only).
+// There is no price proposal step: a new price never expires (owner answer Q-239).
 
 /** The cron's JSON: each step's total (07 D124: each prompt adds the keys of the steps it builds). */
 export type RenewalCronResult = {
@@ -22,7 +31,11 @@ export type RenewalCronResult = {
   chargeFailures: number;
   /** Rows unpaid at their deadline (T18). */
   renewalsFailed: number;
+  /** Ended terms held for their buyer (P22g), and chains that ended without one. */
+  reservationsStarted: number;
   plansEnded: number;
+  reservationsExpired: number;
+  cardsDetached: number;
   emailsSent: number;
 };
 
@@ -61,7 +74,9 @@ export async function runRenewalCron(): Promise<RenewalCronResult> {
     openDueRenewals({ limit, stopAt }, ctx),
   );
   // It reads its candidates page by page itself: most terms in its window owe nothing today.
-  const noticesQueued = await sendRenewalNotices({ limit: LIMIT, stopAt }, ctx);
+  const noticesQueued =
+    (await sendRenewalNotices({ limit: LIMIT, stopAt }, ctx)) +
+    (await repeat(stopAt, (limit) => sendReservationReminders({ limit }, ctx)));
   let charged = 0;
   let chargeFailures = 0;
   // A row a guard skipped is still due, so it counts nothing: a batch with one falls short and isn't repeated.
@@ -78,9 +93,23 @@ export async function runRenewalCron(): Promise<RenewalCronResult> {
   const renewalsFailed = await repeat(stopAt, (limit) =>
     failOverdueRenewals({ limit, stopAt }, ctx),
   );
-  const plansEnded = await repeat(
-    stopAt,
-    async (limit) => (await closeEndedTerms({ limit, stopAt })).plansEnded,
+  // A buyer's own renewal unpaid at its deadline closes (not_paid); nothing failed, so it has no count of its own.
+  await repeat(stopAt, (limit) =>
+    closeOverdueManualRows({ limit, stopAt }, ctx),
+  );
+  let reservationsStarted = 0;
+  let plansEnded = 0;
+  await repeat(stopAt, async (limit) => {
+    const run = await closeEndedTerms({ limit, stopAt }, ctx);
+    reservationsStarted += run.reservationsStarted;
+    plansEnded += run.plansEnded;
+    return run.reservationsStarted + run.plansEnded;
+  });
+  const reservationsExpired = await repeat(stopAt, (limit) =>
+    expireRenewalReservations({ limit, stopAt }),
+  );
+  const cardsDetached = await repeat(stopAt, (limit) =>
+    detachEndedPaymentMethods({ limit, stopAt }),
   );
   // The outbox's retries before this run's own emails, so one that fails now isn't tried again in this run (as the
   // expire-requests cron: a failed email waits for the next run).
@@ -92,22 +121,29 @@ export async function runRenewalCron(): Promise<RenewalCronResult> {
     charged,
     chargeFailures,
     renewalsFailed,
+    reservationsStarted,
     plansEnded,
+    reservationsExpired,
+    cardsDetached,
     emailsSent: sent + retried,
   };
 }
 
 /**
- * Plan `planId`'s steps, for a page of its license (07 D124): the lock, its reminders, its deadline (T18) and its ending,
- * then the emails they queued. Never a charge. Never throws: a failure is logged with the plan id only.
+ * Plan `planId`'s steps, for a page of its license (07 D124): the lock, its reminders, its deadlines (T18, T19), its
+ * ending (a reservation or the end) and its reservation's expiry, then the emails they queued. Never a charge. Never
+ * throws: a failure is logged with the plan id only.
  */
 export async function runRenewalStepsForPlan(planId: string): Promise<void> {
   try {
     const ctx = newRenewalRunContext();
     await openDueRenewals({ limit: 1, planId }, ctx);
     await sendRenewalNotices({ limit: 10, planId }, ctx);
+    await sendReservationReminders({ limit: 1, planId }, ctx);
     await failOverdueRenewals({ limit: 1, planId }, ctx);
-    await closeEndedTerms({ limit: 1, planId });
+    await closeOverdueManualRows({ limit: 1, planId }, ctx);
+    await closeEndedTerms({ limit: 1, planId }, ctx);
+    await expireRenewalReservations({ limit: 1, planId });
     await sendQueuedEmails(ctx.emailIds);
   } catch (error) {
     logEvent("error", "renewals.plan_run_failed", {

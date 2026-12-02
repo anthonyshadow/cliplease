@@ -177,6 +177,15 @@ function RenewalSection({ detail }: { detail: CreatorLicenseDetail }) {
       >
         {heading}
         {pill}
+        {view.reservationEndsAt && view.currentPrice ? (
+          <p className="text-callout text-ink tabular-nums wrap-anywhere">
+            {r.reservedFor(
+              detail.license.licenseeName,
+              day(view.reservationEndsAt),
+              totalOf(view.currentPrice),
+            )}
+          </p>
+        ) : null}
         <p className="text-callout text-ink-2">{r.reserved}</p>
       </section>
     );

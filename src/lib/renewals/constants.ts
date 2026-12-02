@@ -36,11 +36,6 @@ export const RENEWAL_REMINDER_SLOTS_BY_TERM = {
   m6: ["d30", "d7", "h48"],
   y1: ["d30", "d7", "h48"],
 } as const satisfies Record<string, readonly RenewalReminderSlot[]>;
-/** d15 = window_starts_at + 15 days · h72 = respond_by − 72 hours. */
-export const PRICE_PROPOSAL_REMINDER_OFFSETS = {
-  d15: 15 * 24,
-  h72: 72,
-} as const;
 /** Hours before the reservation's ends_at. */
 export const RESERVATION_REMINDER_OFFSETS = { d7: 7 * 24, h48: 48 } as const;
 
@@ -54,7 +49,8 @@ export const RENEWAL_CHECKOUT_MIN_MINUTES = 30;
 export const RENEWAL_CHECKOUT_REUSE_MINUTES = 5;
 
 /** renewal_consent.text_version values (CHECK renewal_consent_text_version: ^[a-z-]+-v[0-9]+$). */
-export const RENEWAL_TERMS_VERSION = "renewal-v1"; // auto_renew_on, manual_renewal
+/** v2: 45 days' notice of a higher price, not the buyer's OK (owner answers Q-239, Q-243). v1 rows keep their text. */
+export const RENEWAL_TERMS_VERSION = "renewal-v2"; // auto_renew_on, manual_renewal
 export const AUTO_RENEW_OFF_WARNING_VERSION = "auto-renew-off-v1"; // the OQ-47 warning
-export const RENEWAL_PRICE_TEXT_VERSION = "renewal-price-v1"; // price_accepted
-export const PRICE_DECLINE_NOTICE_VERSION = "price-decline-v1"; // an acknowledged decline (07 D137)
+/** v2: a decline gets no 30-day hold (owner answer Q-242). */
+export const PRICE_DECLINE_NOTICE_VERSION = "price-decline-v2"; // an acknowledged decline (07 D137)

@@ -304,7 +304,7 @@ export async function clearPlanCard(
  * The plan's card as a payment or the network changed it (07 D115, D120), in the caller's transaction under the plan
  * lock: a new saved card's id and display facts (`card`, a recovery or manual Checkout that saved one; or the network's
  * update of the same card), and `reconfirmRequiredAt` (now, when the brand changed; null once the buyer paid present).
- * The Customer never changes.
+ * A plan with no Customer yet (a chain that was never on, renewed with the box) takes the payment's; one never changes.
  */
 export async function updatePlanCard(
   tx: Tx,
@@ -318,11 +318,15 @@ export async function updatePlanCard(
       expYear: number;
     };
     reconfirmRequiredAt?: Date | null;
+    customerId?: string | null;
   },
 ): Promise<void> {
   await tx
     .update(renewalPlan)
     .set({
+      ...(i.customerId && {
+        stripeCustomerId: sql`coalesce(${renewalPlan.stripeCustomerId}, ${i.customerId})`,
+      }),
       ...(i.card && {
         stripePaymentMethodId: i.card.paymentMethodId,
         cardBrand: i.card.brand,

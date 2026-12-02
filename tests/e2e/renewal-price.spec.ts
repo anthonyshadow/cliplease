@@ -16,6 +16,7 @@ import { pressLocator } from "./helpers/press";
 import {
   endsAtOf,
   licenseIdOf,
+  ONE_YEAR_EXCLUSIVE,
   runRenewalsCron,
   shiftLicense,
 } from "./helpers/renewals";
@@ -29,14 +30,6 @@ import { cleanCreatedVideos } from "./helpers/videos";
 // renewal 20 days away (the dev clock, then the renewals cron's lock) the creator confirms the free extension first.
 test.use({ reducedMotion: "reduce" });
 test.afterEach(cleanCreatedVideos);
-
-const ONE_YEAR_EXCLUSIVE = {
-  use: "paid_social",
-  term: "y1",
-  territory: "worldwide",
-  exclusive: true,
-  autoRenew: true,
-} as const;
 
 const NEW_TOTAL = "CA$5,775.00";
 

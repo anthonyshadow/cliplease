@@ -1,7 +1,13 @@
 import "server-only";
 import { eq, inArray, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db/client";
-import { license, licenseRequest, video } from "@/db/schema";
+import {
+  license,
+  licenseRequest,
+  renewalPlan,
+  renewalReservation,
+  video,
+} from "@/db/schema";
 import type { VideoStatus } from "@/lib/domain/values";
 import {
   type AvailabilityFacts,
@@ -9,6 +15,8 @@ import {
   deriveAvailability,
   type LicenseAvailability,
 } from "@/lib/licensing/availability";
+import { RENEWAL_RESERVATION_DAYS } from "@/lib/renewals/constants";
+import { RESERVATION_ELIGIBLE_OFF_REASONS } from "@/lib/renewals/reservation";
 import {
   effectiveOptions,
   getRateCard,
@@ -24,7 +32,7 @@ import type { ClaimConflict, DeclineReason } from "./state-machine";
 /** db, or a transaction: anything that can select. */
 type Reader = Pick<typeof db, "select">;
 
-/** No renewal reservation until P22g fills these from renewal_plan. */
+/** A video with nothing running, waiting or held. */
 const EMPTY_FACTS: AvailabilityFacts = {
   runningExclusiveUntil: null,
   runningNonExclusive: false,
@@ -49,6 +57,29 @@ const pending = (self: string | null) =>
   and ((r.status = 'checkout_pending' and r.checkout_expires_at > now() and r.checkout_hold_until > now())
     or (r.status = 'awaiting_approval' and (r.expires_at > now() or r.payment_action = 'capture')))`;
 
+/** Hours, never days, in SQL: a day moves by an hour across DST in a non-UTC session (lock.ts). */
+const RESERVATION_HOURS = RENEWAL_RESERVATION_DAYS * 24;
+
+/**
+ * Who holds the video for a renewal (07 D110, D122; 03 §7.5; owner answer Q-241): an active renewal_reservation until its
+ * end, or, before the renewals run writes it, an active chain of the video whose current term ended (not revoked) and
+ * qualifies for one (auto-renewal still on, or off for a reason RESERVATION_ELIGIBLE_OFF_REASONS lists), until that end +
+ * 30 days. The latest hold wins (there is at most one: an exclusive chain).
+ */
+const RENEWAL_HOLDS = sql`(
+  select rr.ends_at as until, rr.renewal_plan_id as plan_id from ${renewalReservation} rr
+  where rr.video_id = ${video}.id and rr.status = 'active' and rr.ends_at > now()
+  union all
+  select l.ends_at + make_interval(hours => ${RESERVATION_HOURS}::int), p.id from ${renewalPlan} p
+  join ${license} l on l.id = p.current_license_id
+  where p.video_id = ${video}.id and p.status = 'active' and l.revoked_at is null and l.ends_at <= now()
+    and l.ends_at + make_interval(hours => ${RESERVATION_HOURS}::int) > now()
+    and (p.auto_renew or p.auto_renew_off_reason::text in (${sql.join(
+      RESERVATION_ELIGIBLE_OFF_REASONS.map((r) => sql`${r}`),
+      sql`, `,
+    )}))
+)`;
+
 /**
  * Each video's facts in one statement, one snapshot: a capture committing can't fall between licenses and requests. No
  * ids sends no query; `excludeRequestId` leaves a request out of its own check.
@@ -70,8 +101,15 @@ export async function availabilityFactsByVideo(
       runningNonExclusive: sql<boolean>`exists(select 1 from ${license} l where l.video_id = ${video}.id and not l.exclusive and ${RUNNING})`,
       pendingExclusive: sql<boolean>`exists(select 1 from ${licenseRequest} r where r.exclusive and ${pending(self)})`,
       pendingNonExclusive: sql<boolean>`exists(select 1 from ${licenseRequest} r where not r.exclusive and ${pending(self)})`,
+      reservationUntil: sql<Date | null>`hold.until`.mapWith(license.endsAt),
+      reservationPlanId: sql<string | null>`hold.plan_id`,
     })
     .from(video)
+    // The latest hold, evaluated once per video for both columns.
+    .leftJoinLateral(
+      sql`(select h.until, h.plan_id from ${RENEWAL_HOLDS} h order by h.until desc limit 1) hold`,
+      sql`true`,
+    )
     .where(inArray(video.id, [...videoIds]));
   const byVideo = new Map<string, AvailabilityFacts>(
     rows.map(({ videoId, ...facts }) => [

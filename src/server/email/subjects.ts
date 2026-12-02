@@ -53,3 +53,16 @@ export const renewalPriceDecreasedSubject =
 /** renewal-price-response: "You declined the new renewal price" (05 §8; 07 D137). */
 export const renewalPriceResponseSubject = (): string =>
   RENEWAL_EMAIL_COPY.priceResponse.declinedSubject;
+
+/** auto-renew-changed: "Auto-renewal is off" · "Auto-renewal is on" · "Auto-renewal was turned off" (05 §8). */
+export const autoRenewChangedSubject = (
+  variant: keyof typeof RENEWAL_EMAIL_COPY.autoRenewChanged.subject,
+): string => RENEWAL_EMAIL_COPY.autoRenewChanged.subject[variant];
+
+/** renewal-reservation-started: "We're holding “First snow” for you until 20 Dec 2027" (05 §8). */
+export const reservationStartedSubject =
+  RENEWAL_EMAIL_COPY.reservation.startedSubject;
+
+/** renewal-reservation-reminder: "Your hold on “First snow” ends on 20 Dec 2027" (05 §8). */
+export const reservationReminderSubject =
+  RENEWAL_EMAIL_COPY.reservation.reminderSubject;

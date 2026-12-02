@@ -141,7 +141,7 @@ async function failWithEmail<O extends RenewalChargeOutcome>(
 /**
  * A guard that skips silently (03 T17): its code recorded, no claim, no email. Payouts not active also moves the next
  * attempt by nextRenewalAttemptAt (an hour later before the cutoff, else none; no attempt is used); the others leave it
- * as it is (P22g's actions close those rows, P22f's acceptance clears an increase).
+ * as it is (turning auto-renewal off, Revoke and Disable close those rows; P22f's acceptance clears an increase).
  */
 async function skipSilently(
   row: ChargeRow,
@@ -470,7 +470,7 @@ export async function attemptDueRenewalCharges(
   return { charged, chargeFailures };
 }
 
-/** The codes whose rows the deadline cancels instead of failing (T19's backstop until P22g's actions close them). */
+/** The codes whose rows the deadline cancels instead of failing (T19's backstop behind the turn-off, Revoke and Disable). */
 const CANCELED_BY: Record<string, RenewalCanceledReason> = {
   auto_renew_off: "auto_renew_off",
   license_revoked: "license_revoked",
@@ -516,6 +516,64 @@ export async function failOverdueRenewals(
     }
   }
   return failed;
+}
+
+/**
+ * Every buyer's own renewal row (Renew now, Renew for) past its deadline unpaid with no live claim, at most `limit` (one
+ * plan with `planId`; 03 T19): a stored session retired first (a complete one adopted), then `renewal_canceled` /
+ * `not_paid`. Nothing else changes: no reservation follows (03 §5.6), and a reservation's own end closes its plan
+ * (expireRenewalReservations). Returns how many closed.
+ */
+export async function closeOverdueManualRows(
+  opts: { limit: number; planId?: string; stopAt?: number },
+  ctx?: RenewalRunContext,
+): Promise<number> {
+  const overdue = await db
+    .select({
+      id: licenseRequest.id,
+      currency: licenseRequest.currency,
+      sessionId: licenseRequest.stripeCheckoutSessionId,
+    })
+    .from(licenseRequest)
+    .where(
+      and(
+        eq(licenseRequest.status, "renewal_pending"),
+        eq(licenseRequest.origin, "manual_renewal"),
+        lte(licenseRequest.expiresAt, sql`now()`),
+        CLAIM_FREE,
+        opts.planId ? eq(licenseRequest.renewalPlanId, opts.planId) : undefined,
+      ),
+    )
+    .orderBy(asc(licenseRequest.expiresAt))
+    .limit(opts.limit);
+  let closed = 0;
+  for (const row of overdue) {
+    if (opts.stopAt !== undefined && Date.now() >= opts.stopAt) break;
+    try {
+      if (row.sessionId) {
+        const stored = await retireStoredSession(row, row.sessionId, RENEWALS, {
+          ctx,
+        });
+        if (stored.kind !== "cleared") continue;
+      }
+      const moved = await db.transaction((tx) =>
+        applyTransition(
+          tx,
+          row.id,
+          "renewal_canceled",
+          { renewalClosedAt: new Date(), statusReason: "not_paid" },
+          RENEWALS,
+        ),
+      );
+      if (moved.changed) closed += 1;
+    } catch (error) {
+      logEvent("error", "renewals.deadline_failed", {
+        requestId: row.id,
+        error: errorName(error),
+      });
+    }
+  }
+  return closed;
 }
 
 /** One overdue row: adopted, canceled, failed (true) or left for the next run. */
@@ -577,7 +635,7 @@ async function closeOverdue(
       RENEWALS,
     );
     if (!moved.changed) return false;
-    // A new price waited on this renewal: it didn't happen (the reservation, P22g, prices from the plan).
+    // A new price waited on this renewal: it didn't happen (a reservation takes this row's locked price, lockedPrice).
     await supersedeOpenProposals(tx, row.planId);
     await turnAutoRenewOff(
       tx,

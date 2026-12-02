@@ -41,14 +41,26 @@ describe("AvailabilityNotice (04 §9.35; 07 D110)", () => {
       "exclusive_active",
       "This video is licensed exclusively until 20 Nov 2027.",
     ],
-    [
-      "renewal_reserved",
-      "This video is reserved for its current licensee until 20 Nov 2027.",
-    ],
   ] as const)("%s: its date in the title, and no body", (state, title) => {
     render(<AvailabilityNotice availability={availabilityOf(state, UNTIL)} />);
     expect(notice()?.querySelector("p")?.textContent).toBe(title);
     expect(notice()?.textContent).toBe(title);
+  });
+
+  it("renewal_reserved: its date in the title and the licensee's link to My licenses, naming no one (P22g)", () => {
+    render(
+      <AvailabilityNotice
+        availability={availabilityOf("renewal_reserved", UNTIL)}
+      />,
+    );
+    expect(notice()?.querySelector("p")?.textContent).toBe(
+      "This video is reserved for its current licensee until 20 Nov 2027.",
+    );
+    const link = notice()?.querySelector("a");
+    expect(link?.textContent).toBe(
+      "Is this your license? Renew it from My licenses.",
+    );
+    expect(link?.getAttribute("href")).toBe("/licenses");
   });
 
   it.each(["open", "non_exclusive_only"] as const)("%s: nothing", (state) => {

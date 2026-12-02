@@ -46,6 +46,9 @@ export const CREATOR_LICENSE_COPY = {
     locksOn: (date: string) => `Locks on ${date}`,
     /** 04 §11.12's reserved refusal: no field. */
     reserved: "The renewal price is locked while the video is reserved.",
+    /** 04 §11.12's reservation line (P22g): the licensee's name, never the buyer's email. */
+    reservedFor: (name: string, date: string, total: string) =>
+      `Reserved for ${name} until ${date} at ${total}.`,
     /** The lock notice (Q-240): the open renewal row's price. */
     locked: (date: string, locked: string) =>
       `The renewal on ${date} is locked at ${locked}. A lower price applies from the term after it. A higher one moves the renewal out so the buyer gets 45 days' notice, and it renews at the new price.`,

@@ -1,5 +1,5 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { createElement, type ReactElement } from "react";
 import type { db } from "@/db/client";
@@ -7,9 +7,15 @@ import {
   creatorProfile,
   license,
   licenseRequest,
+  renewalConsent,
   renewalPlan,
   renewalPriceProposal,
+  renewalReservation,
 } from "@/db/schema";
+import {
+  type AutoRenewChange,
+  AutoRenewChanged,
+} from "@/emails/auto-renew-changed";
 import { RenewalLocked } from "@/emails/renewal-locked";
 import { RenewalPaymentFailed } from "@/emails/renewal-payment-failed";
 import { RenewalPriceDecreased } from "@/emails/renewal-price-decreased";
@@ -19,6 +25,7 @@ import {
 } from "@/emails/renewal-price-proposed";
 import { RenewalPriceResponse } from "@/emails/renewal-price-response";
 import { RenewalReminder } from "@/emails/renewal-reminder";
+import { RenewalReservation } from "@/emails/renewal-reservation";
 import { RenewalSucceeded } from "@/emails/renewal-succeeded";
 import { isOneOf, RENEWABLE_TERM_KEYS } from "@/lib/domain/values";
 import {
@@ -28,12 +35,14 @@ import {
   formatPostDate,
 } from "@/lib/format";
 import { computeEndsAt } from "@/lib/licensing/ends-at";
+import { rateOptionLabel } from "@/lib/licensing/options";
 import { paymentFailureVariant } from "@/lib/renewals/charge-rules";
 import { renewalIntervalLabel } from "@/lib/renewals/display";
 import { RENEWAL_OPT_IN_COPY } from "@/lib/renewals/opt-in";
 import { proposalNewPrice, proposalOldPrice } from "@/lib/renewals/price";
 import { renewalSchedule } from "@/lib/renewals/schedule";
 import { licensePath } from "@/lib/urls";
+import { isUuid } from "@/lib/validation/uuid";
 import { env } from "../env";
 import { loadRenewalFacts } from "../renewals/facts";
 import { revealBuyerToken } from "../tokens/buyer-token";
@@ -278,7 +287,129 @@ export async function composeRenewalPriceEmail(
         element: createElement(RenewalPriceResponse, {
           data,
           declined: change.newPrice,
+          handle: change.handle,
         }),
       };
   }
+}
+
+const AUTO_RENEW_CHANGE_KINDS = [
+  "off",
+  "on",
+  "system",
+] as const satisfies readonly AutoRenewChange["kind"][];
+
+/**
+ * auto-renew-changed's idempotency key (05 §8): the plan, what changed and its source: the `auto_renew_off` consent of
+ * the buyer's turn-off (`off`), the `auto_renew_on` consent of the renewal that turned it on (`on`), or the term's
+ * request for the system's turn-off (`system`).
+ */
+export const autoRenewChangedKey = (
+  planId: string,
+  kind: AutoRenewChange["kind"],
+  sourceId: string,
+) => `auto-renew-changed/${planId}/${kind}/${sourceId}`;
+
+/**
+ * auto-renew-changed (05 §8; 07 D121, D127): its entity is the plan and its key says what changed
+ * (autoRenewChangedKey); the system's reason is the plan's. RenewalFacts are the chain's current term's, at send time.
+ */
+export async function composeAutoRenewChangedEmail(
+  executor: typeof db,
+  planId: string,
+  idempotencyKey: string,
+): Promise<{ to: string; element: ReactElement } | null> {
+  const [, , kind = "", sourceId = ""] = idempotencyKey.split("/");
+  if (!isOneOf(AUTO_RENEW_CHANGE_KINDS, kind)) return null;
+  const [plan] = await executor
+    .select({
+      currentLicenseId: renewalPlan.currentLicenseId,
+      offReason: renewalPlan.autoRenewOffReason,
+    })
+    .from(renewalPlan)
+    .where(eq(renewalPlan.id, planId));
+  if (!plan) return null;
+  const [facts, [consent]] = await Promise.all([
+    loadRenewalFacts(executor, plan.currentLicenseId),
+    kind === "off" && isUuid(sourceId)
+      ? executor
+          .select({ createdAt: renewalConsent.createdAt })
+          .from(renewalConsent)
+          .where(
+            and(
+              eq(renewalConsent.id, sourceId),
+              eq(renewalConsent.renewalPlanId, planId),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
+  if (!facts || !isOneOf(RENEWABLE_TERM_KEYS, facts.termKey)) return null;
+  let change: AutoRenewChange;
+  switch (kind) {
+    case "off":
+      if (!consent) return null;
+      change = {
+        kind,
+        handle: facts.handle,
+        changedOn: formatPostDate(consent.createdAt),
+      };
+      break;
+    case "on":
+      change = { kind, interval: renewalIntervalLabel(facts.termKey) };
+      break;
+    case "system":
+      change = {
+        kind,
+        reason:
+          plan.offReason === "license_revoked"
+            ? "license_revoked"
+            : "video_unavailable",
+      };
+      break;
+  }
+  return {
+    to: facts.recipientEmail,
+    element: createElement(AutoRenewChanged, { data: facts.data, change }),
+  };
+}
+
+/**
+ * renewal-reservation-started and -reminder (05 §8; 07 D122): their entity is the reservation, read with its plan's
+ * current term (the ended one); nothing once it was converted, expired or canceled.
+ */
+export async function composeReservationEmail(
+  executor: typeof db,
+  template: "renewal-reservation-started" | "renewal-reservation-reminder",
+  reservationId: string,
+): Promise<{ to: string; element: ReactElement } | null> {
+  const [row] = await executor
+    .select({
+      status: renewalReservation.status,
+      endsAt: renewalReservation.endsAt,
+      currentLicenseId: renewalPlan.currentLicenseId,
+    })
+    .from(renewalReservation)
+    .innerJoin(
+      renewalPlan,
+      eq(renewalPlan.id, renewalReservation.renewalPlanId),
+    )
+    .where(eq(renewalReservation.id, reservationId));
+  if (row?.status !== "active") return null;
+  const facts = await loadRenewalFacts(executor, row.currentLicenseId);
+  if (!facts) return null;
+  return {
+    to: facts.recipientEmail,
+    element: createElement(RenewalReservation, {
+      data: facts.data,
+      endDay: formatPostDate(row.endsAt),
+      email:
+        template === "renewal-reservation-started"
+          ? { kind: "started" }
+          : {
+              kind: "reminder",
+              handle: facts.handle,
+              term: rateOptionLabel(facts.termKey),
+            },
+    }),
+  };
 }

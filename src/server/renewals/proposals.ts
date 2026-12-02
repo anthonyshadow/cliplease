@@ -44,9 +44,10 @@ import {
 } from "../email/subjects";
 import { env } from "../env";
 import { lockVideoForLicensing } from "../licensing/availability";
-import { runEffects } from "../licensing/effects";
+import { afterResponse, runEffects } from "../licensing/effects";
 import { applyTransition } from "../licensing/state-machine";
 import type { RequestContext } from "../request-context";
+import { detachSavedCard } from "./auto-renew";
 import { RENEWAL_ROW_BUSY } from "./claim";
 import { recordRenewalConsent } from "./consent";
 import { openRenewalRow } from "./lock";
@@ -404,11 +405,12 @@ export async function supersedeOpenProposals(
 }
 
 /**
- * What a paid renewal does to the plan's open proposals (T16; Q-239), in markRenewalPaid's transaction: a pending
- * increase was charged now (its notice ran) → `applied`; a scheduled decrease applies from the term after the one just
- * paid → `applied` and the plan's price. Audits `renewal_price.applied`.
+ * Applies the plan's open proposals (Q-239; 07 D138), in the caller's transaction: when a renewal is paid (T16: a pending
+ * increase was charged, its notice ran; a scheduled decrease applies from the term after the one just paid) and when the
+ * buyer turns auto-renewal off (a new price then prices Renew now at once, D119 rule 1). A pending increase is already
+ * the plan's price; a decrease sets it. Audits `renewal_price.applied`.
  */
-export async function applyProposalsOnRenewal(
+export async function applyOpenProposals(
   tx: Tx,
   planId: string,
   a: Actor,
@@ -457,10 +459,10 @@ export type DeclineResult =
  * as an unknown id): only with the decline notice acknowledged (`acknowledgedAutoRenewOff: true`, else
  * `acknowledgement_required` and nothing written). Actionable while the plan is active, auto-renewal on, its term not
  * ended, the increase `pending`, and the upcoming renewal row neither under a live claim nor with a Checkout open. One
- * transaction (plan → proposal → row): the proposal `declined`; a `price_declined` consent (`price-decline-v1`, the
+ * transaction (plan → proposal → row): the proposal `declined`; a `price_declined` consent (`price-decline-v2`, the
  * declined amounts, the renewal date); auto-renewal off (`price_increase_declined`); the open row `renewal_canceled` /
- * `price_increase_not_accepted`; one `renewal-price-response`. The plan keeps its price and saved card (a reservation at
- * it may follow, 07 D122).
+ * `price_increase_not_accepted`; one `renewal-price-response`. The plan keeps its price; no reservation follows (owner
+ * answer Q-242), so the saved card is detached after the response.
  */
 export async function declineRenewalPrice(
   a: BuyerUserActor,
@@ -577,5 +579,7 @@ export async function declineRenewalPrice(
   if (!done) return { ok: false, reason: "not_actionable" };
   if (done.emailLogId)
     runEffects([{ kind: "email", emailLogId: done.emailLogId }]);
+  // As a turn-off (Q-242): no renewal needs the saved card any more.
+  afterResponse(() => detachSavedCard({ planId: target.planId }));
   return { ok: true };
 }

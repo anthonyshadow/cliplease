@@ -19,7 +19,7 @@ import { runRenewalStepsForPlan } from "../../src/server/renewals/cron";
 import { openDueRenewals } from "../../src/server/renewals/lock";
 import { applyPlanTransition } from "../../src/server/renewals/plan";
 import {
-  applyProposalsOnRenewal,
+  applyOpenProposals,
   declineRenewalPrice,
   proposeRenewalPrice,
 } from "../../src/server/renewals/proposals";
@@ -238,7 +238,7 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
     expect(sent.text).toContain("It applies from the term that starts on");
     // The locked renewal is paid: markRenewalPaid's hook applies it.
     await db.transaction((tx) =>
-      applyProposalsOnRenewal(tx, inside.plan.id, RENEWALS),
+      applyOpenProposals(tx, inside.plan.id, RENEWALS),
     );
     const [applied] = await proposalsOf(inside);
     expect(applied?.status).toBe("applied");

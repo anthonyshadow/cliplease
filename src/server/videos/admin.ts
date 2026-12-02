@@ -19,6 +19,7 @@ import {
 } from "../licensing/requests";
 import { errorName, logEvent } from "../log";
 import { refreshVideoOwnership } from "../postings/ownership";
+import { afterChainEnds, neuterChainsOnDisable } from "../renewals/chain-end";
 import { VideoNotFoundError } from "./errors";
 
 // Disable and Enable a video (02 §5.6, §6.1; 01 A.4, A.6, J8.10; 07 D24, D28, D34, D45, D66, D88; owner answers Q-197 a,
@@ -105,9 +106,9 @@ async function disableVideo(
   i: AdminDisableVideoData,
 ): Promise<void> {
   await existingVideo(i.videoId);
-  await db.transaction(async (tx) => {
+  const ends = await db.transaction(async (tx) => {
     const { status } = await lockVideoForLicensing(tx, i.videoId);
-    if (status === "disabled") return;
+    if (status === "disabled") return [];
     const released = await releasePostings(tx, admin, i.videoId);
     await tx
       .update(video)
@@ -126,7 +127,10 @@ async function disableVideo(
       entityId: i.videoId,
       data: { reason: i.reason, note: i.note ?? null },
     });
+    // Its renewal chains lose auto-renewal and any reservation ends (07 D127); running licenses don't change.
+    return neuterChainsOnDisable(tx, i.videoId, admin);
   });
+  afterChainEnds(ends, admin);
 }
 
 /**

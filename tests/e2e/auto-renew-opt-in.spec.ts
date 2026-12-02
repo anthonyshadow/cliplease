@@ -4,10 +4,8 @@ import { formatPostDate } from "../../src/lib/format";
 import { CHECKOUT_COPY } from "../../src/lib/licensing/checkout-copy";
 import { INBOX_COPY } from "../../src/lib/licensing/inbox";
 import { REQUEST_STATUS_COPY } from "../../src/lib/licensing/request-status";
-import {
-  estimateRenewalDate,
-  RENEWAL_OPT_IN_COPY,
-} from "../../src/lib/renewals/opt-in";
+import { RENEWAL_OPT_IN_COPY } from "../../src/lib/renewals/opt-in";
+import { estimateRenewalDate } from "../../src/lib/renewals/reservation";
 import { DAY_MS } from "../../src/lib/time";
 import {
   licensePath,
@@ -146,7 +144,7 @@ test("J13.1: the box, the inline code and its cookies, auth_required, Checkout's
   ).toBe(true);
   await expect(
     buyer.getByText(
-      "Renews every year for CA$5,197.50 unless you turn it off. A higher price needs your OK.",
+      "Renews every year for CA$5,197.50 unless you turn it off. A higher price comes with 45 days' notice.",
       { exact: true },
     ),
   ).toBeVisible();

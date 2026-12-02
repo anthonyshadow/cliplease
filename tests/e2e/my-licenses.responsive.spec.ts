@@ -375,6 +375,39 @@ test("P22d: an opted-in chain's row and page before and after the price lock, th
     sheet.getByRole("button", { name: "Decline and turn off auto-renewal" }),
   );
   await buyer.keyboard.press("Escape");
+
+  // P22g: TurnOffAutoRenewSheet is the tier's sheet with Keep it on focused; Esc keeps auto-renewal on.
+  await pressLocator(
+    panel.getByRole("button", { name: "Turn off auto-renewal", exact: true }),
+  );
+  const turnOff = buyer.getByRole("alertdialog");
+  await expectSheetForm(turnOff, viewportWidth(buyer));
+  await expect(
+    turnOff.getByRole("button", { name: "Keep it on" }),
+  ).toBeFocused();
+  await buyer.keyboard.press("Escape");
+  await expect(turnOff).toHaveCount(0);
+
+  // P22g: the renewal nobody paid by the end. The page's own steps fail the row after the response (no cron, so other
+  // projects' chains are untouched) and close the term on the next view: the reservation, inside the column.
+  shiftLicense(licenseId, "-1h");
+  await buyer.goto(myLicensePath(licenseId));
+  await buyer.waitForLoadState("networkidle");
+  await buyer.reload();
+  const renewFor = panel.getByRole("button", { name: "Renew for CA$5,775.00" });
+  await expect(renewFor).toBeVisible();
+  const hold = panel.getByText("We're holding this video for you");
+  await atEveryWidth(buyer, testInfo, async (at) => {
+    await expectBuyerPage(buyer, at);
+    await expectInsideColumn(panel);
+    await expectInsideColumn(hold);
+    await expectInsideColumn(renewFor);
+    await expectTouchTarget(renewFor);
+  });
+  await buyer.goto(myLicensesPath);
+  await expect(main.getByRole("listitem").first()).toContainText(
+    "Reserved for you until",
+  );
   await context.close();
   expect(errors).toEqual([]);
 });

@@ -9,10 +9,12 @@ import {
   licenseRequest,
   rateCard,
   rateOption,
+  renewalPlan,
+  renewalReservation,
   video,
 } from "../../src/db/schema";
 import type { LicenseRequest, Video } from "../../src/db/schema/types";
-import { DAY_MS } from "../../src/lib/time";
+import { DAY_MS, HOUR_MS } from "../../src/lib/time";
 import { type Actor, WEBHOOK } from "../../src/server/auth/actor";
 import { env } from "../../src/server/env";
 import {
@@ -50,6 +52,7 @@ import {
   insertLicenseRequest,
   insertRenewalChain,
   insertRenewalRequest,
+  insertRenewalReservation,
   requestRow,
 } from "../helpers/factories";
 import { AFTER_FAILED, recordStderr } from "../helpers/logs";
@@ -1230,5 +1233,55 @@ describe("what the grids, the video page and the license page read (AD-65, AD-70
     });
     expect(JSON.stringify(licensed)).not.toContain("reservationPlanId");
     expect(JSON.stringify(licensed)).not.toContain(LATER);
+  });
+});
+
+describe("renewal_reserved (P22g; 07 D110, D122; owner answer Q-241)", () => {
+  const term = (endsIn: number) => {
+    const endsAt = new Date(Date.now() + endsIn);
+    return {
+      termKey: "y1" as const,
+      startsAt: new Date(endsAt.getTime() - 365 * DAY_MS),
+      endsAt,
+    };
+  };
+
+  it("an active reservation holds the video until its end; an expired or past one never does", async () => {
+    const { live } = await approvingCreatorWithVideo();
+    const c = await insertRenewalChain(live, term(-DAY_MS));
+    await db
+      .update(renewalPlan)
+      .set({ status: "reserved" })
+      .where(eq(renewalPlan.id, c.plan.id));
+    const r = await insertRenewalReservation(c.plan, c.license);
+    const held = await getLicenseAvailability(db, live.id);
+    expect(held).toMatchObject({
+      state: "renewal_reserved",
+      reservationPlanId: c.plan.id,
+    });
+    expect(held.until?.getTime()).toBe(r.endsAt.getTime());
+    await db
+      .update(renewalReservation)
+      .set({ endsAt: new Date(Date.now() - DAY_MS) })
+      .where(eq(renewalReservation.id, r.id));
+    expect((await getLicenseAvailability(db, live.id)).state).toBe("open");
+  });
+
+  it("holds the gap before the run writes the row only for a chain that qualifies (auto-renewal on, or a failed payment)", async () => {
+    const held = await approvingCreatorWithVideo();
+    await insertRenewalChain(held.live, term(-HOUR_MS), {
+      autoRenew: true,
+      autoRenewChangedAt: new Date(),
+    });
+    expect((await getLicenseAvailability(db, held.live.id)).state).toBe(
+      "renewal_reserved",
+    );
+    const off = await approvingCreatorWithVideo();
+    await insertRenewalChain(off.live, term(-HOUR_MS), {
+      autoRenew: false,
+      autoRenewOffReason: "buyer_turned_off",
+      autoRenewChangedAt: new Date(),
+    });
+    expect((await getLicenseAvailability(db, off.live.id)).state).toBe("open");
   });
 });

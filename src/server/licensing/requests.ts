@@ -38,10 +38,8 @@ import {
 } from "@/lib/payments/expires-at";
 import { isExclusiveTermKey } from "@/lib/pricing/exclusive";
 import { RENEWAL_TERMS_VERSION } from "@/lib/renewals/constants";
-import {
-  buildRenewalConsentLine,
-  estimateRenewalDate,
-} from "@/lib/renewals/opt-in";
+import { buildRenewalConsentLine } from "@/lib/renewals/opt-in";
+import { estimateRenewalDate } from "@/lib/renewals/reservation";
 import type { StartCheckoutInput } from "@/lib/validation/checkout";
 import { normalizeEmail } from "@/lib/validation/email";
 import { normalizeTimeZone } from "@/lib/validation/time-zone";

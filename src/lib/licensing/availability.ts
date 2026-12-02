@@ -3,7 +3,7 @@ import type { LicenseAvailabilityState } from "../domain/values";
 // Whether a video can be licensed right now (07 §9.2, D110; 02 §5.7): the one function that decides it, from the facts
 // the server reads, and the words that say so. Pure, for the server and the browser.
 
-/** What is running or waiting on a video. Renewal reservations stay null until P22g. */
+/** What is running, waiting or held for a renewal (07 D110, D122) on a video. */
 export type AvailabilityFacts = {
   runningExclusiveUntil: Date | null;
   runningNonExclusive: boolean;
@@ -107,6 +107,8 @@ export const AVAILABILITY_COPY = {
       `This video is licensed exclusively until ${date}.`,
     renewalReserved: (date: string) =>
       `This video is reserved for its current licensee until ${date}.`,
+    /** 04 §9.35: the licensee's way back (P22g); to /licenses, which signs a visitor in first. Never who it is. */
+    renewalReservedLink: "Is this your license? Renew it from My licenses.",
   },
   /** 07 D110: the line on a creator's cards and video page, and the public grid's. */
   line: {

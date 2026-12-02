@@ -982,7 +982,7 @@ describe("Auto-renewal opt-in (P22c; 04 §9.36; owner answers Q-222, Q-225)", ()
     expect(detailsEmail().readOnly).toBe(true);
     expect(detailsEmail().value).toBe(SAM);
     expect(document.body.textContent).toContain(
-      "Renews every year for CA$5,197.50 unless you turn it off. A higher price needs your OK.",
+      "Renews every year for CA$5,197.50 unless you turn it off. A higher price comes with 45 days' notice.",
     );
     expect(hidden("autoRenew")).toBe("true");
     await press();
