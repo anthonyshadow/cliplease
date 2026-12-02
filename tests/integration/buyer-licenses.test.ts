@@ -254,7 +254,7 @@ async function statementsOf(read: () => Promise<unknown>) {
   return sent;
 }
 
-describe("listBuyerLicenses: bought before sign-up (03 §7.11; 07 D126; Q-192)", () => {
+describe("listBuyerLicenses: bought before sign-up (J13.5; 03 §7.11; 07 D126; Q-192)", () => {
   it("finds Ana's two licenses once she signs in with any casing: newest first, snapshot words, ISO dates, no amount", async () => {
     const { ana, bo, standard, exclusive, theirs } =
       await anaBoughtBeforeSignUp();
@@ -345,7 +345,7 @@ describe("Statuses (publicStatus at the read; P20's mapping)", () => {
   });
 });
 
-describe("resolveSignInLanding (02 §5.1; 07 D126)", () => {
+describe("resolveSignInLanding (J13.5; 02 §5.1; 07 D126)", () => {
   it("lands a new user, and a buyer whose requests were never approved, on /onboarding", async () => {
     expect(await resolveSignInLanding(await signIn(newBuyer("Cy").email))).toBe(
       "/onboarding",
@@ -367,7 +367,7 @@ describe("resolveSignInLanding (02 §5.1; 07 D126)", () => {
   });
 });
 
-describe("getBuyerLicense and /licenses/[licenseId]: another email's id opens nothing (IDOR; 07 D126)", () => {
+describe("getBuyerLicense and /licenses/[licenseId]: another email's id opens nothing (J13.6; IDOR; 07 D126)", () => {
   it("gives the buyer their own license with /l's shape and its status", async () => {
     const { issued, user } = await anaWithLicense();
     expect(await getBuyerLicense(user, issued.license.id)).toMatchObject({
@@ -419,7 +419,7 @@ describe("getBuyerLicense and /licenses/[licenseId]: another email's id opens no
   });
 });
 
-describe("GET /api/my/licenses/[licenseId]/original and /pdf (02 §4.2, §9.5; 07 D16, D17, D61; Q-185)", () => {
+describe("GET /api/my/licenses/[licenseId]/original and /pdf (J13.6; 02 §4.2, §9.5; 07 D16, D17, D61; Q-185)", () => {
   it("sends Ana's valid license: the original as a 302 to a signed local URL, the PDF inline, one row each", async () => {
     const { issued, user } = await anaWithLicense();
     const { id, code, originalObjectKey } = issued.license;

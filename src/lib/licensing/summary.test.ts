@@ -109,7 +109,7 @@ describe("licenseSummary (01 §4.7)", () => {
     ]);
   });
 
-  it("gives an exclusive license the exclusivity row first, in place of the standard one (04 §9.5; 07 D113)", () => {
+  it("gives an exclusive license the exclusivity row first, in place of the standard one (J12.10; 04 §9.5; 07 D113)", () => {
     const exclusive = { ...PAID_WORLDWIDE, exclusive: true };
     const summary = licenseSummary(exclusive);
     expect(summary.groups.map((g) => g.title)).toEqual([

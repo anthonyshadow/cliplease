@@ -87,7 +87,9 @@ export const WAITING_REQUEST: AdminRequestRow = {
   buyerEmail: "ana@studio.com",
   videoTitle: "First snow",
   scope: "Paid social ads · 1 year · Worldwide",
+  origin: "checkout",
   exclusive: true,
+  autoRenewOptIn: true,
   currency: "cad",
   licensePriceCents: 157500,
   platformFeeCents: 15750,
@@ -109,6 +111,7 @@ export const DECLINED_REQUEST: AdminRequestRow = {
   id: "r0000000-0000-4000-8000-000000000002",
   licenseeName: "Morning Show Inc.",
   exclusive: false,
+  autoRenewOptIn: false,
   status: "declined",
   statusReason: "video_disabled",
   autoApproveFellBack: true,
@@ -138,6 +141,10 @@ export const VALID_LICENSE: AdminLicenseRow = {
   reversal: null,
   revokedAt: null,
   revokedReason: null,
+  termNumber: 1,
+  renewalLabel: "Auto-renew on · renews 20 Nov 2027",
+  renewedByCode: null,
+  consentCount: 1,
 };
 
 export const FAILED_TRANSFER_LICENSE: AdminLicenseRow = {
@@ -145,6 +152,9 @@ export const FAILED_TRANSFER_LICENSE: AdminLicenseRow = {
   id: "l0000000-0000-4000-8000-000000000002",
   code: "CL-9P2D-6HNC",
   exclusive: false,
+  termNumber: null,
+  renewalLabel: null,
+  consentCount: null,
   downloads: 0,
   licensePriceCents: 90000,
   amountTotalCents: 99000,
@@ -176,6 +186,7 @@ export const REFUNDED_LICENSE: AdminLicenseRow = {
   },
   revokedAt: CREATED_AT,
   revokedReason: "issued_in_error",
+  renewalLabel: "Ended",
 };
 
 /** A revoked license whose refund and take-back both failed: two Retries. */

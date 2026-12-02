@@ -280,7 +280,7 @@ async function expectConflictDeclined(
 }
 
 describe("Approve an exclusive request (02 §8.2; 03 T5; 07 D111, D113)", () => {
-  it("captures once, issues an exclusive 1-year license with its snapshot, pays the creator, emails its end, and the video reads exclusive_active", async () => {
+  it("captures once, issues an exclusive 1-year license with its snapshot, pays the creator, emails its end, and the video reads exclusive_active (J12.10, J12.15)", async () => {
     const owner = await offeringVideo();
     const row = await paid(owner, EXCLUSIVE);
     expect(row).toMatchObject({ ...EXCLUSIVE_AMOUNTS, exclusive: true });
@@ -437,7 +437,7 @@ describe("turning the offer off (01 J12.13)", () => {
   );
 });
 
-describe("the claim's re-check declines a conflict (02 §8.2 step 1c; 03 T8; 07 D111)", () => {
+describe("the claim's re-check declines a conflict (J12.9; 02 §8.2 step 1c; 03 T8; 07 D111)", () => {
   it("a standard request on a video with a running exclusive license: declined as lazy, never captured", async () => {
     const owner = await offeringVideo();
     const row = await paid(owner);
@@ -490,7 +490,7 @@ describe("the claim's re-check declines a conflict (02 §8.2 step 1c; 03 T8; 07 
     await expectConflictDeclined(row, { source: "lazy", since });
   });
 
-  it(`two exclusives approved at once, ${ROUNDS} rounds: at most one capture and one license, every other declined once`, async () => {
+  it(`two exclusives approved at once, ${ROUNDS} rounds: at most one capture and one license, every other declined once (J12.8)`, async () => {
     for (let round = 0; round < ROUNDS; round += 1) {
       const { actor, live } = await approvingCreatorWithVideo();
       const rows = [
@@ -521,7 +521,7 @@ describe("the claim's re-check declines a conflict (02 §8.2 step 1c; 03 T8; 07 
   });
 });
 
-describe("auto-approve and a conflict (07 D81, D111; owner answer Q-179)", () => {
+describe("auto-approve and a conflict (J12.9; 07 D81, D111; owner answer Q-179)", () => {
   it("skips: the request is declined as auto_approve, never captured nor handed to the creator; a retry then finds nothing", async () => {
     const { creator, live } = await approvingCreatorWithVideo();
     const { row } = await autoWaitingRequest(live, 3);

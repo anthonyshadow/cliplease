@@ -203,7 +203,7 @@ describe("hygiene (07 D34, D98)", () => {
   });
 });
 
-describe("RENEWAL_RECORD_TEMPLATES (07 D129)", () => {
+describe("RENEWAL_RECORD_TEMPLATES (J13.23; 07 D129)", () => {
   it("keeps the eleven renewal templates and license-approved, never sign-in codes or requests", () => {
     expect(RENEWAL_RECORD_TEMPLATES).toHaveLength(12);
     expect(RENEWAL_RECORD_TEMPLATES).toContain("renewal-price-proposed");

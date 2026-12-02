@@ -145,7 +145,7 @@ describe("licenseStatusPill", () => {
 });
 
 describe("rightsLabel (07 D113)", () => {
-  it("reads Exclusive until the UTC end, or Non-exclusive", () => {
+  it("reads Exclusive until the UTC end, or Non-exclusive (J12.10)", () => {
     expect(rightsLabel(EXCLUSIVE)).toBe(
       "Exclusive until 20 Nov 2027, 15:00 UTC",
     );
@@ -337,7 +337,7 @@ describe("verifySentence (research/license.md §6.4; 07 D113; Q-186)", () => {
     );
   });
 
-  it("uses D113's sentence for an exclusive license", () => {
+  it("uses D113's sentence for an exclusive license (J12.10)", () => {
     expect(verifySentence(EXCLUSIVE, "valid", facts)).toBe(
       "This license is active and exclusive. Daily Laughs Media LLC may use this video for Paid social ads in any country until 20 Nov 2027, 15:00 UTC, and no one else may license it until then.",
     );

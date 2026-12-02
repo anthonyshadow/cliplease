@@ -105,6 +105,52 @@ export type CreatorLicense = {
 const openRenewal = alias(licenseRequest, "open_renewal");
 
 /**
+ * A chain's current term's renewal facts (03 §7.8, §7.9; 07 D127), for the creator's and the admin's license lists: the
+ * plan joined only to its current term (any other license gets none, so no Renewal cell), the term's open renewal row and
+ * the plan's active reservation. Each entry is a `[table, on]` pair for `.leftJoin(...)`, applied in this order (the
+ * reservation's ON reads the plan); map the columns with chainRenewal.
+ */
+export const CHAIN_RENEWAL_JOINS = {
+  plan: [
+    renewalPlan,
+    and(
+      eq(renewalPlan.id, license.renewalPlanId),
+      eq(renewalPlan.currentLicenseId, license.id),
+    ),
+  ],
+  openRenewal: [
+    openRenewal,
+    and(
+      eq(openRenewal.renewsLicenseId, license.id),
+      eq(openRenewal.status, "renewal_pending"),
+    ),
+  ],
+  // renewal_reservation_video_active_uidx: the video's one active reservation, if it is this chain's.
+  reservation: [
+    renewalReservation,
+    and(
+      eq(renewalReservation.videoId, license.videoId),
+      eq(renewalReservation.status, "active"),
+      eq(renewalReservation.renewalPlanId, renewalPlan.id),
+    ),
+  ],
+} as const;
+
+/** The columns chainRenewal reads, the license's own `exclusive`, `endsAt` and `revokedAt` among them. */
+export const CHAIN_RENEWAL_COLUMNS = {
+  termKey: licenseRequest.termKey,
+  exclusive: license.exclusive,
+  endsAt: license.endsAt,
+  revokedAt: license.revokedAt,
+  planStatus: renewalPlan.status,
+  planAutoRenew: renewalPlan.autoRenew,
+  openRenewalOrigin: openRenewal.origin,
+  openRenewalBuyerActionAt: openRenewal.renewalBuyerActionAt,
+  openRenewalLastDeclineCode: openRenewal.renewalLastDeclineCode,
+  reservationEndsAt: renewalReservation.endsAt,
+};
+
+/**
  * The creator's license rows matching `where`, newest first, each with its computed status, whether its buyer was
  * refunded, its payout line's transfer and take-back, and its download count. `where` always scopes to one creator.
  */
@@ -114,11 +160,9 @@ const creatorLicenseRows = (where: SQL | undefined) =>
       id: license.id,
       code: license.code,
       status: statusColumn,
-      exclusive: license.exclusive,
       createdAt: license.createdAt,
       licenseeName: licenseRequest.licenseeName,
       useKey: licenseRequest.useKey,
-      termKey: licenseRequest.termKey,
       territoryKey: licenseRequest.territoryKey,
       territoryCode: licenseRequest.territoryCode,
       licensePriceCents: licenseRequest.licensePriceCents,
@@ -131,44 +175,16 @@ const creatorLicenseRows = (where: SQL | undefined) =>
       refunded: movementSucceeded("buyer_refund"),
       downloads: downloadsColumn,
       startsAt: license.startsAt,
-      endsAt: license.endsAt,
-      revokedAt: license.revokedAt,
-      planStatus: renewalPlan.status,
-      planAutoRenew: renewalPlan.autoRenew,
-      openRenewalOrigin: openRenewal.origin,
-      openRenewalBuyerActionAt: openRenewal.renewalBuyerActionAt,
-      openRenewalLastDeclineCode: openRenewal.renewalLastDeclineCode,
-      reservationEndsAt: renewalReservation.endsAt,
+      ...CHAIN_RENEWAL_COLUMNS,
       renewalPlanId: license.renewalPlanId,
       videoId: license.videoId,
     })
     .from(license)
     .innerJoin(licenseRequest, eq(licenseRequest.id, license.licenseRequestId))
     .innerJoin(video, eq(video.id, license.videoId))
-    // A chain's current term only (03 §7.8): any other license gets no plan, so no Renewal cell.
-    .leftJoin(
-      renewalPlan,
-      and(
-        eq(renewalPlan.id, license.renewalPlanId),
-        eq(renewalPlan.currentLicenseId, license.id),
-      ),
-    )
-    .leftJoin(
-      openRenewal,
-      and(
-        eq(openRenewal.renewsLicenseId, license.id),
-        eq(openRenewal.status, "renewal_pending"),
-      ),
-    )
-    .leftJoin(
-      renewalReservation,
-      // renewal_reservation_video_active_uidx: the video's one active reservation, if it is this chain's.
-      and(
-        eq(renewalReservation.videoId, license.videoId),
-        eq(renewalReservation.status, "active"),
-        eq(renewalReservation.renewalPlanId, renewalPlan.id),
-      ),
-    )
+    .leftJoin(...CHAIN_RENEWAL_JOINS.plan)
+    .leftJoin(...CHAIN_RENEWAL_JOINS.openRenewal)
+    .leftJoin(...CHAIN_RENEWAL_JOINS.reservation)
     // money_movement_request_kind_uidx: at most one transfer, so each license stays one row.
     .leftJoin(
       moneyMovement,
@@ -275,12 +291,12 @@ function creatorLicenseOf(r: CreatorLicenseRow, now: Date): CreatorLicense {
       takenBack: r.takenBack,
     },
     downloads: r.downloads,
-    renewal: renewalOf(r, now),
+    renewal: chainRenewal(r, now),
   };
 }
 
-/** The Renewal cell of a chain's current term (07 D127): its pill and status line; null for any other license. */
-function renewalOf(
+/** The Renewal cell of a chain's current term (07 D127), from CHAIN_RENEWAL_COLUMNS: its pill and status line; null for any other license. */
+export function chainRenewal(
   r: {
     termKey: string;
     exclusive: boolean;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AUDIT_ACTOR_TYPES,
+  LICENSE_REQUEST_ORIGINS,
   LICENSE_REQUEST_STATUSES,
   LICENSE_REVOKED_REASONS,
   MONEY_MOVEMENT_KINDS,
@@ -10,14 +11,54 @@ import {
   ADMIN_EVENT_FLAGS,
   adminAccountStatus,
   adminPayoutsStatus,
+  adminRenewalLabel,
   adminRequestStatus,
   auditActorLabel,
   autoApproveLabel,
+  consentRecordsLabel,
   isAdminEventFlag,
+  LICENSE_REQUEST_ORIGIN_LABELS,
   LICENSE_REVOKED_REASON_LABELS,
   MONEY_MOVEMENT_KIND_LABELS,
+  renewedByLabel,
+  termLabel,
   transferLabel,
 } from "./labels";
+
+describe("the renewal columns' labels (A.2; 05 §7 callouts 11–12; 07 D127)", () => {
+  it("A.2: every origin has its Requests label", () => {
+    expect(Object.keys(LICENSE_REQUEST_ORIGIN_LABELS)).toEqual([
+      ...LICENSE_REQUEST_ORIGINS,
+    ]);
+    expect(LICENSE_REQUEST_ORIGIN_LABELS).toEqual({
+      checkout: "Checkout",
+      auto_renewal: "Auto-renewal",
+      manual_renewal: "Manual renewal",
+    });
+  });
+
+  it("A.2: a term's place, the term that renewed it, and the consent count, singular and plural", () => {
+    expect(termLabel(2)).toBe("Term 2");
+    expect(renewedByLabel("CL-8M4R-3TZE")).toBe("Renewed · CL-8M4R-3TZE");
+    expect(consentRecordsLabel(1)).toBe("1 consent record");
+    expect(consentRecordsLabel(3)).toBe("3 consent records");
+  });
+
+  it("A.2: the Renewal cell is the current term's label, else the term that renewed it, else nothing", () => {
+    expect(
+      adminRenewalLabel({
+        renewalLabel: "Auto-renew off",
+        renewedByCode: null,
+      }),
+    ).toBe("Auto-renew off");
+    expect(
+      adminRenewalLabel({ renewalLabel: null, renewedByCode: "CL-8M4R-3TZE" }),
+    ).toBe("Renewed · CL-8M4R-3TZE");
+    expect(
+      adminRenewalLabel({ renewalLabel: null, renewedByCode: null }),
+    ).toBeNull();
+  });
+});
 
 describe("isAdminEventFlag (05 §7; design §4.9)", () => {
   it.each(ADMIN_EVENT_FLAGS)("flags %s", (action) => {
@@ -56,6 +97,7 @@ describe("isAdminEventFlag (05 §7; design §4.9)", () => {
     "license.refund_succeeded",
     "license.reversal_succeeded",
     "money_movement.retried",
+    "renewal.charge_attempted",
     "",
   ])("reads %s as a normal row", (action) => {
     expect(isAdminEventFlag(action)).toBe(false);

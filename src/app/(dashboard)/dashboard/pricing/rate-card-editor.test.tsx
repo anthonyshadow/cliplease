@@ -82,7 +82,7 @@ async function saveOk() {
   );
 }
 
-describe("RateCardEditor's Exclusive licenses section (04 §9.29; 07 D109; AD-46, AD-47)", () => {
+describe("RateCardEditor's Exclusive licenses section (J12.1; 04 §9.29; 07 D109; AD-46, AD-47)", () => {
   it("starts off: a group with its Switch and helper, no premium and no line", () => {
     editor();
     expect(offerSwitch().getAttribute("aria-checked")).toBe("false");

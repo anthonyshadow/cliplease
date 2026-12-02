@@ -73,7 +73,7 @@ function expectDownloadHeaders(response: APIResponse) {
   expect(response.headers()["cache-control"]).toContain("no-store");
 }
 
-test("J9.6, J10.1, J10.3, 07 D113: a revoked license allows no download and /verify gives no reason, an expired one keeps only the PDF, an exclusive one reads Exclusive until its end on /l, /verify and Licenses", async ({
+test("J9.6, J10.1, J10.3, J12.10, 07 D113: a revoked license allows no download and /verify gives no reason, an expired one keeps only the PDF, an exclusive one reads Exclusive until its end on /l, /verify and Licenses", async ({
   page,
   browser,
   baseURL,

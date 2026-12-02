@@ -225,7 +225,7 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
     ).toBeTruthy();
   });
 
-  it("Requests: «Exclusive» or nothing, the money in its currency, the ids, the raw reason, auto-approve, the deadline only while waiting", () => {
+  it("A.2 Requests: the origin, «Exclusive» (and the auto-renew opt-in) or nothing, the money in its currency, the ids, the raw reason, auto-approve, the deadline only while waiting", () => {
     const { headers, rows, cells } = table(
       <AdminTable
         caption="Requests"
@@ -234,6 +234,13 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
           WAITING_REQUEST,
           { ...WAITING_REQUEST, id: "r-claimed", claimed: true },
           DECLINED_REQUEST,
+          {
+            ...WAITING_REQUEST,
+            id: "r-renewal",
+            origin: "auto_renewal",
+            autoRenewOptIn: false,
+            status: "renewal_pending",
+          },
         ]}
         nowrap
       />,
@@ -244,6 +251,7 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
       "Buyer email",
       "Video",
       "Scope",
+      "Origin",
       "Type",
       "License",
       "Fee",
@@ -271,7 +279,8 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
       "ana@studio.com",
       "First snow",
       "Paid social ads · 1 year · Worldwide",
-      "Exclusive",
+      "Checkout",
+      "Exclusiveauto-renew opt-in",
       "CA$1,575.00",
       "CA$157.50",
       "CA$1,732.50",
@@ -282,13 +291,14 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
       deadline,
       CREATED_TEXT,
     ]);
-    expect(rows[1][11]).toBe("Processing…");
-    expect(rows[1][14]).toBe(deadline);
+    expect(rows[1][12]).toBe("Processing…");
+    expect(rows[1][15]).toBe(deadline);
     expect(rows[2]).toEqual([
       "Morning Show Inc.",
       "ana@studio.com",
       "First snow",
       "Paid social ads · 1 year · Worldwide",
+      "Checkout",
       "",
       "CA$1,575.00",
       "CA$157.50",
@@ -303,16 +313,19 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
       CREATED_TEXT,
     ]);
     // An id is cut in the table only, whole in the page and its tooltip.
-    const checkout = cells[0][8].querySelector("[title]");
+    // A renewal row: Auto-renewal, «Exclusive» alone, its status raw (04 §9.9).
+    expect(rows[3].slice(4, 6)).toEqual(["Auto-renewal", "Exclusive"]);
+    expect(rows[3][12]).toBe("renewal_pending");
+    const checkout = cells[0][9].querySelector("[title]");
     expect(checkout?.getAttribute("title")).toBe(ids[0]);
     expect(checkout?.className).toContain("lg:truncate");
-    expect(cells[0][7].className).toContain("tabular-nums");
-    expect(cells[0][14].querySelector("time")?.getAttribute("dateTime")).toBe(
+    expect(cells[0][8].className).toContain("tabular-nums");
+    expect(cells[0][15].querySelector("time")?.getAttribute("dateTime")).toBe(
       WAITING_REQUEST.expiresAt,
     );
   });
 
-  it("Licenses: the computed status, «Exclusive» or Standard, the money (a failed one in danger text, with Retry), Revoke while not revoked", () => {
+  it("A.2 Licenses: the computed status, «Exclusive» or Standard, the term, renewal and consents, the money (a failed one in danger text, with Retry), Revoke while not revoked", () => {
     const { headers, rows, cells } = table(
       <AdminTable
         caption="Licenses"
@@ -331,6 +344,22 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
             revokedReason: "payment_reversed",
           },
           { ...VALID_LICENSE, id: "l-none", transfer: null },
+          {
+            ...VALID_LICENSE,
+            id: "l-upcoming",
+            code: "CL-8M4R-3TZE",
+            status: "upcoming",
+            termNumber: 2,
+            renewalLabel: "Auto-renew on · renews 20 Nov 2028",
+            consentCount: 3,
+          },
+          {
+            ...VALID_LICENSE,
+            id: "l-renewed",
+            code: "CL-3J6K-8PLW",
+            renewalLabel: null,
+            renewedByCode: "CL-8M4R-3TZE",
+          },
         ]}
       />,
       "Licenses",
@@ -341,6 +370,9 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
       "Video",
       "Status",
       "Type",
+      "Term",
+      "Renewal",
+      "Consents",
       "Issued",
       "Downloads",
       "Money",
@@ -355,12 +387,18 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
       money: string,
       revoked: string,
       action: string,
+      chain: [string, string, string] = [
+        "Term 1",
+        "Auto-renew on · renews 20 Nov 2027",
+        "1 consent record",
+      ],
     ) => [
       code,
       "Daily Laughs Media LLC",
       "First snow",
       status,
       type,
+      ...chain,
       CREATED_TEXT,
       downloads,
       money,
@@ -385,6 +423,7 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
         "Transfer failed (account_closed)Retry",
         "—",
         "Revoke",
+        ["—", "—", "—"],
       ),
       row(
         "CL-4F8T-2WRB",
@@ -394,6 +433,7 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
         "Refunded CA$1,732.50 · Taken back CA$1,575.00",
         CREATED_TEXT,
         "",
+        ["Term 1", "Ended", "1 consent record"],
       ),
       row(
         "CL-2B7Q-K9WD",
@@ -403,6 +443,7 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
         "Refund failedRetry · Take-back failedRetry",
         CREATED_TEXT,
         "",
+        ["Term 1", "Ended", "1 consent record"],
       ),
       row(
         "CL-7K3M-9QXA",
@@ -414,8 +455,28 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
         "",
       ),
       row("CL-7K3M-9QXA", "Valid", "Exclusive", "2", "—", "—", "Revoke"),
+      row(
+        "CL-8M4R-3TZE",
+        "Upcoming",
+        "Exclusive",
+        "2",
+        "Transfer CA$1,575.00 sent",
+        "—",
+        "Revoke",
+        ["Term 2", "Auto-renew on · renews 20 Nov 2028", "3 consent records"],
+      ),
+      row(
+        "CL-3J6K-8PLW",
+        "Valid",
+        "Exclusive",
+        "2",
+        "Transfer CA$1,575.00 sent",
+        "—",
+        "Revoke",
+        ["Term 1", "Renewed · CL-8M4R-3TZE", "1 consent record"],
+      ),
     ]);
-    const money = (r: number) => cells[r]?.[7] as HTMLElement;
+    const money = (r: number) => cells[r]?.[10] as HTMLElement;
     expect(money(1).querySelector(".text-danger-text")).not.toBeNull();
     expect(money(3).querySelector(".text-danger-text")).not.toBeNull();
     for (const r of [0, 2, 4]) {
@@ -433,7 +494,7 @@ describe("the admin tables (05 §7; design/P21-admin-view.md §6)", () => {
     ]);
     for (const r of [0, 2, 4, 5]) expect(retries(r)).toEqual([]);
     // Revoke, named by the code, only while not revoked.
-    const revoke = (r: number) => within(cells[r]?.[9] as HTMLElement);
+    const revoke = (r: number) => within(cells[r]?.[12] as HTMLElement);
     expect(
       revoke(0).getByRole("button", { name: "Revoke CL-7K3M-9QXA" })
         .textContent,

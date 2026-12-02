@@ -73,7 +73,7 @@ async function expectAccountMenu(page: Page, items: string[]) {
   await expect(page.getByRole("menuitem")).toHaveText(items);
 }
 
-test("J13.5–J13.7: the buyer goes from /l to My licenses through the sign-in, downloads through the session, and only that email's session sees the license", async ({
+test("J13.5, J13.6, J13.7: the buyer goes from /l to My licenses through the sign-in, downloads through the session, and only that email's session sees the license", async ({
   page,
   browser,
   baseURL,

@@ -214,7 +214,7 @@ describe("every state (07 D110)", () => {
     });
   });
 
-  it("is non_exclusive_only from a running standard license and a perpetual one", async () => {
+  it("is non_exclusive_only from a running standard license and a perpetual one (J12.5)", async () => {
     const running = await offeringVideo();
     await runningLicense(running.live);
     expect(await getLicenseAvailability(db, running.live.id)).toMatchObject({
@@ -235,7 +235,7 @@ describe("every state (07 D110)", () => {
     expect(await stateOf(perpetual.live.id)).toBe("non_exclusive_only");
   });
 
-  it("is non_exclusive_only from a fresh standard request in checkout, and from one waiting, claimed or not", async () => {
+  it("is non_exclusive_only from a fresh standard request in checkout, and from one waiting, claimed or not (J12.5)", async () => {
     const paying = await offeringVideo();
     await insertLicenseRequest(paying.live);
     expect(await stateOf(paying.live.id)).toBe("non_exclusive_only");
@@ -247,7 +247,7 @@ describe("every state (07 D110)", () => {
     expect(await stateOf(waiting.live.id)).toBe("non_exclusive_only");
   });
 
-  it("is reserved from an exclusive request in checkout, or waiting", async () => {
+  it("is reserved from an exclusive request in checkout, or waiting (J12.6)", async () => {
     const exclusiveRow = { exclusive: true, exclusiveMultiplierBps: 30000 };
     const paying = await offeringVideo();
     await insertLicenseRequest(paying.live, exclusiveRow);
@@ -263,7 +263,7 @@ describe("every state (07 D110)", () => {
     expect(await stateOf(waiting.live.id)).toBe("reserved");
   });
 
-  it("is exclusive_active from an exclusive license, until the latest of two, an upcoming term included", async () => {
+  it("is exclusive_active from an exclusive license, until the latest of two, an upcoming term included (J12.7)", async () => {
     const { live } = await offeringVideo();
     const now = Date.now();
     const sooner = new Date(now + 30 * DAY_MS);
@@ -303,7 +303,7 @@ describe("every state (07 D110)", () => {
   });
 });
 
-describe("stale rows don't block (owner answer Q-170)", () => {
+describe("stale rows don't block (J12.6, J12.8; owner answer Q-170)", () => {
   const exclusiveRow = { exclusive: true, exclusiveMultiplierBps: 30000 };
 
   it("a session past its end, a hold past with its session open, a waiting request past its deadline", async () => {
@@ -362,7 +362,7 @@ describe("stale rows don't block (owner answer Q-170)", () => {
 });
 
 describe("T1's refusals (02 §5.7; AD-58)", () => {
-  it("video_reserved for both kinds while an exclusive request waits", async () => {
+  it("video_reserved for both kinds while an exclusive request waits (J12.6)", async () => {
     const { live } = await offeringVideo();
     await requested(live.id, EXCLUSIVE);
     await expectRefused(live.id, {}, "video_reserved");
@@ -370,14 +370,14 @@ describe("T1's refusals (02 §5.7; AD-58)", () => {
     expect(cancels()).toEqual([]);
   });
 
-  it("licensed_exclusively for both kinds while an exclusive license runs", async () => {
+  it("licensed_exclusively for both kinds while an exclusive license runs (J12.7)", async () => {
     const { live } = await offeringVideo();
     await runningLicense(live, true);
     await expectRefused(live.id, {}, "licensed_exclusively");
     await expectRefused(live.id, EXCLUSIVE, "licensed_exclusively");
   });
 
-  it("exclusive_unavailable for an exclusive while a standard license runs, or a standard request waits", async () => {
+  it("exclusive_unavailable for an exclusive while a standard license runs, or a standard request waits (J12.5)", async () => {
     const licensed = await offeringVideo();
     await runningLicense(licensed.live);
     await expectRefused(licensed.live.id, EXCLUSIVE, "exclusive_unavailable");
@@ -387,7 +387,7 @@ describe("T1's refusals (02 §5.7; AD-58)", () => {
     await expectRefused(waiting.live.id, EXCLUSIVE, "exclusive_unavailable");
   });
 
-  it("exclusive_unavailable when it isn't offered, before any price, and option_disabled for an exclusive Perpetual", async () => {
+  it("exclusive_unavailable when it isn't offered, before any price, and option_disabled for an exclusive Perpetual (J12.4)", async () => {
     const { live } = await approvingCreatorWithVideo();
     await expectRefused(live.id, EXCLUSIVE, "exclusive_unavailable");
     await expectRefused(
@@ -404,7 +404,7 @@ describe("T1's refusals (02 §5.7; AD-58)", () => {
     );
   });
 
-  it("the CHECK backs the term: an exclusive row can't be Perpetual", async () => {
+  it("the CHECK backs the term: an exclusive row can't be Perpetual (J12.4)", async () => {
     const { live } = await offeringVideo();
     const row = await insertLicenseRequest(live, { termKey: "perpetual" });
     await expectDbError(
@@ -431,7 +431,7 @@ describe("T1's refusals (02 §5.7; AD-58)", () => {
   });
 });
 
-describe("the snapshot, and what a browser can't change (07 D79, D109, D111)", () => {
+describe("the snapshot, and what a browser can't change (J12.15; 07 D79, D109, D111)", () => {
   it("stores the exclusive request as quoted, with the premium", async () => {
     const { live } = await offeringVideo();
     expect(await requested(live.id, EXCLUSIVE)).toMatchObject({
@@ -701,7 +701,7 @@ describe("T1 under the video's lock (AD-57)", () => {
   });
 });
 
-describe("races for one video (real pool)", () => {
+describe("races for one video (J12.8; real pool)", () => {
   it(`exclusive against standard, ${ROUNDS} rounds: one new row, the loser told which`, async () => {
     for (let round = 0; round < ROUNDS; round += 1) {
       const { live } = await offeringVideo();
@@ -822,7 +822,7 @@ describe("the lock itself (07 D110; AD-75)", () => {
   });
 });
 
-describe("T2 under the video's lock (07 D110; AD-60)", () => {
+describe("T2 under the video's lock (J12.8; 07 D110; AD-60)", () => {
   it("waits for the lock before it decides", async () => {
     const { live } = await offeringVideo();
     const { id } = await requested(live.id, EXCLUSIVE);
@@ -1236,7 +1236,7 @@ describe("what the grids, the video page and the license page read (AD-65, AD-70
   });
 });
 
-describe("renewal_reserved (P22g; 07 D110, D122; owner answer Q-241)", () => {
+describe("renewal_reserved (J13.20; P22g; 07 D110, D122; owner answer Q-241)", () => {
   const term = (endsIn: number) => {
     const endsAt = new Date(Date.now() + endsIn);
     return {

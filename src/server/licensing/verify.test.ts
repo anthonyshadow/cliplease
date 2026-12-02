@@ -185,7 +185,7 @@ describe("getPublicLicenseView: the record (research/license.md §6.3; 01 J10.1,
     });
   });
 
-  it("uses D113's sentence for an exclusive license (07 D113)", async () => {
+  it("uses D113's sentence for an exclusive license (J12.10; 07 D113)", async () => {
     const exclusive = { ...SNAPSHOT, exclusive: true };
     mocks.where.mockResolvedValueOnce([
       row({ snapshot: exclusive, territoryCode: null }),

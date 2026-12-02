@@ -52,7 +52,7 @@ const DATE = String.raw`\d{1,2} [A-Z][a-z]{2} \d{4}`;
 const LICENSE_CODE = /CL-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}/;
 const NORTHWIND = "Northwind Brands Inc.";
 
-test("J12.7, J12.9–J12.12, J12.15: an exclusive license approved with one tap pays the premium, blocks the video with the date, names the licensee only to the creator, and emails the end in UTC", async ({
+test("J12.7, J12.9, J12.10, J12.11, J12.12, J12.15: an exclusive license approved with one tap pays the premium, blocks the video with the date, names the licensee only to the creator, and emails the end in UTC", async ({
   page,
   browser,
   baseURL,

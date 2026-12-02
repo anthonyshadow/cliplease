@@ -669,18 +669,23 @@ export async function insertRenewalRequest(
 /**
  * The next term of `chain` after `previous`: a paid manual renewal row (approved) and its exclusive license, starting
  * at `previous`'s end for the chain's term (contiguous, I39), linked to the plan and to `previous`, and the plan's
- * current term (as T16 moves it), unless `current` is false (a test that moves it itself).
+ * current term (as T16 moves it), unless `current` is false (a test that moves it itself). `request` overrides the
+ * renewal row (an automatic one, say).
  */
 export async function insertNextTerm(
   chain: { request: LicenseRequest; plan: RenewalPlan },
   previous: License,
-  { current = true }: { current?: boolean } = {},
+  {
+    current = true,
+    request: overrides = {},
+  }: { current?: boolean; request?: Partial<NewLicenseRequest> } = {},
 ): Promise<{ request: LicenseRequest; license: License }> {
   if (!previous.endsAt) throw new Error("a renewed term always ends");
   const request = await insertRenewalRequest(chain, previous, {
     origin: "manual_renewal",
     status: "approved",
     approvedAt: new Date(),
+    ...overrides,
   });
   const next = await insertLicense(request, {
     exclusive: true,

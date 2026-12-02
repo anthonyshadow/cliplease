@@ -248,7 +248,7 @@ describe("T1: only an exclusive request opts in, and only with its buyer's sessi
     });
   });
 
-  it("a standard row can't be set opted in afterwards (license_request_auto_renew_opt_in)", async () => {
+  it("a standard row can't be set opted in afterwards (J13.2; license_request_auto_renew_opt_in)", async () => {
     const owner = await offeringVideo();
     const row = await requested(owner.live.id);
     await expectDbError(
@@ -261,7 +261,7 @@ describe("T1: only an exclusive request opts in, and only with its buyer's sessi
   });
 });
 
-describe("T1's consent and Checkout (07 D114, D134, D142)", () => {
+describe("T1's consent and Checkout (J13.2; 07 D114, D134, D142)", () => {
   it("writes exactly one auto_renew_on consent with the shown amounts and date, and asks Checkout to save the card", async () => {
     const owner = await offeringVideo();
     const t1 = new Date();
@@ -367,7 +367,7 @@ describe("T1's consent and Checkout (07 D114, D134, D142)", () => {
   });
 });
 
-describe("T2: the saved card's asserts (07 D32, D115)", () => {
+describe("T2: the saved card's asserts (J13.2; 07 D32, D115)", () => {
   it("Pay on an opted-in row waits with its Customer stored; a row that didn't opt in stores none", async () => {
     const owner = await offeringVideo();
     const { row } = await waitingOptedIn(owner);
@@ -428,7 +428,7 @@ describe("T2: the saved card's asserts (07 D32, D115)", () => {
   });
 });
 
-describe("T5: approval turns auto-renewal on with the saved card (07 D114, D115, D133; I36)", () => {
+describe("T5: approval turns auto-renewal on with the saved card (J13.3; 07 D114, D115, D133; I36)", () => {
   /** What the plan holds once an opted-in 1-year request is approved. */
   async function expectEnrolled(row: LicenseRequest, since: number) {
     const plan = await planStartedBy(row.id);
@@ -660,9 +660,9 @@ const ENDINGS: readonly [
   ],
 ];
 
-describe("every ending without a license detaches the saved card, after commit (07 D115; I41)", () => {
+describe("every ending without a license detaches the saved card, after commit (J13.4; 07 D115; I41)", () => {
   it.each(ENDINGS)(
-    "%s: one detach under its key after the cancel, with the row already %s; the consent and the status stay",
+    "%s: one detach under its key after the cancel, with the row already %s; the consent and the status stay (J13.23)",
     async (_name, status, end) => {
       const owner = await offeringVideo();
       const { row } = await waitingOptedIn(owner);

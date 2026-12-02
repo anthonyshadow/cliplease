@@ -511,7 +511,7 @@ async function approvedExclusive(
 }
 
 describe("T5 starts a renewal chain for every first exclusive term (07 D133)", () => {
-  it("1 year: one active plan, auto-renewal off, at CA$5,197.50 with its fee snapshot; the license links it; license-approved says it doesn't renew", async () => {
+  it("1 year: one active plan, auto-renewal off, at CA$5,197.50 with its fee snapshot; the license links it; license-approved says it doesn't renew (J13.3)", async () => {
     const since = Date.now();
     const { row, issued } = await approvedExclusive({
       exclusive: true,

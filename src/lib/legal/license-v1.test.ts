@@ -81,7 +81,7 @@ describe("License v1 text", () => {
     expect(LICENSE_V1_UPDATED_LABEL).toBe("15 Oct 2026");
   });
 
-  it("has sections 1–22, ending with the 07 D113 and D142 sections", () => {
+  it("has sections 1–22, ending with the 07 D113 and D142 sections (J12.10)", () => {
     expect(LICENSE_V1_SECTIONS).toHaveLength(22);
     const exclusive = LICENSE_V1_SECTIONS[20];
     const renewal = LICENSE_V1_SECTIONS[21];

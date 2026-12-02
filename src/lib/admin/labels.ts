@@ -6,6 +6,7 @@ import {
   type AuditActorType,
   type Currency,
   isOneOf,
+  type LicenseRequestOrigin,
   type LicenseRequestStatus,
   type MoneyMovementKind,
   type MoneyMovementStatus,
@@ -20,8 +21,7 @@ import { PAYOUTS_STATUS_LABEL } from "../payouts";
 /**
  * The audit actions Events shows flagged (05 §7; 07 D68, D75, D81, D86, D111, D127): money that moved or failed to (a
  * revoke's refund or take-back among them), a fallback, a conflict, a license not written after the money was taken.
- * `video_posting.released` reads as a normal row. A saved card that couldn't be detached is flagged since P22c (07
- * D115); P22h adds the other renewal flags here.
+ * `video_posting.released` reads as a normal row. The renewal flags are 07 D127's.
  */
 export const ADMIN_EVENT_FLAGS = [
   "license_request.money_moved_late",
@@ -47,6 +47,33 @@ export const ADMIN_EVENT_FLAGS = [
 /** Whether Events shows audit action `action` flagged (red, a warning icon and "Flagged" for screen readers). */
 export const isAdminEventFlag = (action: string): boolean =>
   isOneOf(ADMIN_EVENT_FLAGS, action);
+
+/** Requests' Origin (05 §7, the labels *(proposed)*; 07 D127): how the request came to be. */
+export const LICENSE_REQUEST_ORIGIN_LABELS = {
+  checkout: "Checkout",
+  auto_renewal: "Auto-renewal",
+  manual_renewal: "Manual renewal",
+} as const satisfies Record<LicenseRequestOrigin, string>;
+
+/** Licenses' Consents cell (05 §7 callout 12; the singular *(proposed)*): a chain's renewal_consent rows. */
+export const consentRecordsLabel = (n: number): string =>
+  n === 1 ? "1 consent record" : `${n} consent records`;
+
+/** Licenses' Term cell (05 §7 callout 11): the term's place in its chain. */
+export const termLabel = (n: number): string => `Term ${n}`;
+
+/** Licenses' Renewal cell for an earlier term of a chain (05 §7 callout 11): the term that renewed it. */
+export const renewedByLabel = (code: string): string => `Renewed · ${code}`;
+
+/**
+ * Licenses' Renewal cell (07 D127; 05 §7 callout 11): a chain's current term's renewal label, else for an earlier term
+ * "Renewed · {code}", else nothing.
+ */
+export const adminRenewalLabel = (l: {
+  renewalLabel: string | null;
+  renewedByCode: string | null;
+}): string | null =>
+  l.renewalLabel ?? (l.renewedByCode ? renewedByLabel(l.renewedByCode) : null);
 
 /** The Revoke sheet's reasons (05 §7 callout 10): the four `license_revoked_reason` values. */
 export const LICENSE_REVOKED_REASON_LABELS = {

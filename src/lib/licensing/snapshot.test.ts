@@ -334,7 +334,7 @@ describe("buildLicenseSnapshot (07 D71)", () => {
     expect(s.renewalOfCode).toBeNull();
   });
 
-  it("copies the request's exclusive: an exclusive first term has no renewal code (07 D111)", () => {
+  it("copies the request's exclusive: an exclusive first term has no renewal code (J12.10; 07 D111)", () => {
     const s = buildLicenseSnapshot(
       input({ request: { ...input().request, exclusive: true } }),
     );

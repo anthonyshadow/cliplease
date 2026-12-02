@@ -27,6 +27,7 @@ import {
 } from "../../src/server/renewals/checkout";
 import { runRenewalCron } from "../../src/server/renewals/cron";
 import { openDueRenewals } from "../../src/server/renewals/lock";
+import { sendReservationReminders } from "../../src/server/renewals/notices";
 import { proposeRenewalPrice } from "../../src/server/renewals/proposals";
 import {
   closeEndedTerms,
@@ -165,7 +166,7 @@ async function reservedChain() {
   return { ...c, reservation };
 }
 
-describe("turnOffAutoRenew (07 D121, D138; OQ-47)", () => {
+describe("turnOffAutoRenew (J13.18; 07 D121, D138; OQ-47)", () => {
   it("needs the warning and the plan's email; then the consent, auto-renewal off, the row canceled, one email, the card detached", async () => {
     const c = await chain({ endsIn: 30 * DAY_MS });
     await openDueRenewals({ limit: 1, planId: c.plan.id });
@@ -282,7 +283,7 @@ describe("turnOffAutoRenew (07 D121, D138; OQ-47)", () => {
   });
 });
 
-describe("the reservation after a failed renewal (07 D122, D133, D136; OQ-46, Q-241)", () => {
+describe("the reservation after a failed renewal (J13.20; 07 D122, D133, D136; OQ-46, Q-241)", () => {
   it("holds the video in the gap before the run writes it (Q-241), then reserves at the failed row's price for 30 days", async () => {
     const c = await chain({ endsIn: -HOUR_MS });
     await insertRenewalRequest(c, c.license);
@@ -331,7 +332,7 @@ describe("the reservation after a failed renewal (07 D122, D133, D136; OQ-46, Q-
     ).toMatchObject({ ok: false, reason: "plan_reserved" });
   });
 
-  it("a purchase starts a new term at payment with the box: converted, active, auto-renewal on, the creator paid", async () => {
+  it("a purchase starts a new term at payment with the box: converted, active, auto-renewal on, the creator paid (J13.19)", async () => {
     const c = await reservedChain();
     const started = await startRenewalCheckout(
       c.buyer,
@@ -396,6 +397,34 @@ describe("the reservation after a failed renewal (07 D122, D133, D136; OQ-46, Q-
     ).toBe(1);
   });
 
+  it("reminds 7 days and 48 hours before the hold ends, each once, the latest due slot only (J13.20; 05 §8)", async () => {
+    const c = await reservedChain();
+    const holdEnding = (inMs: number) =>
+      db
+        .update(renewalReservation)
+        .set({
+          startsAt: new Date(Date.now() + inMs - 30 * DAY_MS),
+          endsAt: new Date(Date.now() + inMs),
+        })
+        .where(eq(renewalReservation.id, c.reservation.id));
+    const remind = () =>
+      sendReservationReminders({ limit: 10, planId: c.plan.id });
+    const prefix = `renewal-reservation-reminder/${c.reservation.id}/`;
+    await holdEnding(10 * DAY_MS);
+    expect(await remind()).toBe(0);
+    await holdEnding(6 * DAY_MS);
+    expect(await remind()).toBe(1);
+    expect(await remind()).toBe(0);
+    expect(await emailKeysStartingWith(prefix)).toEqual([`${prefix}d7`]);
+    await holdEnding(DAY_MS);
+    expect(await remind()).toBe(1);
+    expect(await remind()).toBe(0);
+    expect(await emailKeysStartingWith(prefix)).toEqual([
+      `${prefix}d7`,
+      `${prefix}h48`,
+    ]);
+  });
+
   it("expires at its end without a purchase: the chain ends, the card is detached and the video opens", async () => {
     const c = await reservedChain();
     await db
@@ -415,7 +444,7 @@ describe("the reservation after a failed renewal (07 D122, D133, D136; OQ-46, Q-
   });
 });
 
-describe("Renew now (07 D121; 03 T20)", () => {
+describe("Renew now (J13.19; 07 D121; 03 T20)", () => {
   it("opens at the lock, reuses its row, starts the new term at the end, and without the box keeps auto-renewal off and saves no card", async () => {
     const early = await chain({ endsIn: 100 * DAY_MS, autoRenew: false });
     expect(
@@ -467,6 +496,46 @@ describe("Renew now (07 D121; 03 T20)", () => {
     });
   });
 
+  it("with the box: both consents, the new card saved, auto-renewal on with the new term, one auto-renew-changed (J13.19)", async () => {
+    const c = await chain({
+      endsIn: 30 * DAY_MS,
+      autoRenew: false,
+      offReason: "buyer_turned_off",
+    });
+    const started = await startRenewalCheckout(
+      c.buyer,
+      { licenseId: c.license.id, autoRenew: true },
+      CTX,
+    );
+    expect(started.ok).toBe(true);
+    const row = (await rowsOf(c)).find((r) => r.origin === "manual_renewal");
+    expect(row).toMatchObject({
+      autoRenewOptIn: true,
+      renewalReservationId: null,
+      amountTotalCents: RENEWAL_AMOUNTS.amountTotalCents,
+    });
+    expect((await consentsOf(c)).map((x) => x.kind)).toEqual(
+      expect.arrayContaining(["manual_renewal", "auto_renew_on"]),
+    );
+    const sessionId = row?.stripeCheckoutSessionId ?? "";
+    scripted.completeRenewalSession(sessionId, "pm_renew_now");
+    expect(await reconcileRenewalCheckoutReturn(c.plan.id, sessionId)).toEqual({
+      state: "paid",
+      startsAt: c.endsAt,
+      startedAtPayment: false,
+    });
+    await flushAfter();
+    expect(await planRow(c.plan.id)).toMatchObject({
+      status: "active",
+      autoRenew: true,
+      autoRenewOffReason: null,
+      stripePaymentMethodId: "pm_renew_now",
+    });
+    expect(
+      await emailKeysStartingWith(`auto-renew-changed/${c.plan.id}/on/`),
+    ).toHaveLength(1);
+  });
+
   it("is not renewable for a disabled video", async () => {
     const c = await chain({ endsIn: 30 * DAY_MS, autoRenew: false });
     await db
@@ -505,8 +574,8 @@ describe("Renew now (07 D121; 03 T20)", () => {
   });
 });
 
-describe("Revoke and Disable end the chain (07 D127)", () => {
-  it("revoking the current term ends the plan, cancels its row and supersedes its price, with the system email", async () => {
+describe("Revoke and Disable end the chain (J13.22; 07 D127)", () => {
+  it("revoking the current term ends the plan, cancels its row and supersedes its price, with the system email; the card is detached", async () => {
     const c = await chain({ endsIn: 30 * DAY_MS });
     await openDueRenewals({ limit: 1, planId: c.plan.id });
     await revokeLicense(await newAdmin(), c.license.id, "issued_in_error");
@@ -524,6 +593,7 @@ describe("Revoke and Disable end the chain (07 D127)", () => {
     expect(
       await emailKeysStartingWith(`auto-renew-changed/${c.plan.id}/`),
     ).toEqual([`auto-renew-changed/${c.plan.id}/system/${c.request.id}`]);
+    expect((await planRow(c.plan.id)).stripePaymentMethodId).toBeNull();
   });
 
   it("revoking during a reservation cancels it; no reservation follows", async () => {
@@ -534,7 +604,7 @@ describe("Revoke and Disable end the chain (07 D127)", () => {
     expect((await planRow(c.plan.id)).status).toBe("ended");
   });
 
-  it("disabling the video turns every chain's auto-renewal off (video_unavailable) and ends a reserved one", async () => {
+  it("disabling the video turns every chain's auto-renewal off (video_unavailable) with the system email and the card detached, and ends a reserved one", async () => {
     const on = await chain({ endsIn: 30 * DAY_MS });
     await openDueRenewals({ limit: 1, planId: on.plan.id });
     await adminSetVideoDisabled(await newAdmin(), {
@@ -551,6 +621,10 @@ describe("Revoke and Disable end the chain (07 D127)", () => {
     });
     const [row] = await rowsOf(on);
     expect(row?.statusReason).toBe("video_unavailable");
+    expect((await planRow(on.plan.id)).stripePaymentMethodId).toBeNull();
+    expect(
+      await emailKeysStartingWith(`auto-renew-changed/${on.plan.id}/`),
+    ).toEqual([`auto-renew-changed/${on.plan.id}/system/${on.request.id}`]);
 
     const held = await reservedChain();
     await adminSetVideoDisabled(await newAdmin(), {
@@ -565,7 +639,7 @@ describe("Revoke and Disable end the chain (07 D127)", () => {
   });
 });
 
-describe("the renewals cron (07 D124)", () => {
+describe("the renewals cron (J13.24; 07 D124)", () => {
   it("a second run starts, expires and detaches nothing more", async () => {
     await reservedChain();
     await runRenewalCron();

@@ -254,7 +254,7 @@ describe("the off-session charge, paid (J13.10; 03 T16, T17; 07 D116, D134)", ()
     );
   });
 
-  it("is idempotent: a second cron run charges nothing, two attempts at once charge once, the same payment twice issues once", async () => {
+  it("is idempotent: a second cron run charges nothing, two attempts at once charge once, the same payment twice issues once (J13.24)", async () => {
     await resetDb();
     const d = await dueChain();
     const first = await runRenewalCron();
@@ -558,7 +558,7 @@ describe("a card update from the network (07 D120)", () => {
 });
 
 describe("the guards (03 T17; 07 D135, D136)", () => {
-  it("payouts not active: no claim, the code recorded; at the deadline renewal_failed / creator_unavailable", async () => {
+  it("payouts not active: no claim, the code recorded; at the deadline renewal_failed / creator_unavailable (J13.14)", async () => {
     const d = await dueChain();
     scripted.script({
       fetchPayoutsStatus: {
@@ -601,7 +601,7 @@ describe("the guards (03 T17; 07 D135, D136)", () => {
     });
   });
 
-  it("no reminder in time: no call, the d7 reminder and the confirm email now, buyer action notice_guard; an accepted price charges", async () => {
+  it("no reminder in time: no call, the d7 reminder and the confirm email now, buyer action notice_guard; an accepted price charges (J13.11)", async () => {
     const d = await dueChain({ reminder: false });
     expect(await attemptRenewalCharge(d.row.id)).toBe("needs_buyer");
     expect(chargeKeys()).toEqual([]);
@@ -626,7 +626,7 @@ describe("the guards (03 T17; 07 D135, D136)", () => {
     await flushAfter();
   });
 
-  it("a notified increase never blocks the charge (owner answer Q-239): the row's locked amount is charged, the proposal applied", async () => {
+  it("a notified increase never blocks the charge (J13.15, J13.17; owner answer Q-239): the row's locked amount is charged, the proposal applied", async () => {
     const d = await dueChain();
     const proposal = await insertRenewalPriceProposal(d.plan, d.license.id, {
       respondBy: d.license.endsAt,
@@ -645,7 +645,7 @@ describe("the guards (03 T17; 07 D135, D136)", () => {
     await flushAfter();
   });
 
-  it("plan off, revoked term, disabled video: no call", async () => {
+  it("plan off, revoked term, disabled video: no call (J13.22)", async () => {
     const off = await dueChain();
     await db
       .update(renewalPlan)
@@ -739,7 +739,7 @@ describe("transient errors and a charge that succeeded but threw (07 D120)", () 
   });
 });
 
-describe("the deadline (03 T18; 07 D120, D136)", () => {
+describe("the deadline (J13.14; 03 T18; 07 D120, D136)", () => {
   it("an unpaid row past its end fails: payment_failed, the plan off, both audits", async () => {
     const d = await dueChain();
     scripted.renewalCharges({ kind: "retry_later" });
@@ -879,7 +879,7 @@ describe("the double-payment guard and second payments (J13.13; 02 §8.6)", () =
     expect(chargeKeys()).toHaveLength(1);
   });
 
-  it("a second succeeded payment is flagged renewal.duplicate_payment only", async () => {
+  it("a second succeeded payment is flagged renewal.duplicate_payment only (J13.14)", async () => {
     const d = await dueChain();
     await attemptRenewalCharge(d.row.id);
     await flushAfter();

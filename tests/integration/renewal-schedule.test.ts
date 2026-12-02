@@ -414,7 +414,7 @@ describe("sendRenewalNotices: the reminders per term and mode (J13.9; 07 D135)",
       /^Confirm your card for your renewal$/,
     ],
   ])(
-    "%s: d30 at the charge slot's anchor, its subject, sent to the plan's email",
+    "%s: d30 at the charge slot's anchor, its subject, sent to the plan's email (J13.19)",
     async (_mode, options, subject) => {
       const since = Date.now();
       const c = await chain(options);
@@ -509,7 +509,7 @@ describe("sendRenewalNotices: the reminders per term and mode (J13.9; 07 D135)",
   });
 });
 
-describe("closeEndedTerms: the end without a reservation (07 D122; OQ-47)", () => {
+describe("closeEndedTerms: the end without a reservation (J13.18, J13.20; 07 D122; OQ-47)", () => {
   it.each<[string, AutoRenewOffReason | null]>([
     ["never on", null],
     ["video unavailable", "video_unavailable"],
@@ -604,7 +604,7 @@ describe("closeEndedTerms: the end without a reservation (07 D122; OQ-47)", () =
   });
 });
 
-describe("closeEndedTerms: the buyer's own choices end the chain (OQ-47; owner answer Q-242)", () => {
+describe("closeEndedTerms: the buyer's own choices end the chain (J13.15; OQ-47; owner answer Q-242)", () => {
   it.each(["price_increase_declined", "price_increase_not_answered"] as const)(
     "%s: the plan ends, no reservation",
     async (offReason) => {

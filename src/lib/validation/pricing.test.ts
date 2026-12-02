@@ -165,7 +165,7 @@ describe("rateCardInputSchema", () => {
     [100500, "Maximum is ×10.00."],
     [30250, "Use steps of 0.05."],
   ])(
-    "names the exclusive premium for %i: %s",
+    "names the exclusive premium for %i: %s (J12.1)",
     (exclusiveMultiplierBps, message) => {
       const input = { ...defaultRateCardInput("cad"), exclusiveMultiplierBps };
       const result = schema.safeParse(input);
@@ -197,7 +197,7 @@ describe("rateCardInputSchema", () => {
   });
 });
 
-describe("defaultRateCardInput (07 D109, owner answer Q-165)", () => {
+describe("defaultRateCardInput (J12.1; 07 D109, owner answer Q-165)", () => {
   it("is exclusive off at ×3.00, and passes its own schema", () => {
     const input = defaultRateCardInput("cad");
     expect(input.exclusiveEnabled).toBe(false);

@@ -24,15 +24,18 @@ import {
   emailLog,
   licenseRequest,
   moneyMovement,
+  renewalPlan,
   socialAccount,
   stripeEvent,
   video,
 } from "../../src/db/schema";
 import type { LicenseRequest, Video } from "../../src/db/schema/types";
+import { formatPostDate } from "../../src/lib/format";
 import { tileAction } from "../../src/lib/library/post";
 import { REQUEST_STATUS_COPY } from "../../src/lib/licensing/request-status";
 import { refusedOnYourVideo } from "../../src/lib/postings/copy";
 import { GENERIC_ERROR_MESSAGE } from "../../src/lib/result";
+import { DAY_MS } from "../../src/lib/time";
 import {
   listAdminConnections,
   listAdminCreators,
@@ -41,7 +44,7 @@ import {
   listAdminRequests,
   listAdminVideos,
 } from "../../src/server/admin/queries";
-import { writeAudit } from "../../src/server/audit";
+import { writeAudit, writeAudits } from "../../src/server/audit";
 import { type Actor, LAZY } from "../../src/server/auth/actor";
 import { env } from "../../src/server/env";
 import { getLibraryPost } from "../../src/server/library/queries";
@@ -109,14 +112,21 @@ import {
   insertLicense,
   insertLicenseRequest,
   insertMoneyMovement,
+  insertNextTerm,
   insertRateCard,
+  insertRenewalChain,
+  insertRenewalConsent,
+  insertRenewalRequest,
+  insertRenewalReservation,
   insertSocialAccount,
   insertSocialPost,
   insertUploadVideo,
   newAdmin,
   publishVideo,
+  RENEWAL_AMOUNTS,
   randomHex,
   requestRow,
+  saveFakeCard,
   videoRow,
 } from "../helpers/factories";
 import { readAllPages, syncedDemo } from "../helpers/library";
@@ -1684,7 +1694,9 @@ describe("the admin read model (01 A.2, A.3; 03 §7.9)", () => {
       buyerEmail: w.request.buyerEmail,
       videoTitle: w.live.title,
       scope: "Organic social repost · 30 days · Canada",
+      origin: "checkout",
       exclusive: false,
+      autoRenewOptIn: false,
       currency: "cad",
       licensePriceCents: 15000,
       platformFeeCents: 1500,
@@ -1723,6 +1735,10 @@ describe("the admin read model (01 A.2, A.3; 03 §7.9)", () => {
       reversal: null,
       revokedAt: null,
       revokedReason: null,
+      termNumber: null,
+      renewalLabel: null,
+      renewedByCode: null,
+      consentCount: null,
     });
     const revokedRow = licenses.find((r) => r.id === w.revoked.id);
     expect(revokedRow).toEqual({
@@ -1758,6 +1774,10 @@ describe("the admin read model (01 A.2, A.3; 03 §7.9)", () => {
       },
       revokedAt: w.revoked.revokedAt?.toISOString(),
       revokedReason: "rights_claim",
+      termNumber: null,
+      renewalLabel: null,
+      renewedByCode: null,
+      consentCount: null,
     });
     expect(
       events.failedMovements.filter((r) =>
@@ -1918,5 +1938,186 @@ describe("the admin read model (01 A.2, A.3; 03 §7.9)", () => {
     ]) {
       await expect(load(actor)).rejects.toThrow("an admin actor is required");
     }
+  });
+});
+
+describe("the renewal columns (01 A.2, A.3, A.8; 03 §7.9; 07 D127)", () => {
+  /** A chain with auto-renewal on: term 1 running, its paid automatic renewal's term 2 (Upcoming), a manual row closed. */
+  async function renewedChain() {
+    const { live } = await approvingCreatorWithVideo();
+    const c = await insertRenewalChain(
+      live,
+      {},
+      { autoRenew: true, autoRenewChangedAt: new Date() },
+    );
+    await saveFakeCard(c);
+    await insertRenewalConsent({
+      renewalPlanId: c.plan.id,
+      licenseRequestId: c.request.id,
+    });
+    const paidAt = new Date();
+    const manual = await insertRenewalRequest(c, c.license, {
+      origin: "manual_renewal",
+      status: "renewal_canceled",
+      statusReason: "superseded",
+      autoRenewOptIn: true,
+      renewalClosedAt: paidAt,
+    });
+    await insertRenewalConsent({
+      kind: "manual_renewal",
+      renewalPlanId: c.plan.id,
+      licenseRequestId: manual.id,
+    });
+    const next = await insertNextTerm(c, c.license, {
+      request: {
+        origin: "auto_renewal",
+        authorizedAt: paidAt,
+        stripePaymentIntentId: `pi_fake_${randomHex(4)}`,
+      },
+    });
+    return { ...c, renewal: next.request, manual, term2: next.license };
+  }
+
+  it("A.2 requests: an auto_renewal and a manual_renewal row show their origin, «Exclusive» and the box, in cad", async () => {
+    const c = await renewedChain();
+    const requests = await listAdminRequests(admin);
+    const auto = requests.find((r) => r.id === c.renewal.id);
+    expect(auto).toMatchObject({
+      origin: "auto_renewal",
+      exclusive: true,
+      autoRenewOptIn: false,
+      currency: "cad",
+      licensePriceCents: RENEWAL_AMOUNTS.licensePriceCents,
+      amountTotalCents: RENEWAL_AMOUNTS.amountTotalCents,
+      status: "approved",
+    });
+    expect(requests.find((r) => r.id === c.manual.id)).toMatchObject({
+      origin: "manual_renewal",
+      exclusive: true,
+      autoRenewOptIn: true,
+      status: "renewal_canceled",
+    });
+    expect(requests.find((r) => r.id === c.request.id)?.origin).toBe(
+      "checkout",
+    );
+  });
+
+  it("A.2 licenses: term 2 Upcoming with its renewal, term 1 Valid and renewed by it, both counting the chain's consents; a standard license has none", async () => {
+    const c = await renewedChain();
+    const standard = await issuedLicense();
+    const licenses = await listAdminLicenses(admin);
+    const endsAt2 = c.term2.endsAt;
+    if (!endsAt2) throw new Error("a chain's term ends");
+    expect(licenses.find((l) => l.id === c.term2.id)).toMatchObject({
+      status: "upcoming",
+      exclusive: true,
+      termNumber: 2,
+      renewalLabel: `Auto-renew on · renews ${formatPostDate(endsAt2)}`,
+      renewedByCode: null,
+      consentCount: 2,
+    });
+    expect(licenses.find((l) => l.id === c.license.id)).toMatchObject({
+      status: "valid",
+      termNumber: 1,
+      renewalLabel: null,
+      renewedByCode: c.term2.code,
+      consentCount: 2,
+    });
+    expect(licenses.find((l) => l.id === standard.license.id)).toMatchObject({
+      termNumber: null,
+      renewalLabel: null,
+      renewedByCode: null,
+      consentCount: null,
+    });
+  });
+
+  it("A.2 licenses: a reserved chain's ended term reads Reserved until the reservation's end", async () => {
+    const { live } = await approvingCreatorWithVideo();
+    const endsAt = new Date(Date.now() - DAY_MS);
+    const c = await insertRenewalChain(
+      live,
+      { startsAt: new Date(endsAt.getTime() - 365 * DAY_MS), endsAt },
+      {
+        status: "reserved",
+        autoRenew: false,
+        autoRenewOffReason: "payment_failed",
+        autoRenewChangedAt: new Date(),
+      },
+    );
+    const { endsAt: until } = await insertRenewalReservation(c.plan, c.license);
+    const licenses = await listAdminLicenses(admin);
+    expect(licenses.find((l) => l.id === c.license.id)).toMatchObject({
+      status: "expired",
+      termNumber: 1,
+      renewalLabel: `Reserved until ${formatPostDate(until)}`,
+      consentCount: 0,
+    });
+  });
+
+  it("A.3: the Licenses rows carry no buyer email, card field, payment method or buyer token of a chain", async () => {
+    const c = await renewedChain();
+    const licenses = await listAdminLicenses(admin);
+    const [plan] = await db
+      .select()
+      .from(renewalPlan)
+      .where(eq(renewalPlan.id, c.plan.id));
+    const rows = JSON.stringify(
+      licenses.filter((l) => l.id === c.license.id || l.id === c.term2.id),
+    );
+    for (const secret of [
+      plan?.buyerEmail,
+      plan?.stripePaymentMethodId,
+      plan?.stripeCustomerId,
+      c.renewal.buyerTokenHash,
+      c.renewal.buyerTokenEnc,
+    ]) {
+      expect(secret).toBeTruthy();
+      expect(rows).not.toContain(secret);
+    }
+    for (const key of [
+      "buyerEmail",
+      "cardBrand",
+      "cardLast4",
+      "cardExpMonth",
+      "cardExpYear",
+      "stripePaymentMethodId",
+      "stripeCustomerId",
+    ]) {
+      expect(rows).not.toContain(`"${key}"`);
+    }
+  });
+
+  it("A.8: each 07 D127 renewal flag reads flagged in Events; renewal.charge_attempted doesn't", async () => {
+    const entityId = randomUUID();
+    const actions = [
+      "license_request.exclusive_conflict",
+      "renewal.charge_failed",
+      "renewal.money_moved_late",
+      "renewal.duplicate_payment",
+      "renewal_plan.pm_detach_failed",
+      "renewal_plan.card_reconfirm_required",
+      "renewal.charge_attempted",
+    ];
+    await writeAudits(
+      db,
+      LAZY,
+      actions.map((action) => ({
+        action,
+        entityType: "license_request",
+        entityId,
+        data: {},
+      })),
+    );
+    const { audit } = await listAdminEvents(admin);
+    const mine = audit.filter((r) => r.entityId === entityId);
+    expect(Object.fromEntries(mine.map((r) => [r.action, r.flagged]))).toEqual({
+      "license_request.exclusive_conflict": true,
+      "renewal.charge_failed": true,
+      "renewal.money_moved_late": true,
+      "renewal.duplicate_payment": true,
+      "renewal_plan.pm_detach_failed": true,
+      "renewal_plan.card_reconfirm_required": true,
+      "renewal.charge_attempted": false,
+    });
   });
 });

@@ -1,6 +1,11 @@
 import type { DataColumn } from "@/components/ui/data-table";
 import { StatusPill } from "@/components/ui/status-pill";
 import { ADMIN_COLUMNS, MONEY_COPY } from "@/lib/admin/copy";
+import {
+  adminRenewalLabel,
+  consentRecordsLabel,
+  termLabel,
+} from "@/lib/admin/labels";
 import { licenseStatusPill } from "@/lib/licensing/license-record";
 import { MY_LICENSES_COPY } from "@/lib/licensing/my-licenses-copy";
 import {
@@ -64,9 +69,10 @@ function Money({
 
 /**
  * The Licenses tab (`?tab=licenses`; 03 §7.9, 05 §7, design §6.6): the code (the row's focus anchor, where the focus
- * lands when a Revoke or a Retry that worked leaves the row), the status the creator list computes, «Exclusive» or
- * "Standard" (05 §7 callout 11), the issue time, the downloads, the money (the transfer, or a revoke's refund and
- * take-back, with Retry), the revoke time, and Revoke while the license isn't revoked. P22b+ add the renewal columns.
+ * lands when a Revoke or a Retry that worked leaves the row), the status the creator list computes (Upcoming for a paid
+ * future term), «Exclusive» or "Standard" (05 §7 callout 11), a chain term's place, renewal and consent count (07 D127;
+ * callouts 11–12), the issue time, the downloads, the money (the transfer, or a revoke's refund and take-back, with
+ * Retry), the revoke time, and Revoke while the license isn't revoked.
  */
 export const LICENSE_COLUMNS: readonly DataColumn<AdminLicenseRow>[] = [
   {
@@ -89,6 +95,22 @@ export const LICENSE_COLUMNS: readonly DataColumn<AdminLicenseRow>[] = [
   {
     header: COLUMN.type,
     cell: (l) => (l.exclusive ? EXCLUSIVE_TAG : MY_LICENSES_COPY.standard),
+  },
+  {
+    header: COLUMN.term,
+    empty: NONE,
+    cell: (l) => (l.termNumber === null ? null : termLabel(l.termNumber)),
+  },
+  {
+    header: COLUMN.renewal,
+    empty: NONE,
+    cell: (l) => adminRenewalLabel(l),
+  },
+  {
+    header: COLUMN.consents,
+    empty: NONE,
+    cell: (l) =>
+      l.consentCount === null ? null : consentRecordsLabel(l.consentCount),
   },
   { header: COLUMN.issued, cell: (l) => <AdminDate iso={l.issuedAt} /> },
   { header: COLUMN.downloads, numeric: true, cell: (l) => l.downloads },

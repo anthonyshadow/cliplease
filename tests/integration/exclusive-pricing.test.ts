@@ -269,7 +269,7 @@ describe("setVideoExclusiveOffer (01 J12.2; 07 D109, D127; owner answer Q-164)",
   });
 });
 
-describe("when it is offered (07 D109)", () => {
+describe("when it is offered (J12.2; 07 D109)", () => {
   it("needs a 30-day, 6-month or 1-year term on: with Perpetual alone it isn't, also with 'on'; one of them back on offers it", async () => {
     const { actor, live, offerNow } = await pricedVideo(EXCLUSIVE_TERM_KEYS);
 

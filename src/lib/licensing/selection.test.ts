@@ -579,7 +579,7 @@ describe("licenseDeltaCents with the License type group (04 §9.35)", () => {
   });
 });
 
-describe("offeredOptions with Exclusive (07 D22, D112)", () => {
+describe("offeredOptions with Exclusive (J12.4; 07 D22, D112)", () => {
   it("disables Perpetual with its reason", () => {
     expect(offeredOptions(offering(), EXCLUSIVE_YEAR, FEE).term).toEqual([
       { key: "d30", label: "30 days", enabled: true },
@@ -637,7 +637,7 @@ describe("offeredOptions with Exclusive (07 D22, D112)", () => {
   });
 });
 
-describe("selectLicenseType (OQ-57; 04 §9.35)", () => {
+describe("selectLicenseType (J12.4; OQ-57; 04 §9.35)", () => {
   it("moves Perpetual to 1 year and says so: 472500 / 47250 / 519750", () => {
     const { selection, movedTermKey } = selectLicenseType(
       offering(),
@@ -805,7 +805,7 @@ describe("licenseLineLabel (07 D113)", () => {
     scopeLabel: "Paid social ads · 1 year · Worldwide",
   };
 
-  it("labels both kinds of license", () => {
+  it("labels both kinds of license (J12.10)", () => {
     expect(licenseLineLabel({ ...line, exclusive: false })).toBe(
       "First snow · Paid social ads · 1 year · Worldwide",
     );

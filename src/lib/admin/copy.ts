@@ -16,6 +16,8 @@ export const ADMIN_COPY = {
   caption: "Newest 50",
   empty: "Nothing here yet.",
   none: "—",
+  /** Requests' Type cell, beside «Exclusive», for a request that ticked auto-renewal (05 §7). */
+  autoRenewOptIn: "auto-renew opt-in",
   /** A flagged Events row's word for screen readers, beside its warning icon. */
   flagged: "Flagged",
   stripeEventsHeading: "Unprocessed Stripe events",
@@ -69,6 +71,7 @@ export const ADMIN_COLUMNS = {
     buyerEmail: "Buyer email",
     video: "Video",
     scope: "Scope",
+    origin: "Origin",
     type: "Type",
     license: "License",
     fee: "Fee",
@@ -88,6 +91,9 @@ export const ADMIN_COLUMNS = {
     video: "Video",
     status: "Status",
     type: "Type",
+    term: "Term",
+    renewal: "Renewal",
+    consents: "Consents",
     issued: "Issued",
     downloads: "Downloads",
     money: "Money",

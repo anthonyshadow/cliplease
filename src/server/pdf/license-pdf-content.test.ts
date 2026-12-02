@@ -245,7 +245,7 @@ describe("licensePdfContent: the record (05 §9 regions 1–5, 8–10)", () => {
 });
 
 describe("licensePdfContent: variants", () => {
-  it("an exclusive license: the kind in the issue line, its end in the Rights row and the summary (07 D113)", () => {
+  it("an exclusive license: the kind in the issue line, its end in the Rights row and the summary (J12.10; 07 D113)", () => {
     const c = contentOf(EXCLUSIVE);
     expect(c.issuedLine).toBe("Issued 15 Oct 2026, 14:32 UTC · Exclusive");
     expect(rowOf(c, "Rights")).toEqual([

@@ -76,7 +76,7 @@ describe("renderLicensePdf (07 D17)", () => {
     ).toEqual(["Inter-Bold", "Inter-Regular"]);
   });
 
-  it("prints an exclusive license's end in the Rights row (07 D113)", async () => {
+  it("prints an exclusive license's end in the Rights row (J12.10; 07 D113)", async () => {
     const pdf = await renderLicensePdf({ ...SNAPSHOT, exclusive: true }, FACTS);
     const text = squash(pdfPages(pdf)[0]);
     expect(text).toContain(squash("Issued 15 Oct 2026, 14:32 UTC · Exclusive"));

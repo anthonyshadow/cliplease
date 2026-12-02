@@ -145,7 +145,7 @@ const closeTo = (a: Date | null | undefined, b: number) =>
   expect(Math.abs((a?.getTime() ?? 0) - b)).toBeLessThan(MINUTE_MS);
 
 describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", () => {
-  it("auto-renewal off: applied at once, the plan's new price, the informational email", async () => {
+  it("auto-renewal off: applied at once, the plan's new price, the informational email (J13.16)", async () => {
     const c = await chain({ endsIn: 100 * DAY_MS, autoRenew: false });
     const since = Date.now();
     const r = await propose(c, RAISED);
@@ -176,7 +176,7 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
     expect(sent.text).toContain("Nothing is charged automatically.");
   });
 
-  it("an increase 45 days or more away: pending, the plan's price at once, the notice email, no extension", async () => {
+  it("an increase 45 days or more away: pending, the plan's price at once, the notice email, no extension (J13.15)", async () => {
     const c = await chain({ endsIn: 100 * DAY_MS });
     const since = Date.now();
     const r = await propose(c, RAISED);
@@ -208,7 +208,7 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
     });
   });
 
-  it("a decrease before the lock applies at once; inside it, from the term after the locked renewal", async () => {
+  it("a decrease before the lock applies at once; inside it, from the term after the locked renewal (J13.16)", async () => {
     const before = await chain({ endsIn: 100 * DAY_MS });
     expect(await propose(before, LOWERED)).toMatchObject({
       ok: true,
@@ -247,7 +247,7 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
     );
   });
 
-  it("an increase under 45 days away: asks first, then extends the term for free and reopens its row at the new price", async () => {
+  it("an increase under 45 days away: asks first, then extends the term for free and reopens its row at the new price (J13.17)", async () => {
     const c = await chain({ endsIn: 30 * DAY_MS, open: true });
     const [locked] = await rowsOf(c);
     const asked = await propose(c, RAISED);
@@ -295,7 +295,7 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
     expect(sent.text).toContain("we've extended your current term to");
   });
 
-  it("refuses with nothing written: the same price, an invalid one, another creator's license, a renewal being charged", async () => {
+  it("refuses with nothing written: the same price, an invalid one, another creator's license, a renewal being charged (J13.17)", async () => {
     const c = await chain({ endsIn: 30 * DAY_MS, open: true });
     expect(await propose(c, RENEWAL_AMOUNTS.licensePriceCents)).toMatchObject({
       ok: false,
@@ -338,7 +338,7 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
     );
   });
 
-  it("a newer price supersedes the open one: one open proposal per plan", async () => {
+  it("a newer price supersedes the open one: one open proposal per plan (J13.23)", async () => {
     const c = await chain({ endsIn: 100 * DAY_MS });
     await propose(c, RAISED);
     await propose(c, 550_000);
@@ -363,7 +363,7 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
   });
 });
 
-describe("declineRenewalPrice (07 D137; Q-239)", () => {
+describe("declineRenewalPrice (J13.15, J13.23; 07 D137; Q-239)", () => {
   it("needs the acknowledgement and the plan's email; then declines, turns auto-renewal off and sends one response", async () => {
     const c = await chain({ endsIn: 30 * DAY_MS, open: true });
     const proposed = await propose(c, RAISED, true);
@@ -440,7 +440,7 @@ describe("declineRenewalPrice (07 D137; Q-239)", () => {
   });
 });
 
-describe("the renewal reminders after a free extension (Q-240)", () => {
+describe("the renewal reminders after a free extension (J13.17; Q-240)", () => {
   it("go out again for the new renewal date", async () => {
     const c = await chain({ endsIn: 30 * DAY_MS + 2 * HOUR_MS, open: true });
     await runRenewalStepsForPlan(c.plan.id);

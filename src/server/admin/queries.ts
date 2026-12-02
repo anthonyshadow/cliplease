@@ -9,6 +9,7 @@ import {
   license,
   licenseRequest,
   moneyMovement,
+  renewalConsent,
   socialAccount,
   stripeEvent,
   user,
@@ -19,6 +20,7 @@ import { isAdminEventFlag } from "@/lib/admin/labels";
 import type {
   AuditActorType,
   Currency,
+  LicenseRequestOrigin,
   LicenseRequestStatus,
   MoneyMovementKind,
   PayoutsStatus,
@@ -34,7 +36,13 @@ import type { MoneyMovementCell } from "@/lib/licensing/revoke-display";
 import { scopeLabel } from "@/lib/licensing/selection";
 import { type Actor, requireAdminActor } from "../auth/actor";
 import { CONNECTION_STATE_COLUMNS } from "../library/queries";
-import { downloadsColumn, statusColumn } from "../licensing/licenses";
+import {
+  CHAIN_RENEWAL_COLUMNS,
+  CHAIN_RENEWAL_JOINS,
+  chainRenewal,
+  downloadsColumn,
+  statusColumn,
+} from "../licensing/licenses";
 import { deriveConnectionState } from "../social/connection-state";
 import { requestCounts } from "../videos/queries";
 
@@ -184,7 +192,11 @@ export type AdminRequestRow = {
   videoTitle: string;
   /** "Paid social ads · 1 year · Worldwide". */
   scope: string;
+  /** Checkout, Auto-renewal or Manual renewal (07 D127). */
+  origin: LicenseRequestOrigin;
   exclusive: boolean;
+  /** The buyer ticked auto-renewal (a checkout), or the renewal's box (a manual renewal). */
+  autoRenewOptIn: boolean;
   currency: Currency;
   licensePriceCents: number;
   platformFeeCents: number;
@@ -216,7 +228,9 @@ export async function listAdminRequests(a: Actor): Promise<AdminRequestRow[]> {
       termKey: licenseRequest.termKey,
       territoryKey: licenseRequest.territoryKey,
       territoryCode: licenseRequest.territoryCode,
+      origin: licenseRequest.origin,
       exclusive: licenseRequest.exclusive,
+      autoRenewOptIn: licenseRequest.autoRenewOptIn,
       currency: licenseRequest.currency,
       licensePriceCents: licenseRequest.licensePriceCents,
       platformFeeCents: licenseRequest.platformFeeCents,
@@ -242,7 +256,9 @@ export async function listAdminRequests(a: Actor): Promise<AdminRequestRow[]> {
     buyerEmail: r.buyerEmail,
     videoTitle: r.videoTitle,
     scope: scopeLabel(r),
+    origin: r.origin,
     exclusive: r.exclusive,
+    autoRenewOptIn: r.autoRenewOptIn,
     currency: r.currency,
     licensePriceCents: r.licensePriceCents,
     platformFeeCents: r.platformFeeCents,
@@ -264,7 +280,8 @@ export async function listAdminRequests(a: Actor): Promise<AdminRequestRow[]> {
 /**
  * The Licenses tab (03 §7.9; 07 D16, D86, D127; owner answer Q-209): the status computed by the creator list's CASE,
  * never stored; what the Revoke sheet says (the creator's handle, the request's price, total and currency); the revoke's
- * reason; and the request's three money movements for the Money cell and its Retry: never a Stripe id.
+ * reason; the request's three money movements for the Money cell and its Retry: never a Stripe id; and a chain term's
+ * place, renewal and consent count. Never the plan's buyer email, a card field or a payment method.
  */
 export type AdminLicenseRow = {
   id: string;
@@ -287,7 +304,30 @@ export type AdminLicenseRow = {
   revokedAt: string | null;
   /** Admins only; the revoke's note is never selected. */
   revokedReason: RevokedReason | null;
+  /** A chain term's place in it, from 1 (03 §7.9); null for a license without a chain. */
+  termNumber: number | null;
+  /** A chain's current term's creatorRenewalLabel ("Auto-renew on · renews {date}", "Reserved until {date}"…), else null. */
+  renewalLabel: string | null;
+  /** The code of the term that renewed this one (license.renews_license_id), else null. */
+  renewedByCode: string | null;
+  /** The chain's renewal_consent rows (07 D127: the count, never the rows); null without a chain. */
+  consentCount: number | null;
 };
+
+/** The license's place in its chain: its chain's terms that started no later (03 §7.9). */
+const termNumberColumn = sql<
+  number | null
+>`case when ${license.renewalPlanId} is null then null else (select count(*)::int from ${license} t where t.renewal_plan_id = ${license.renewalPlanId} and t.starts_at <= ${license.startsAt}) end`;
+
+/** The chain's consent records (03 §7.9). */
+const consentCountColumn = sql<
+  number | null
+>`case when ${license.renewalPlanId} is null then null else (select count(*)::int from ${renewalConsent} c where c.renewal_plan_id = ${license.renewalPlanId}) end`;
+
+/** The code of the term that renewed this one (license.renews_license_id; a chain's terms only). */
+const renewedByColumn = sql<
+  string | null
+>`case when ${license.renewalPlanId} is null then null else (select n.code from ${license} n where n.renews_license_id = ${license.id} limit 1) end`;
 
 /** The request's movement of each kind (money_movement_request_kind_uidx: one at most, so a license stays one row). */
 const transferMovement = alias(moneyMovement, "transfer_movement");
@@ -315,6 +355,7 @@ const ofKind = <N extends string>(
 
 export async function listAdminLicenses(a: Actor): Promise<AdminLicenseRow[]> {
   requireAdminActor(a);
+  const now = new Date();
   const rows = await db
     .select({
       id: license.id,
@@ -323,7 +364,6 @@ export async function listAdminLicenses(a: Actor): Promise<AdminLicenseRow[]> {
       videoTitle: video.title,
       creatorHandle: creatorProfile.handle,
       status: statusColumn,
-      exclusive: license.exclusive,
       createdAt: license.createdAt,
       downloads: downloadsColumn,
       licensePriceCents: licenseRequest.licensePriceCents,
@@ -332,13 +372,19 @@ export async function listAdminLicenses(a: Actor): Promise<AdminLicenseRow[]> {
       transfer: cellOf(transferMovement),
       refund: cellOf(refundMovement),
       reversal: cellOf(reversalMovement),
-      revokedAt: license.revokedAt,
       revokedReason: license.revokedReason,
+      ...CHAIN_RENEWAL_COLUMNS,
+      termNumber: termNumberColumn,
+      consentCount: consentCountColumn,
+      renewedBy: renewedByColumn,
     })
     .from(license)
     .innerJoin(licenseRequest, eq(licenseRequest.id, license.licenseRequestId))
     .innerJoin(video, eq(video.id, license.videoId))
     .innerJoin(creatorProfile, eq(creatorProfile.id, license.creatorId))
+    .leftJoin(...CHAIN_RENEWAL_JOINS.plan)
+    .leftJoin(...CHAIN_RENEWAL_JOINS.openRenewal)
+    .leftJoin(...CHAIN_RENEWAL_JOINS.reservation)
     .leftJoin(transferMovement, ofKind(transferMovement, "creator_transfer"))
     .leftJoin(refundMovement, ofKind(refundMovement, "buyer_refund"))
     .leftJoin(reversalMovement, ofKind(reversalMovement, "transfer_reversal"))
@@ -362,6 +408,10 @@ export async function listAdminLicenses(a: Actor): Promise<AdminLicenseRow[]> {
     reversal: r.reversal,
     revokedAt: isoOrNull(r.revokedAt),
     revokedReason: r.revokedReason,
+    termNumber: r.termNumber,
+    renewalLabel: chainRenewal(r, now)?.pill.label ?? null,
+    renewedByCode: r.renewedBy,
+    consentCount: r.consentCount,
   }));
 }
 

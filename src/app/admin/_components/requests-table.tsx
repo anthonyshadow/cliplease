@@ -1,6 +1,10 @@
 import type { DataColumn } from "@/components/ui/data-table";
-import { ADMIN_COLUMNS } from "@/lib/admin/copy";
-import { adminRequestStatus, autoApproveLabel } from "@/lib/admin/labels";
+import { ADMIN_COLUMNS, ADMIN_COPY } from "@/lib/admin/copy";
+import {
+  adminRequestStatus,
+  autoApproveLabel,
+  LICENSE_REQUEST_ORIGIN_LABELS,
+} from "@/lib/admin/labels";
 import { formatMoney } from "@/lib/format";
 import type { AdminRequestRow } from "@/server/admin/queries";
 import {
@@ -24,8 +28,9 @@ const money = (cents: number, r: AdminRequestRow) => (
 const stripeId = (id: string | null) => (id ? <IdValue id={id} /> : null);
 
 /**
- * The Requests tab (`?tab=requests`; 03 §7.9, 05 §7, design §6.5): the buyer's email (admins only, 07 D47), «Exclusive»
- * for an exclusive request and nothing for a standard one (04 §9.31), the amounts in the request's currency, the Stripe
+ * The Requests tab (`?tab=requests`; 03 §7.9, 05 §7, design §6.5): the buyer's email (admins only, 07 D47), the origin
+ * (Checkout, Auto-renewal or Manual renewal; 07 D127), «Exclusive» for an exclusive request (with "auto-renew opt-in" when
+ * it ticked the box) and nothing for a standard one (04 §9.31), the amounts in the request's currency, the Stripe
  * ids, Processing… for a claimed waiting request, the stored reason raw, auto-approve's "on · fell back" (07 D81), and
  * the deadline while the request waits, in the viewer's own zone. Wide: it scrolls inside its card.
  */
@@ -37,7 +42,22 @@ export const REQUEST_COLUMNS: readonly DataColumn<AdminRequestRow>[] = [
   { header: COLUMN.buyerEmail, cell: (r) => r.buyerEmail },
   { header: COLUMN.video, cell: (r) => r.videoTitle },
   { header: COLUMN.scope, cell: (r) => r.scope },
-  { header: COLUMN.type, cell: (r) => (r.exclusive ? EXCLUSIVE_TAG : null) },
+  {
+    header: COLUMN.origin,
+    cell: (r) => LICENSE_REQUEST_ORIGIN_LABELS[r.origin],
+  },
+  {
+    header: COLUMN.type,
+    cell: (r) =>
+      r.exclusive ? (
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+          {EXCLUSIVE_TAG}
+          {r.autoRenewOptIn ? (
+            <span className="text-ink-2">{ADMIN_COPY.autoRenewOptIn}</span>
+          ) : null}
+        </span>
+      ) : null,
+  },
   {
     header: COLUMN.license,
     numeric: true,

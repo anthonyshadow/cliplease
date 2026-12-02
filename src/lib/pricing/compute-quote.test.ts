@@ -160,7 +160,7 @@ describe("invalid input", () => {
   });
 });
 
-describe("the exclusive factor (07 D109)", () => {
+describe("the exclusive factor (J12.1; 07 D109)", () => {
   it.each([
     [
       "Paid social ads · 1 year · Worldwide at ×3.00",

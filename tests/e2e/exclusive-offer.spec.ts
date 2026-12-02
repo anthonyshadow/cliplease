@@ -243,7 +243,7 @@ test("J12.1: the rate card's Exclusive licenses start off; on, the premium price
   expect(errors).toEqual([]);
 });
 
-test("J12.2: on a video page the exclusive choice and premium are a draft until Save, an empty premium is the rate card's, and a buyer gets the License type group with Standard chosen at the standard price", async ({
+test("J12.2, J12.3: on a video page the exclusive choice and premium are a draft until Save, an empty premium is the rate card's, and a buyer gets the License type group with Standard chosen at the standard price", async ({
   page,
   browser,
   baseURL,

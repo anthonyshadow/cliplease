@@ -403,7 +403,7 @@ describe("License type (P19f; 01 J12; 04 §9.35; 07 D110, D112)", () => {
     );
   });
 
-  it("Exclusive from Perpetual moves the term to 1 year, says so, and leaves the focus where it is", () => {
+  it("Exclusive from Perpetual moves the term to 1 year, says so, and leaves the focus where it is (J12.4)", () => {
     show(offering());
     choose("term", "perpetual");
     expect(liveLine()?.textContent).toBe("");
@@ -433,7 +433,7 @@ describe("License type (P19f; 01 J12; 04 §9.35; 07 D110, D112)", () => {
     expect(liveLine()?.textContent).toBe("");
   });
 
-  it("a disabled tile says why, with no delta: Perpetual while Exclusive is chosen, Exclusive while others run", () => {
+  it("a disabled tile says why, with no delta: Perpetual while Exclusive is chosen, Exclusive while others run (J12.4, J12.5)", () => {
     show(offering());
     choose("exclusive", "true");
     expect(radio("term", "perpetual").disabled).toBe(true);
