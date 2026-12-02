@@ -823,6 +823,10 @@ describe("the deadline (J13.14; 03 T18; 07 D120, D136)", () => {
     expect(await auditActionsOn(d.row.id)).toContain(
       "renewal.money_moved_late",
     );
+    // The deadline still closes the row: the late payment its reconcile finds again keeps nothing waiting.
+    expect(await failOverdueRenewals({ limit: 10, planId: d.plan.id })).toBe(1);
+    expect((await requestRow(d.row.id)).status).toBe("renewal_failed");
+    expect(await issuedBy(d.row.id)).toBeUndefined();
   });
 
   it("a payment after renewal_failed is late: flagged, no license, no movement, the status unchanged", async () => {
@@ -922,6 +926,12 @@ describe("the double-payment guard and second payments (J13.13; 02 §8.6)", () =
         charged: 0,
         chargeFailures: 0,
       });
+      // It fails at its deadline; the admin refunds the payment.
+      await setRow(d.row.id, { expiresAt: new Date(Date.now() - MINUTE_MS) });
+      expect(await failOverdueRenewals({ limit: 10, planId: d.plan.id })).toBe(
+        1,
+      );
+      expect((await requestRow(d.row.id)).status).toBe("renewal_failed");
     },
   );
 });

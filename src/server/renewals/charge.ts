@@ -139,9 +139,10 @@ async function failWithEmail<O extends RenewalChargeOutcome>(
 }
 
 /**
- * A guard that skips silently (03 T17): its code recorded, no claim, no email. Payouts not active also moves the next
- * attempt by nextRenewalAttemptAt (an hour later before the cutoff, else none; no attempt is used); the others leave it
- * as it is (turning auto-renewal off, Revoke and Disable close those rows; P22f's acceptance clears an increase).
+ * A guard that skips silently (03 T17): its code recorded, no claim, no email. Payouts not active moves the next attempt
+ * by nextRenewalAttemptAt (an hour later before the cutoff, else none; no attempt is used); the others clear it (turning
+ * auto-renewal off, Revoke and Disable close those rows, and the deadline cancels any left), so a row that never
+ * becomes chargeable leaves the due list instead of taking its batch every run.
  */
 async function skipSilently(
   row: ChargeRow,
@@ -154,7 +155,7 @@ async function skipSilently(
           now: new Date(),
           attempts: row.stripeAttempt,
         })
-      : undefined;
+      : null;
   await db
     .update(licenseRequest)
     .set({ renewalLastDeclineCode: code, renewalNextAttemptAt: next })
@@ -479,11 +480,12 @@ const CANCELED_BY: Record<string, RenewalCanceledReason> = {
 
 /**
  * The deadline (03 T18, T19; 07 D120, D136): every automatic row past its ends_at with no live claim, at most `limit`
- * (one plan with `planId`). First a reconcile (a payment made before the deadline is adopted, never failed) and a stored
- * session expired (a complete one adopted); then a row a guard left for auto-renewal off, a revoked term or a disabled
- * video is canceled (T19); any other fails (T18: renewal_failed with renewalFailedReason, a missed run `not_attempted`
- * and flagged, the plan's auto-renewal off with payment_failed or creator_unavailable). Nothing is claimed or charged
- * here, so nothing is charged at or after the end. Returns how many failed.
+ * (one plan with `planId`). First a reconcile (a payment made before the deadline is adopted, never failed; a late or
+ * mismatched one flagged) and a stored session expired (a complete one adopted); then a row a guard left for auto-renewal
+ * off, a revoked term or a disabled video is canceled (T19); any other fails (T18: renewal_failed with
+ * renewalFailedReason, a missed run `not_attempted` and flagged, the plan's auto-renewal off with payment_failed or
+ * creator_unavailable). Nothing is claimed or charged here, so nothing is charged at or after the end. Returns how many
+ * failed.
  */
 export async function failOverdueRenewals(
   opts: { limit: number; planId?: string; stopAt?: number },
@@ -576,7 +578,10 @@ export async function closeOverdueManualRows(
   return closed;
 }
 
-/** One overdue row: adopted, canceled, failed (true) or left for the next run. */
+/**
+ * One overdue row: adopted, canceled, failed (true) or left for the next run. A late or mismatched payment the reconcile
+ * finds is flagged (never a term) and the row still closes, so it doesn't come back every run.
+ */
 async function closeOverdue(
   requestId: string,
   ctx: RenewalRunContext | undefined,
@@ -584,7 +589,8 @@ async function closeOverdue(
   const row = await chargeFacts(requestId);
   if (row?.status !== "renewal_pending") return false;
   try {
-    if (await reconcileRenewalPayments(row, RENEWALS, { ctx })) return false;
+    const adopted = await reconcileRenewalPayments(row, RENEWALS, { ctx });
+    if (adopted && adopted !== "late" && adopted !== "mismatch") return false;
   } catch {
     return false; // Stripe can't be asked: the next run.
   }
@@ -597,8 +603,20 @@ async function closeOverdue(
   const canceled = row.lastDeclineCode
     ? CANCELED_BY[row.lastDeclineCode]
     : undefined;
-  if (canceled) {
-    await db.transaction(async (tx) => {
+  const missed = row.stripeAttempt === 0 && row.lastDeclineCode === null;
+  const reason = renewalFailedReason({
+    lastDeclineCode: row.lastDeclineCode,
+    buyerActionAt: row.buyerActionAt,
+    stripeAttempt: row.stripeAttempt,
+  });
+  return db.transaction(async (tx) => {
+    // The plan first (07 D110's order: plan, proposals, then the row), as the decline does.
+    await tx
+      .select({ id: renewalPlan.id })
+      .from(renewalPlan)
+      .where(eq(renewalPlan.id, row.planId))
+      .for("update");
+    if (canceled) {
       await applyTransition(
         tx,
         row.id,
@@ -608,21 +626,8 @@ async function closeOverdue(
       );
       // The price waited on this renewal (07 D119): nothing left to apply it to.
       await supersedeOpenProposals(tx, row.planId);
-    });
-    return false;
-  }
-  const missed = row.stripeAttempt === 0 && row.lastDeclineCode === null;
-  const reason = renewalFailedReason({
-    lastDeclineCode: row.lastDeclineCode,
-    buyerActionAt: row.buyerActionAt,
-    stripeAttempt: row.stripeAttempt,
-  });
-  return db.transaction(async (tx) => {
-    await tx
-      .select({ id: renewalPlan.id })
-      .from(renewalPlan)
-      .where(eq(renewalPlan.id, row.planId))
-      .for("update");
+      return false;
+    }
     const moved = await applyTransition(
       tx,
       row.id,

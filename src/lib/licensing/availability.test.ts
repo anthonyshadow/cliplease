@@ -6,6 +6,7 @@ import {
   availabilityDisplayOf,
   availabilityRefusal,
   deriveAvailability,
+  heldByChain,
 } from "./availability";
 
 const UNTIL = new Date("2027-11-20T15:00:00Z");
@@ -174,6 +175,38 @@ describe("availabilityRefusal (02 §5.7; 07 D110)", () => {
       expect(availabilityRefusal(availability, exclusive)).toBe(refusal);
     },
   );
+});
+
+describe("heldByChain (owner answer Q-251)", () => {
+  const chain = { planId: PLAN_ID, termEndsAt: UNTIL };
+  const held = (facts: AvailabilityFacts, c = chain) =>
+    heldByChain(deriveAvailability(facts, false), c);
+
+  it("holds while its own term is the running exclusive, or its renewal hold runs", () => {
+    expect(held({ ...NOTHING, runningExclusiveUntil: UNTIL })).toBe(true);
+    expect(
+      held({
+        ...NOTHING,
+        reservationUntil: RESERVED_UNTIL,
+        reservationPlanId: PLAN_ID,
+      }),
+    ).toBe(true);
+  });
+
+  it("doesn't hold for anyone else's exclusive, another chain's hold, or a video nobody holds", () => {
+    expect(held({ ...NOTHING, runningExclusiveUntil: RESERVED_UNTIL })).toBe(
+      false,
+    );
+    expect(
+      held({
+        ...NOTHING,
+        reservationUntil: RESERVED_UNTIL,
+        reservationPlanId: "00000000-0000-4000-8000-000000000202",
+      }),
+    ).toBe(false);
+    expect(held(NOTHING)).toBe(false);
+    expect(held({ ...NOTHING, runningNonExclusive: true })).toBe(false);
+  });
 });
 
 describe("availabilityDisplayOf", () => {

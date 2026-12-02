@@ -224,6 +224,9 @@ export const RENEWAL_COPY = {
       retry: "Couldn't start checkout. Try again.",
       /** P22g (DRAFT): the chain ended, or auto-renewal is off for a disabled video or a revoked license. */
       not_renewable: "This license can't be renewed.",
+      /** Owner answer Q-250 (DRAFT): the page showed an older renewal price. */
+      price_changed:
+        "The renewal price changed. Refresh the page to see the new price.",
     },
   },
   /** The return from a renewal Checkout (04 §11.11). `startDate` is formatLicenseDate's. */
@@ -234,6 +237,9 @@ export const RENEWAL_COPY = {
     paid: (startDate: string) =>
       `Renewal paid. Your new term starts on ${startDate}.`,
     canceled: "Checkout not completed. Nothing was charged.",
+    /** Owner answer Q-250 (DRAFT): the creator changed the price while this checkout was open, so it was stopped. */
+    priceChanged:
+      "The renewal price changed while you were checking out, so that checkout was stopped. Check the new price and try again.",
   },
   /** DRAFT (07 D134). */
   chargeLine:

@@ -109,6 +109,8 @@ export const RENEWAL_CANCELED_REASONS = [
   "video_unavailable",
   "not_paid",
   "superseded",
+  /** The creator changed the renewal price while the buyer's own renewal was open (owner answer Q-250). */
+  "price_changed",
 ] as const;
 export type RenewalCanceledReason = (typeof RENEWAL_CANCELED_REASONS)[number];
 

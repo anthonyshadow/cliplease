@@ -133,6 +133,7 @@ describe("decideRenewalPriceChange (owner answers Q-239, Q-240; 07 D119 rules 1,
     o: {
       autoRenew?: boolean;
       planStatus?: "active" | "reserved" | "ended";
+      rowOpen?: boolean;
       currentTerm?: {
         startsAt: Date;
         endsAt: Date;
@@ -146,6 +147,7 @@ describe("decideRenewalPriceChange (owner answers Q-239, Q-240; 07 D119 rules 1,
       agreedLicensePriceCents: 472_500,
       nextLicensePriceCents: next,
       currentTerm: o.currentTerm ?? TERM,
+      rowOpen: o.rowOpen ?? false,
       now: new Date(now),
     });
 
@@ -160,28 +162,34 @@ describe("decideRenewalPriceChange (owner answers Q-239, Q-240; 07 D119 rules 1,
       extendTo: null,
       email: "renewal-price-proposed",
     });
-    // Exactly 45 days before the renewal: still enough notice.
-    expect(decide(525_000, "2027-10-06T15:00:00Z")).toMatchObject({
+    // Exactly 45 days before the charge (renewalChargeSlot: Sat 20 Nov 2027 06:30 UTC): still enough notice (Q-249).
+    expect(decide(525_000, "2027-10-06T06:30:00Z")).toMatchObject({
       status: "pending",
       extendTo: null,
       respondBy: TERM.endsAt,
     });
   });
 
-  it("an increase with less notice extends the term to now + 45 days (the owner's 35-days-left example)", () => {
+  it("an increase with less notice extends the term to the earliest end charged 45 days out (the owner's 35-days-left example; Q-240, Q-249)", () => {
+    // now + 45 days is Tue 30 Nov 15:00; the first charge slot after it is Wed 1 Dec 06:30, so the end is 09:30 that day.
     expect(decide(525_000, "2027-10-16T15:00:00Z")).toMatchObject({
       status: "pending",
       insideLock: true,
-      extendTo: new Date("2027-11-30T15:00:00Z"),
-      respondBy: new Date("2027-11-30T15:00:00Z"),
+      extendTo: new Date("2027-12-01T09:30:00Z"),
+      respondBy: new Date("2027-12-01T09:30:00Z"),
     });
-    // One millisecond inside the 45 days.
-    expect(decide(525_000, "2027-10-06T15:00:00.001Z")).toMatchObject({
-      extendTo: new Date("2027-11-20T15:00:00.001Z"),
+    // One millisecond inside the 45 days before the charge, still before the lock: the charge moves a day.
+    expect(decide(525_000, "2027-10-06T06:30:00.001Z")).toMatchObject({
+      insideLock: false,
+      extendTo: new Date("2027-11-21T09:30:00Z"),
+    });
+    // 45 days before the end itself is already inside: the charge comes 8.5 hours earlier.
+    expect(decide(525_000, "2027-10-06T15:00:00Z")).toMatchObject({
+      extendTo: new Date("2027-11-21T09:30:00Z"),
     });
   });
 
-  it("a 30-day term is always inside: any increase extends it to now + 45 days", () => {
+  it("a 30-day term is always inside: any increase extends it to the earliest end charged 45 days out", () => {
     const d30 = {
       startsAt: new Date("2026-11-20T15:00:00Z"),
       endsAt: new Date("2026-12-20T15:00:00Z"),
@@ -192,7 +200,7 @@ describe("decideRenewalPriceChange (owner answers Q-239, Q-240; 07 D119 rules 1,
     ).toMatchObject({
       status: "pending",
       insideLock: true,
-      extendTo: new Date("2027-01-04T15:00:00Z"),
+      extendTo: new Date("2027-01-05T09:30:00Z"),
     });
   });
 
@@ -211,6 +219,29 @@ describe("decideRenewalPriceChange (owner answers Q-239, Q-240; 07 D119 rules 1,
       status: "scheduled",
       insideLock: true,
       extendTo: null,
+    });
+  });
+
+  it("a renewal row a free extension reopened before its moved lock locks the price as the lock date does", () => {
+    // The 35-days-left extension's end, 1 Dec 2027 09:30: its lock (17 Oct 09:30) is hours away, its row already open.
+    const extended = { ...TERM, endsAt: new Date("2027-12-01T09:30:00Z") };
+    const at = "2027-10-16T15:00:00.001Z";
+    expect(
+      decide(400_000, at, { currentTerm: extended, rowOpen: true }),
+    ).toMatchObject({ status: "scheduled", insideLock: true });
+    expect(decide(400_000, at, { currentTerm: extended })).toMatchObject({
+      status: "applied",
+      insideLock: false,
+    });
+    // A second increase with its 45 days still before the charge: pending at the end, no new extension (the caller
+    // reopens the row at the new price).
+    expect(
+      decide(560_000, at, { currentTerm: extended, rowOpen: true }),
+    ).toMatchObject({
+      status: "pending",
+      insideLock: true,
+      extendTo: null,
+      respondBy: extended.endsAt,
     });
   });
 

@@ -22,6 +22,7 @@ import {
   failOverdueRenewals,
 } from "../../src/server/renewals/charge";
 import {
+  manualRenewalStoppedForPrice,
   reconcileRenewalCheckoutReturn,
   startRenewalCheckout,
 } from "../../src/server/renewals/checkout";
@@ -31,6 +32,7 @@ import { sendReservationReminders } from "../../src/server/renewals/notices";
 import { proposeRenewalPrice } from "../../src/server/renewals/proposals";
 import {
   closeEndedTerms,
+  detachEndedPaymentMethods,
   expireRenewalReservations,
 } from "../../src/server/renewals/reservation";
 import { turnOffAutoRenew } from "../../src/server/renewals/turn-off";
@@ -38,6 +40,7 @@ import { adminSetVideoDisabled } from "../../src/server/videos/admin";
 import { flushAfter } from "../helpers/after";
 import { approvingCreatorWithVideo } from "../helpers/approval-fixtures";
 import {
+  insertNextTerm,
   insertRenewalChain,
   insertRenewalConsent,
   insertRenewalRequest,
@@ -227,6 +230,19 @@ describe("turnOffAutoRenew (J13.18; 07 D121, D138; OQ-47)", () => {
     );
     expect(await consentsOf(c)).toHaveLength(2);
     expect(await emailKeysStartingWith("auto-renew-changed/")).toHaveLength(1);
+  });
+
+  it("from an older term's page after a renewal, says nothing was paid during the turn-off: only the wait's payment counts", async () => {
+    const c = await chain({ endsIn: 30 * DAY_MS });
+    await insertNextTerm(c, c.license, {
+      request: { origin: "auto_renewal", authorizedAt: new Date() },
+    });
+    const done = await turnOffAutoRenew(
+      c.buyer,
+      { licenseId: c.license.id, confirmedWarning: true },
+      CTX,
+    );
+    expect(done).toMatchObject({ ok: true, renewalAlreadyPaid: false });
   });
 
   it("applies a waiting price change (07 D138): an increase stays the plan's price, a scheduled decrease becomes it", async () => {
@@ -496,7 +512,7 @@ describe("Renew now (J13.19; 07 D121; 03 T20)", () => {
     });
   });
 
-  it("with the box: both consents, the new card saved, auto-renewal on with the new term, one auto-renew-changed (J13.19)", async () => {
+  it("with the box: both consents, the new card saved, auto-renewal on with the new term, one auto-renew-changed, the consent completed (J13.19)", async () => {
     const c = await chain({
       endsIn: 30 * DAY_MS,
       autoRenew: false,
@@ -534,6 +550,107 @@ describe("Renew now (J13.19; 07 D121; 03 T20)", () => {
     expect(
       await emailKeysStartingWith(`auto-renew-changed/${c.plan.id}/on/`),
     ).toHaveLength(1);
+    // The box's consent completed with the session and the card (03 §3.7b).
+    const on = (await consentsOf(c)).find(
+      (x) => x.kind === "auto_renew_on" && x.licenseRequestId === row?.id,
+    );
+    expect(on).toMatchObject({ stripeCheckoutSessionId: sessionId });
+    expect(on?.cardLast4).not.toBeNull();
+  });
+
+  it("a creator's new price stops the open Renew now: its Checkout expired, the row canceled price_changed, a canceled return says so (Q-250)", async () => {
+    const c = await chain({
+      endsIn: 30 * DAY_MS,
+      autoRenew: false,
+      offReason: "buyer_turned_off",
+    });
+    expect(
+      (await startRenewalCheckout(c.buyer, { licenseId: c.license.id }, CTX))
+        .ok,
+    ).toBe(true);
+    const [open] = await rowsOf(c);
+    const sessionId = open?.stripeCheckoutSessionId ?? "";
+    expect(sessionId).not.toBe("");
+    const saved = await proposeRenewalPrice(c.creator, {
+      licenseId: c.license.id,
+      licensePriceCents: 525_000,
+    });
+    expect(saved.ok).toBe(true);
+    await flushAfter();
+    const [stopped] = await rowsOf(c);
+    expect(stopped).toMatchObject({
+      id: open?.id,
+      status: "renewal_canceled",
+      statusReason: "price_changed",
+    });
+    expect(
+      await manualRenewalStoppedForPrice({
+        planId: c.plan.id,
+        videoId: c.videoId,
+      }),
+    ).toBe(true);
+    // The creator's price is the agreed one; Renew now from a page that still shows the old total is refused.
+    expect(await planRow(c.plan.id)).toMatchObject({
+      renewalLicensePriceCents: 525_000,
+    });
+    expect(
+      await startRenewalCheckout(
+        c.buyer,
+        {
+          licenseId: c.license.id,
+          expectedTotalCents: RENEWAL_AMOUNTS.amountTotalCents,
+        },
+        CTX,
+      ),
+    ).toEqual({ ok: false, reason: "price_changed" });
+  });
+
+  it("a Checkout the buyer completed before the creator's new price is recorded first, and the new price then applies (Q-250)", async () => {
+    const c = await chain({
+      endsIn: 30 * DAY_MS,
+      autoRenew: false,
+      offReason: "buyer_turned_off",
+    });
+    await startRenewalCheckout(c.buyer, { licenseId: c.license.id }, CTX);
+    const [open] = await rowsOf(c);
+    scripted.completeRenewalSession(
+      open?.stripeCheckoutSessionId ?? "",
+      "pm_paid_first",
+    );
+    expect(
+      (
+        await proposeRenewalPrice(c.creator, {
+          licenseId: c.license.id,
+          licensePriceCents: 525_000,
+        })
+      ).ok,
+    ).toBe(true);
+    await flushAfter();
+    const [paid] = await rowsOf(c);
+    expect(paid).toMatchObject({ id: open?.id, status: "approved" });
+    expect((await planRow(c.plan.id)).renewalLicensePriceCents).toBe(525_000);
+  });
+
+  it("renewed by hand without the box, the chain is off with no reason and the sweep detaches a card left on it (07 D115)", async () => {
+    const c = await chain({
+      endsIn: 30 * DAY_MS,
+      autoRenew: false,
+      offReason: "buyer_turned_off",
+    });
+    await startRenewalCheckout(c.buyer, { licenseId: c.license.id }, CTX);
+    const [row] = await rowsOf(c);
+    const sessionId = row?.stripeCheckoutSessionId ?? "";
+    scripted.completeRenewalSession(sessionId, "pm_x");
+    await reconcileRenewalCheckoutReturn(c.plan.id, sessionId);
+    await flushAfter();
+    expect(await planRow(c.plan.id)).toMatchObject({
+      autoRenew: false,
+      autoRenewOffReason: null,
+    });
+    // A card a failed detach left behind (chain() saved one).
+    expect((await planRow(c.plan.id)).stripePaymentMethodId).not.toBeNull();
+    await detachEndedPaymentMethods({ limit: 100 });
+    expect((await planRow(c.plan.id)).stripePaymentMethodId).toBeNull();
   });
 
   it("is not renewable for a disabled video", async () => {

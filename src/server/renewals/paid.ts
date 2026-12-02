@@ -1,23 +1,26 @@
 import "server-only";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db/client";
 import {
   auditEvent,
   license,
   licenseRequest,
-  renewalConsent,
   renewalPlan,
   renewalReservation,
 } from "@/db/schema";
 import type { Currency } from "@/lib/domain/values";
 import { formatPostDate } from "@/lib/format";
+import { heldByChain } from "@/lib/licensing/availability";
 import { PAYMENT_MISMATCH_CODE } from "@/lib/renewals/charge-rules";
 import { writeAudit } from "../audit";
 import type { Actor } from "../auth/actor";
 import { queueEmail } from "../email/send";
 import { renewalSucceededSubject } from "../email/subjects";
 import { renewalPaymentMismatches } from "../licensing/authorization";
-import { lockVideoForLicensing } from "../licensing/availability";
+import {
+  getLicenseAvailability,
+  lockVideoForLicensing,
+} from "../licensing/availability";
 import { afterResponse, runEffects } from "../licensing/effects";
 import { issueLicense } from "../licensing/issue";
 import {
@@ -38,10 +41,10 @@ import {
   releaseRenewalClaim,
   renewalHeldBy,
 } from "./claim";
+import { completeRenewalConsent } from "./consent";
 import { applyPlanTransition, updatePlanCard } from "./plan";
-import { applyOpenProposals, supersedeOpenProposals } from "./proposals";
+import { applyOpenProposals } from "./proposals";
 import { closeReservations } from "./reservation";
-import { planPriceColumns } from "./rows";
 import { collectEmail, type RenewalRunContext } from "./run-context";
 
 // T16 (03 §5.1, §3.7.2; 07 D116, D120): a renewal row paid, whichever path saw it first (the charge's fenced finish, the
@@ -72,6 +75,7 @@ async function paidFacts(requestId: string) {
       amountTotalCents: licenseRequest.amountTotalCents,
       expiresAt: licenseRequest.expiresAt,
       paymentIntentId: licenseRequest.stripePaymentIntentId,
+      sessionId: licenseRequest.stripeCheckoutSessionId,
       autoRenewOptIn: licenseRequest.autoRenewOptIn,
       licensePriceCents: licenseRequest.licensePriceCents,
       platformFeeCents: licenseRequest.platformFeeCents,
@@ -100,12 +104,14 @@ async function paidFacts(requestId: string) {
  * a payment that doesn't match the row → `mismatch` (owner answer Q-232: flagged once, the row charged no more); the
  * row already approved with this payment → `paid` (its creator transfer scheduled again, which heals a crash), with
  * another → `duplicate`; the row closed, or a payment made at or after its deadline → `late`; the last two flagged for
- * the admin (02 §8.6's runbook: never a change, never a refund). Then one transaction: the video, the plan and the row locked (with `opts.fence`, only while that
- * claim holds), `renewal_paid` at the payment time (07 D116), the new term (issueLicense: from the renewed term's end,
- * its creator_transfer of the license price), the plan's current term moved (term_renewed) and its open proposals applied
- * (applyOpenProposals), a buyer-present payment's
- * card taken as the plan's, renewal-succeeded queued and `renewal.paid` audited. After the commit: the emails (into
- * `opts.ctx` for a cron run), the creator transfer, and a replaced card's detach.
+ * the admin (02 §8.6's runbook: never a change, never a refund). Then one transaction: the video and the plan locked,
+ * the reservation and the row locked (with `opts.fence`, only while that claim holds), the video's availability read
+ * (held by this chain or by nobody, else the row canceled `video_unavailable` → `late`, flagged video_taken),
+ * `renewal_paid` at the payment time (07 D116), the new term (issueLicense: from the renewed term's end, its
+ * creator_transfer of the license price), the plan's current term moved (term_renewed) and its open proposals applied
+ * (applyOpenProposals), a buyer-present payment's card taken as the plan's, renewal-succeeded queued and `renewal.paid`
+ * audited. After the commit: the emails (into `opts.ctx` for a cron run), the creator transfer, and a replaced card's
+ * detach.
  */
 export async function markRenewalPaid(
   requestId: string,
@@ -143,6 +149,13 @@ export async function markRenewalPaid(
     return "late";
   }
   const done = await db.transaction((tx) => payIn(tx, row, pi, a, opts.fence));
+  // Paid in time, but someone else's license or request holds the video now: flagged, never an overlapping term.
+  if (done === "taken") {
+    await flagOnce(row, pi, a, "renewal.money_moved_late", {
+      reason: "video_taken",
+    });
+    return "late";
+  }
   if (!done) {
     const now = await paidFacts(requestId);
     if (!now) throw new Error("markRenewalPaid: the row is gone");
@@ -256,7 +269,7 @@ async function flagOnce(
   });
 }
 
-/** T16's transaction; null when the row no longer waits under the fence. */
+/** T16's transaction; null when the row no longer waits under the fence, `taken` when someone else holds the video. */
 async function payIn(
   tx: Tx,
   row: PaidRow,
@@ -292,6 +305,21 @@ async function payIn(
     )
     .for("update");
   if (!held || !row.renewedEndsAt) return null;
+  // AGENTS.md §5 (owner answer Q-251): the chain holds the video (its own term, or its hold), or nobody does (its term
+  // ended with no hold, paid before the deadline). Anyone else's license or request: the row closes, never an
+  // overlapping term (an open row's term end never moves: a price change closes the row first).
+  const availability = await getLicenseAvailability(tx, row.videoId);
+  const chain = { planId: plan.id, termEndsAt: row.renewedEndsAt };
+  if (!heldByChain(availability, chain) && availability.state !== "open") {
+    await applyTransition(
+      tx,
+      row.id,
+      "renewal_canceled",
+      { renewalClosedAt: new Date(), statusReason: "video_unavailable" },
+      a,
+    );
+    return "taken" as const;
+  }
   // The payment's time (07 D116): before the deadline for any payment adopted in time (CHECK expires_after_auth).
   const paidAt = pi.authorizedAt ?? new Date();
   const moved = await applyTransition(
@@ -339,18 +367,24 @@ async function payIn(
       : { currentLicenseId: issued.licenseId },
     a,
   );
+  // The creator's price stays the agreed one (owner answer Q-250). The notified increase was just charged; a scheduled
+  // decrease prices the term after this one (Q-239; 07 D119).
+  await applyOpenProposals(tx, plan.id, a);
   let autoRenewEmailId: string | null = null;
-  if (manual) {
-    // The buyer paid this price: it is the agreed one now, and a waiting increase has nothing left to price (07 D138).
+  if (turnsOn) {
+    // The box's consent gains its plan, its Checkout Session and the card's last 4, as an opt-in's at T5 (03 §3.7b; I36).
+    const { consentId } = await completeRenewalConsent(tx, {
+      licenseRequestId: row.id,
+      renewalPlanId: plan.id,
+      stripeCheckoutSessionId: row.sessionId,
+      cardLast4: pi.card?.last4 ?? null,
+    });
+    autoRenewEmailId = await queueAutoRenewChanged(tx, plan, "on", consentId);
+  } else if (manual && plan.autoRenewOffReason !== null) {
     await tx
       .update(renewalPlan)
-      .set({ ...planPriceColumns(row), autoRenewOffReason: null })
+      .set({ autoRenewOffReason: null })
       .where(eq(renewalPlan.id, plan.id));
-    await supersedeOpenProposals(tx, plan.id);
-    if (turnsOn) autoRenewEmailId = await queueAutoRenewOn(tx, plan, row.id);
-  } else {
-    // The notified increase was just charged; a scheduled decrease prices the term after this one (Q-239; 07 D119).
-    await applyOpenProposals(tx, plan.id, a);
   }
   if (row.reservationId) {
     await closeReservations(
@@ -418,28 +452,6 @@ async function payIn(
     ],
     replacedPaymentMethodId,
   };
-}
-
-/** auto-renew-changed (turned on) for a manual renewal paid with the box: keyed by its auto_renew_on consent (05 §8; I36). */
-async function queueAutoRenewOn(
-  tx: Tx,
-  plan: { id: string; buyerEmail: string },
-  rowId: string,
-): Promise<string | null> {
-  const [consent] = await tx
-    .select({ id: renewalConsent.id })
-    .from(renewalConsent)
-    .where(
-      and(
-        eq(renewalConsent.licenseRequestId, rowId),
-        eq(renewalConsent.kind, "auto_renew_on"),
-      ),
-    )
-    .orderBy(desc(renewalConsent.createdAt))
-    .limit(1);
-  if (!consent)
-    throw new Error("markRenewalPaid: the box has no consent (I36)");
-  return queueAutoRenewChanged(tx, plan, "on", consent.id);
 }
 
 /** A renewal row as the helpers below need it. */

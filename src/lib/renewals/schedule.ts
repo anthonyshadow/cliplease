@@ -56,6 +56,23 @@ export function renewalChargeSlot(endsAt: Date): Date {
   return new Date(slot - RENEWALS_CRON_JITTER_MINUTES * MINUTE_MS);
 }
 
+/**
+ * The earliest term end whose charge (renewalChargeSlot) comes at or after `at` (owner answer Q-249: a higher price is
+ * charged no sooner than 45 days after its notice). The first slot time (the 06:30 UTC run time) at or after `at`, plus
+ * the margin and two jitters renewalChargeSlot takes off an end.
+ */
+export function earliestEndChargedAtOrAfter(at: Date): Date {
+  const jitter = RENEWALS_CRON_JITTER_MINUTES * MINUTE_MS;
+  const t = timeOf(at, "at") + jitter;
+  let slot = Math.floor(t / DAY_MS) * DAY_MS + SLOT_MS;
+  if (slot < t) slot += DAY_MS;
+  return new Date(
+    slot +
+      (RENEWAL_CHARGE_MARGIN_MINUTES + RENEWALS_CRON_JITTER_MINUTES) *
+        MINUTE_MS,
+  );
+}
+
 /** Every reminder slot's due time, counted back from `target` (always the term's dueAt: one anchor, 07 D135). */
 export function reminderDueAtsFor(
   target: Date,

@@ -48,15 +48,6 @@ export const planAmounts = (
   platformFeeMinCents: plan.renewalPlatformFeeMinCents,
 });
 
-/** Amounts as the plan's agreed price: its renewal_* columns. */
-export const planPriceColumns = (a: RenewalAmounts) => ({
-  renewalLicensePriceCents: a.licensePriceCents,
-  renewalPlatformFeeCents: a.platformFeeCents,
-  renewalAmountTotalCents: a.amountTotalCents,
-  renewalPlatformFeeBps: a.platformFeeBps,
-  renewalPlatformFeeMinCents: a.platformFeeMinCents,
-});
-
 /**
  * An `auto_renewal` row for `term` (its plan's current term): the scope, licensee and zone of the term's own request,
  * its term length (07 D133), the plan's agreed price, currency, email and Customer read under the plan lock (the locked

@@ -4,8 +4,9 @@ import {
   asc,
   desc,
   eq,
-  inArray,
   isNotNull,
+  isNull,
+  notInArray,
   or,
   type SQL,
   sql,
@@ -18,7 +19,6 @@ import {
   renewalReservation,
   video,
 } from "@/db/schema";
-import { AUTO_RENEW_OFF_REASONS, isOneOf } from "@/lib/domain/values";
 import { formatPostDate } from "@/lib/format";
 import { RENEWAL_RESERVATION_DAYS } from "@/lib/renewals/constants";
 import {
@@ -308,16 +308,11 @@ export async function expireRenewalReservations(
   return expired;
 }
 
-/** Every off reason no reservation follows: no renewal needs the saved card any more (07 D115). */
-const NO_CARD_NEEDED = AUTO_RENEW_OFF_REASONS.filter(
-  (r) => !isOneOf(RESERVATION_ELIGIBLE_OFF_REASONS, r),
-);
-
 /**
  * Detaches the saved cards no chain needs any more, at most `limit` (07 D115; I41): an ended plan's, and one whose
- * auto-renewal the buyer turned off or declined, or that a video no longer available turned off. Each detach runs
- * outside any transaction and never throws (a failure is audited for the admin, the card stays for the next run).
- * Returns how many cards were detached.
+ * auto-renewal is off for a reason no reservation follows (the buyer's own choice, a video no longer available) or for
+ * none (a renewal by hand without the box). Each detach runs outside any transaction and never throws (a failure is
+ * audited for the admin, the card stays for the next run). Returns how many cards were detached.
  */
 export async function detachEndedPaymentMethods(opts: {
   limit: number;
@@ -332,7 +327,11 @@ export async function detachEndedPaymentMethods(opts: {
         eq(renewalPlan.autoRenew, false),
         or(
           eq(renewalPlan.status, "ended"),
-          inArray(renewalPlan.autoRenewOffReason, [...NO_CARD_NEEDED]),
+          // Off with no reason (never on, or renewed by hand without the box, 03 §5.6), or one no reservation follows.
+          isNull(renewalPlan.autoRenewOffReason),
+          notInArray(renewalPlan.autoRenewOffReason, [
+            ...RESERVATION_ELIGIBLE_OFF_REASONS,
+          ]),
         ),
       ),
     )

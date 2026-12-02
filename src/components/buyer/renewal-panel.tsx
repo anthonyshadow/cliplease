@@ -26,7 +26,9 @@ import {
 export type RenewalCheckoutLine =
   | { kind: "checking" }
   | { kind: "paid"; message: string }
-  | { kind: "canceled" };
+  | { kind: "canceled" }
+  /** The creator changed the price while the checkout was open (owner answer Q-250). */
+  | { kind: "price_changed" };
 
 type RenewalPanelProps =
   | {
@@ -239,5 +241,7 @@ function CheckoutReturnLine({ line }: { line: RenewalCheckoutLine }) {
       );
     case "canceled":
       return <Banner tone="info">{words.canceled}</Banner>;
+    case "price_changed":
+      return <Banner tone="info">{words.priceChanged}</Banner>;
   }
 }

@@ -13,7 +13,7 @@ import {
 } from "@/lib/pricing/presets";
 import { DAY_MS } from "@/lib/time";
 import { RENEWAL_PRICE_NOTICE_DAYS } from "./constants";
-import { renewalSchedule } from "./schedule";
+import { earliestEndChargedAtOrAfter, renewalSchedule } from "./schedule";
 
 // The renewal price a chain offers now (02 §5.13; 07 D119, D138) and how a creator's new price applies (owner answers
 // Q-239, Q-240: 45 days' notice, opt-out; a short notice extends the term for free). Pure: `now` is always passed in.
@@ -157,11 +157,36 @@ export function validateRenewalPrice(
 /** Why a new renewal price is refused: the chain is reserved or ended, or the price is the agreed one. */
 export type RenewalPriceRefusal = "plan_reserved" | "plan_ended" | "same_price";
 
+/** decideRenewalPriceChange's refusals, before anything is read under a lock: a reserved or ended plan, the same price. */
+export function renewalPriceRefusal(i: {
+  planStatus: RenewalPlanStatus;
+  agreedLicensePriceCents: number;
+  nextLicensePriceCents: number;
+}): RenewalPriceRefusal | null {
+  if (i.planStatus === "reserved") return "plan_reserved";
+  if (i.planStatus === "ended") return "plan_ended";
+  return i.nextLicensePriceCents === i.agreedLicensePriceCents
+    ? "same_price"
+    : null;
+}
+
+/**
+ * Where a free extension from `now` ends (owner answers Q-240, Q-249): the earliest end whose renewal is charged at least
+ * 45 days after `now`.
+ */
+export const freeExtensionEnd = (now: Date): Date =>
+  earliestEndChargedAtOrAfter(
+    new Date(now.getTime() + RENEWAL_PRICE_NOTICE_DAYS * DAY_MS),
+  );
+
 /** How a new renewal price applies (07 D119 rules 1, 3 and 4 for decreases and an off chain; owner answers Q-239, Q-240). */
 export type RenewalPriceChange = {
   status: "applied" | "pending" | "scheduled";
   direction: RenewalPriceDirection;
-  /** now ≥ the term's lock (max(start, end − 45 d)): a 30-day term is always inside it (07 D133). */
+  /**
+   * The renewal's price is locked: now ≥ the term's lock (max(start, end − 45 d); a 30-day term is always inside it, 07
+   * D133), or its renewal row is open (a free extension reopens it before its moved lock).
+   */
   insideLock: boolean;
   /** A pending increase's notice: from now until the renewal it applies to (`respondBy`, the renewal date). */
   windowStartsAt: Date | null;
@@ -172,12 +197,14 @@ export type RenewalPriceChange = {
 };
 
 /**
- * What a new renewal price does to a chain (`agreed`, the plan's license price; `next`, the creator's). Refusals first: a
- * reserved or ended plan, the same price. Then:
+ * What a new renewal price does to a chain (`agreed`, the plan's license price; `next`, the creator's; `rowOpen`, the
+ * term's automatic renewal row is open). Refusals first (renewalPriceRefusal). Then:
  * - auto-renewal off → `applied` at once (it prices a manual renewal), whatever the lock;
  * - a decrease → `applied` at once before the lock, else `scheduled` (from the following term; the locked renewal stays);
  * - an increase → `pending` (open, declinable): the buyer is told now and, doing nothing, renews at it on the renewal date
- *   (`respondBy`). A renewal less than 45 days away moves to now + 45 days (`extendTo`): the term is extended for free.
+ *   (`respondBy`). A renewal charged less than 45 days from now (renewalChargeSlot, 3–27 h before the end; owner answer
+ *   Q-249) moves to freeExtensionEnd (`extendTo`): the term is extended for free. An open row takes the increase too
+ *   (the caller reopens it at the new price).
  */
 export function decideRenewalPriceChange(i: {
   planStatus: RenewalPlanStatus;
@@ -185,22 +212,19 @@ export function decideRenewalPriceChange(i: {
   agreedLicensePriceCents: number;
   nextLicensePriceCents: number;
   currentTerm: { startsAt: Date; endsAt: Date; termKey: RenewableTermKey };
+  rowOpen: boolean;
   now: Date;
 }):
   | { ok: false; reason: RenewalPriceRefusal }
   | ({ ok: true } & RenewalPriceChange) {
-  if (i.planStatus === "reserved")
-    return { ok: false, reason: "plan_reserved" };
-  if (i.planStatus === "ended") return { ok: false, reason: "plan_ended" };
-  if (i.nextLicensePriceCents === i.agreedLicensePriceCents) {
-    return { ok: false, reason: "same_price" };
-  }
+  const refused = renewalPriceRefusal(i);
+  if (refused) return { ok: false, reason: refused };
   const direction =
     i.nextLicensePriceCents > i.agreedLicensePriceCents
       ? "increase"
       : "decrease";
-  const { lockAt } = renewalSchedule(i.currentTerm);
-  const insideLock = i.now.getTime() >= lockAt.getTime();
+  const { lockAt, dueAt } = renewalSchedule(i.currentTerm);
+  const insideLock = i.rowOpen || i.now.getTime() >= lockAt.getTime();
   const base = {
     direction,
     insideLock,
@@ -221,11 +245,10 @@ export function decideRenewalPriceChange(i: {
       email,
     };
   }
-  const noticeEnds = new Date(
-    i.now.getTime() + RENEWAL_PRICE_NOTICE_DAYS * DAY_MS,
-  );
   const extendTo =
-    noticeEnds.getTime() > i.currentTerm.endsAt.getTime() ? noticeEnds : null;
+    dueAt.getTime() < i.now.getTime() + RENEWAL_PRICE_NOTICE_DAYS * DAY_MS
+      ? freeExtensionEnd(i.now)
+      : null;
   return {
     ok: true,
     ...base,

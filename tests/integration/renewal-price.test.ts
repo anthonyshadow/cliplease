@@ -10,9 +10,11 @@ import {
 } from "../../src/db/schema";
 import { formatMoney, formatPostDate } from "../../src/lib/format";
 import { LicenseSnapshotV1Schema } from "../../src/lib/licensing/snapshot";
-import { RENEWAL_PRICE_NOTICE_DAYS } from "../../src/lib/renewals/constants";
-import { renewalPriceFor } from "../../src/lib/renewals/price";
-import { DAY_MS, HOUR_MS, MINUTE_MS } from "../../src/lib/time";
+import {
+  freeExtensionEnd,
+  renewalPriceFor,
+} from "../../src/lib/renewals/price";
+import { DAY_MS, HOUR_MS } from "../../src/lib/time";
 import { RENEWALS, toBuyerActor } from "../../src/server/auth/actor";
 import { env } from "../../src/server/env";
 import { runRenewalStepsForPlan } from "../../src/server/renewals/cron";
@@ -141,9 +143,6 @@ const rowsOf = (c: Chain) =>
     .where(eq(licenseRequest.renewsLicenseId, c.license.id))
     .orderBy(licenseRequest.createdAt);
 
-const closeTo = (a: Date | null | undefined, b: number) =>
-  expect(Math.abs((a?.getTime() ?? 0) - b)).toBeLessThan(MINUTE_MS);
-
 describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", () => {
   it("auto-renewal off: applied at once, the plan's new price, the informational email (J13.16)", async () => {
     const c = await chain({ endsIn: 100 * DAY_MS, autoRenew: false });
@@ -250,11 +249,18 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
   it("an increase under 45 days away: asks first, then extends the term for free and reopens its row at the new price (J13.17)", async () => {
     const c = await chain({ endsIn: 30 * DAY_MS, open: true });
     const [locked] = await rowsOf(c);
+    // The earliest end charged 45 days after the notice (Q-249), from the clock before or after the call.
+    const chargedAfterNotice = (from: number) =>
+      freeExtensionEnd(new Date(from)).getTime();
+    const before = Date.now();
     const asked = await propose(c, RAISED);
     expect(asked).toMatchObject({ ok: false, reason: "confirm_extension" });
     if (asked.ok || asked.reason !== "confirm_extension") throw new Error();
     expect(asked.renewalDate.getTime()).toBe(c.endsAt.getTime());
-    closeTo(asked.extendTo, Date.now() + RENEWAL_PRICE_NOTICE_DAYS * DAY_MS);
+    expect([
+      chargedAfterNotice(before),
+      chargedAfterNotice(Date.now()),
+    ]).toContain(asked.extendTo.getTime());
     expect(await proposalsOf(c)).toEqual([]);
     expect((await termOf(c)).endsAt?.getTime()).toBe(c.endsAt.getTime());
 
@@ -262,7 +268,10 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
     const r = await propose(c, RAISED, true);
     if (!r.ok) throw new Error(r.reason);
     expect(r.status).toBe("pending");
-    closeTo(r.extendedTo, Date.now() + RENEWAL_PRICE_NOTICE_DAYS * DAY_MS);
+    expect([
+      chargedAfterNotice(before),
+      chargedAfterNotice(Date.now()),
+    ]).toContain(r.extendedTo?.getTime());
     const term = await termOf(c);
     expect(term.endsAt?.getTime()).toBe(r.extendedTo?.getTime());
     expect(
@@ -293,6 +302,35 @@ describe("proposeRenewalPrice: what a new price does (07 D119; Q-239, Q-240)", (
       since,
     });
     expect(sent.text).toContain("we've extended your current term to");
+  });
+
+  it("after a free extension its reopened row is the lock: a decrease waits for the next term, another increase reprices the row (Q-249)", async () => {
+    const c = await chain({ endsIn: 30 * DAY_MS, open: true });
+    const r = await propose(c, RAISED, true);
+    if (!r.ok) throw new Error(r.reason);
+    // The moved end's lock is hours away, but the row already holds the raise.
+    expect(await propose(c, LOWERED)).toMatchObject({
+      ok: true,
+      status: "scheduled",
+      extendedTo: null,
+    });
+    expect((await rowsOf(c)).at(-1)).toMatchObject({
+      status: "renewal_pending",
+      amountTotalCents: price(RAISED).totalCents,
+    });
+    expect((await planRow(c.plan.id)).renewalLicensePriceCents).toBe(RAISED);
+    // Its charge is still 45 days out: no new extension, the row reopened at the new price.
+    const HIGHER = RAISED + 50_000;
+    expect(await propose(c, HIGHER)).toMatchObject({
+      ok: true,
+      status: "pending",
+      extendedTo: null,
+    });
+    const rows = await rowsOf(c);
+    expect(rows.filter((x) => x.status === "renewal_pending")).toEqual([
+      expect.objectContaining({ amountTotalCents: price(HIGHER).totalCents }),
+    ]);
+    expect((await termOf(c)).endsAt?.getTime()).toBe(r.extendedTo?.getTime());
   });
 
   it("refuses with nothing written: the same price, an invalid one, another creator's license, a renewal being charged (J13.17)", async () => {

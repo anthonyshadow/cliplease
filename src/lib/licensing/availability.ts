@@ -60,6 +60,21 @@ export function deriveAvailability(
   };
 }
 
+/**
+ * Whether renewal chain `chain.planId` holds the video (07 D110, D122; owner answer Q-251): its own term runs (the
+ * running exclusive ends when the chain's latest term, `termEndsAt`, does: one exclusive at a time, an upcoming term
+ * counting as running; anyone else's after the chain's ended), or its renewal hold does.
+ */
+export function heldByChain(
+  a: Pick<LicenseAvailability, "state" | "until" | "reservationPlanId">,
+  chain: { planId: string; termEndsAt: Date },
+): boolean {
+  if (a.state === "exclusive_active") {
+    return a.until?.getTime() === chain.termEndsAt.getTime();
+  }
+  return a.state === "renewal_reserved" && a.reservationPlanId === chain.planId;
+}
+
 /** Why a new request of this kind is refused (02 §5.7; 07 D110), or null when it may go on. */
 export function availabilityRefusal(
   a: Pick<LicenseAvailability, "state" | "canRequestExclusive">,

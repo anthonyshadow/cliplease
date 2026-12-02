@@ -14,13 +14,17 @@ import {
   RENEWABLE_TERM_KEYS,
 } from "@/lib/domain/values";
 import { formatMoney, formatPostDate } from "@/lib/format";
+import { heldByChain } from "@/lib/licensing/availability";
 import { RENEWAL_PRICE_LOCK_DAYS } from "@/lib/renewals/constants";
 import { renewalSchedule } from "@/lib/renewals/schedule";
 import { writeAudit } from "../audit";
 import { RENEWALS } from "../auth/actor";
 import { queueEmail } from "../email/send";
 import { renewalLockedSubject } from "../email/subjects";
-import { lockVideoForLicensing } from "../licensing/availability";
+import {
+  getLicenseAvailability,
+  lockVideoForLicensing,
+} from "../licensing/availability";
 import { errorName, logEvent } from "../log";
 import { generateBuyerToken } from "../tokens/buyer-token";
 import { renewalRequestValues } from "./rows";
@@ -30,8 +34,11 @@ import { collectEmail, type RenewalRunContext } from "./run-context";
 // ends_at − 45 d), the plan's agreed price at that moment is written into the term's renewal row, and later price
 // changes never touch it (I37). Hours, never days, in SQL: 45 days moves by an hour across DST in a non-UTC session.
 
+/** The current term hasn't ended. */
+const NOT_ENDED = sql`${license.endsAt} > now()`;
+
 /** The current term has reached its lock and hasn't ended (a 30-day term from its start; an upcoming term never). */
-const LOCK_REACHED = sql`${license.endsAt} > now() and greatest(${license.startsAt}, ${license.endsAt} - make_interval(hours => ${RENEWAL_PRICE_LOCK_DAYS * 24}::int)) <= now()`;
+const LOCK_REACHED = sql`${NOT_ENDED} and greatest(${license.startsAt}, ${license.endsAt} - make_interval(hours => ${RENEWAL_PRICE_LOCK_DAYS * 24}::int)) <= now()`;
 
 /** The plan's auto_renew_on consent (I36): without one no row ever opens, so the plan is no candidate. */
 const HAS_CONSENT = sql`exists (select 1 from ${renewalConsent} c where c.renewal_plan_id = ${renewalPlan.id} and c.kind = 'auto_renew_on')`;
@@ -108,11 +115,13 @@ export type OpenedRenewalRow = {
  * again under them, the plan's latest auto_renew_on consent required (none: no row and a log line, I36), then the row
  * at the plan's agreed price at this moment, a no-op (null) when the term already has one. Audits
  * `renewal_plan.locked`; the lock's email is the caller's (queueRenewalLocked; the extension's price email says it).
- * Scheduled inside-lock proposals stay as they are (07 D119).
+ * Scheduled inside-lock proposals stay as they are (07 D119). `beforeLock`: a price change reopens the row at once
+ * (Q-240, Q-249: the free extension's moved end puts the lock a few hours to a day away); the open row is then the lock.
  */
 export async function openRenewalRow(
   tx: Tx,
   planId: string,
+  { beforeLock = false }: { beforeLock?: boolean } = {},
 ): Promise<OpenedRenewalRow | null> {
   const [target] = await tx
     .select({ videoId: renewalPlan.videoId })
@@ -120,7 +129,7 @@ export async function openRenewalRow(
     .where(eq(renewalPlan.id, planId));
   if (!target) return null;
   // The video first, everywhere (07 D110: every path that creates a request for a video is serialized per video), then
-  // the plan. No availability read: renewal rows never count in it, and the chain's own term is what holds the video.
+  // the plan.
   await lockVideoForLicensing(tx, target.videoId);
   const [plan] = await tx
     .select()
@@ -135,10 +144,16 @@ export async function openRenewalRow(
       and(
         eq(license.id, plan.currentLicenseId),
         isNull(license.revokedAt),
-        LOCK_REACHED,
+        beforeLock ? NOT_ENDED : LOCK_REACHED,
       ),
     );
   if (!term?.endsAt) return null;
+  // The availability read (AGENTS.md §5; owner answer Q-251): the chain's own running term holds the video.
+  const availability = await getLicenseAvailability(tx, plan.videoId);
+  if (!heldByChain(availability, { planId, termEndsAt: term.endsAt })) {
+    logEvent("warn", "renewals.lock_not_held", { planId });
+    return null;
+  }
   const [previousRequest] = await tx
     .select()
     .from(licenseRequest)

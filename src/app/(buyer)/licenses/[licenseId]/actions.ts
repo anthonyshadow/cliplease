@@ -15,14 +15,25 @@ import { turnOffAutoRenew as turnOff } from "@/server/renewals/turn-off";
 import { requestContext } from "@/server/request-context";
 import { redactErrors } from "@/server/rethrow-redacted";
 
-const RenewalCheckoutInput = z.object({ autoRenew: z.enum(["on", "off"]) });
+/** Each field on its own: a malformed one is left out, never the other with it. */
+const RenewalCheckoutInput = z.object({
+  autoRenew: z.enum(["on", "off"]).optional().catch(undefined),
+  /** The total Renew now / Renew for showed; Pay now posts none (its row's amount is locked). */
+  expectedTotalCents: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .catch(undefined),
+});
 
 /**
  * A renewal Checkout for the signed-in buyer's license `licenseId` (04 §9.37, §11.11; 05 §4.10 callouts 12–16; 07 D120,
  * D121, D122, D126; 03 T20): Pay now while the chain's automatic row needs the buyer, else Renew now or Renew for with
- * the form's box ("Renew automatically …"; Pay now posts none), the address and user agent going into the consents. The
- * domain call re-checks the email, the window and the video; then the buyer goes to Checkout (a client navigation; a
- * 303 only for a form posted without JS). Otherwise the refusal, for the panel's banner.
+ * the form's box ("Renew automatically …") and the total the page showed (a price changed since is refused, owner
+ * answer Q-250; Pay now posts neither), the address and user agent going into the consents. The domain call re-checks
+ * the email, the window and the video; then the buyer goes to Checkout (a client navigation; a 303 only for a form
+ * posted without JS). Otherwise the refusal, for the panel's banner.
  */
 export async function payRenewalNow(
   licenseId: string,
@@ -32,14 +43,16 @@ export async function payRenewalNow(
   return redactErrors("renewals.checkout_start_failed", async () => {
     const id = String(licenseId);
     const user = await requireUser(myLicensePath(id));
-    const form = RenewalCheckoutInput.safeParse({
-      autoRenew: formData.get("autoRenew"),
+    const form = RenewalCheckoutInput.parse({
+      autoRenew: formData.get("autoRenew") ?? undefined,
+      expectedTotalCents: formData.get("expectedTotalCents") ?? undefined,
     });
     const result = await startRenewalCheckout(
       toBuyerActor(user),
       {
         licenseId: id,
-        autoRenew: form.success && form.data.autoRenew === "on",
+        autoRenew: form.autoRenew === "on",
+        expectedTotalCents: form.expectedTotalCents,
       },
       await requestContext(),
     );

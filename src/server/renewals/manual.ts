@@ -10,6 +10,7 @@ import {
   video,
 } from "@/db/schema";
 import { isOneOf, RENEWABLE_TERM_KEYS } from "@/lib/domain/values";
+import { heldByChain } from "@/lib/licensing/availability";
 import { RENEWAL_TERMS_VERSION } from "@/lib/renewals/constants";
 import {
   type BuyerRenewal,
@@ -47,7 +48,9 @@ export type RenewalCheckoutRefusal =
   | "renewal_closed"
   | "already_paid"
   | "retry"
-  | "not_renewable";
+  | "not_renewable"
+  /** The page showed another total than the renewal costs now (owner answer Q-250). */
+  | "price_changed";
 
 export type ManualRowResult =
   | { ok: true; rowId: string }
@@ -180,18 +183,21 @@ const openManualRow = (planId: string) =>
 /**
  * The open `manual_renewal` row a buyer's Checkout pays, for plan `planId`, as buyer `a` with the box `box`. An active
  * plan whose term has ended is closed first (its reservation starts, or it ends). Outside the window → `renewal_closed`;
- * a chain that can't renew → `not_renewable`. A stored session on a row this one replaces is retired first, outside any
+ * a chain that can't renew → `not_renewable`; a page that showed `expectedTotalCents` other than the renewal's total now
+ * → `price_changed` (owner answer Q-250). A stored session on a row this one replaces is retired first, outside any
  * transaction (a complete one → `already_paid`). Then one transaction: the video locked and its availability read (the
- * chain's own running term, or its reservation), the plan and the reservation locked; the open row reused when it is
- * this renewal, else superseded (T19) and a new one inserted with its `manual_renewal` consent and, with the box, an
- * `auto_renew_on` consent (the shown amounts and the new term's renewal date).
+ * chain's own running term, or its reservation), the plan and the reservation locked, the plan's price checked again (a
+ * change that committed meanwhile → `price_changed`); the open row reused when it is this renewal, else superseded
+ * (T19) and a new one inserted with its `manual_renewal` consent and, with the box, an `auto_renew_on` consent (the shown
+ * amounts and the new term's renewal date).
  */
 export async function buyerRenewalRow(
   a: BuyerUserActor,
   planId: string,
-  box: boolean,
+  i: { box: boolean; expectedTotalCents?: number },
   ctx: RequestContext,
 ): Promise<ManualRowResult> {
+  const { box } = i;
   let facts = await chainFacts(planId);
   if (facts?.plan.status === "active" && facts.ended) {
     await closeEndedTerms({ limit: 1, planId, detachAfterResponse: true });
@@ -203,6 +209,12 @@ export async function buyerRenewalRow(
   if (target === "not_renewable") return refuse(target);
   if (renewalCheckoutWindow(target, f.now) !== "open") {
     return refuse("renewal_closed");
+  }
+  if (
+    i.expectedTotalCents !== undefined &&
+    i.expectedTotalCents !== target.price.amountTotalCents
+  ) {
+    return refuse("price_changed");
   }
   const [stale] = await db
     .select()
@@ -220,11 +232,7 @@ export async function buyerRenewalRow(
   return db.transaction(async (tx): Promise<ManualRowResult> => {
     await lockVideoForLicensing(tx, f.plan.videoId);
     const availability = await getLicenseAvailability(tx, f.plan.videoId);
-    const held = target.reservationId
-      ? availability.state === "renewal_reserved" &&
-        availability.reservationPlanId === planId
-      : availability.state === "exclusive_active";
-    if (!held) {
+    if (!heldByChain(availability, { planId, termEndsAt: f.endsAt })) {
       return refuse(target.reservationId ? "renewal_closed" : "not_renewable");
     }
     const [plan] = await tx
@@ -234,6 +242,13 @@ export async function buyerRenewalRow(
       .for("update");
     if (!plan || plan.status !== f.plan.status || plan.autoRenew) {
       return refuse("retry");
+    }
+    // A price change committed since the read: the creator's price wins (Q-250); a reservation's price is its own.
+    if (
+      !target.reservationId &&
+      plan.renewalAmountTotalCents !== target.price.amountTotalCents
+    ) {
+      return refuse("price_changed");
     }
     if (target.reservationId) {
       const [r] = await tx

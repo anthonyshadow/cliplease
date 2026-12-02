@@ -1,6 +1,7 @@
 import "server-only";
+import { setTimeout as sleep } from "node:timers/promises";
 import { and, eq, inArray } from "drizzle-orm";
-import type { Tx } from "@/db/client";
+import { db, type Tx } from "@/db/client";
 import {
   license,
   licenseRequest,
@@ -33,17 +34,61 @@ export type ChainEnd = {
   emailLogId: string | null;
 };
 
+/** How often settleOpenRow looks at a live claim again. */
+const POLL_MS = 1_000;
+
+/** Plan `planId`'s open renewal row (closeOpenRows: only the current term's can be open), or none. */
+const openRowOf = (planId: string) =>
+  db
+    .select({
+      id: licenseRequest.id,
+      currency: licenseRequest.currency,
+      sessionId: licenseRequest.stripeCheckoutSessionId,
+      claimFree: CLAIM_IS_FREE,
+    })
+    .from(licenseRequest)
+    .where(
+      and(
+        eq(licenseRequest.renewalPlanId, planId),
+        eq(licenseRequest.status, "renewal_pending"),
+      ),
+    );
+
+/**
+ * Lets plan `planId`'s open row settle before closeOpenRows, outside any transaction: a stored Checkout is retired (a
+ * complete one's payment recorded), a live claim is waited for until `deadline` (epoch ms; now: no wait). False when it
+ * didn't settle in time or Stripe didn't answer.
+ */
+export async function settleOpenRow(
+  planId: string,
+  a: Actor,
+  deadline: number,
+): Promise<boolean> {
+  for (;;) {
+    const [row] = await openRowOf(planId);
+    if (!row) return true;
+    if (row.sessionId) {
+      const retired = await retireStoredSession(row, row.sessionId, a);
+      if (retired.kind === "failed") return false;
+      continue;
+    }
+    if (row.claimFree) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(POLL_MS);
+  }
+}
+
 /**
  * Plan `planId`'s open renewal row (license_request_open_renewal_uidx: one per term, and only the current term's can
- * be open), locked: canceled as `reason` (T19) when free of a live claim. Its stored session, for the caller to retire,
- * and whether a live claim still holds it (`held`).
+ * be open), locked: canceled as `reason` (T19) when free of a live claim. Its stored session, for the caller to retire
+ * (retireSessionsAfterResponse), and whether a live claim still holds it (`held`).
  */
 export async function closeOpenRows(
   tx: Tx,
   planId: string,
   reason: Extract<
     RenewalCanceledReason,
-    "auto_renew_off" | "license_revoked" | "video_unavailable"
+    "auto_renew_off" | "license_revoked" | "video_unavailable" | "price_changed"
   >,
   actor: Actor,
 ): Promise<{ sessions: ChainEnd["sessions"]; held: boolean }> {
@@ -202,6 +247,20 @@ export async function neuterChainsOnDisable(
     });
   }
   return ends;
+}
+
+/** After the response: each session closeOpenRows returned expired (a complete one's payment recorded, late). */
+export function retireSessionsAfterResponse(
+  sessions: ChainEnd["sessions"],
+  currency: Currency,
+  actor: Actor,
+): void {
+  if (sessions.length === 0) return;
+  afterResponse(async () => {
+    for (const s of sessions) {
+      await retireStoredSession({ id: s.id, currency }, s.sessionId, actor);
+    }
+  });
 }
 
 /** After the commit: the emails, each stored session expired (a complete one recorded, late), each card detached. */

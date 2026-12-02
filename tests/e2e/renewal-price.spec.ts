@@ -1,7 +1,6 @@
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 import { formatPostDate } from "../../src/lib/format";
-import { RENEWAL_PRICE_NOTICE_DAYS } from "../../src/lib/renewals/constants";
-import { DAY_MS, MINUTE_MS } from "../../src/lib/time";
+import { freeExtensionEnd } from "../../src/lib/renewals/price";
 import { creatorLicensePath, myLicensePath } from "../../src/lib/urls";
 import { readLatestEmail } from "../helpers/read-latest-email";
 import { collectConsoleErrors } from "./helpers/console";
@@ -187,11 +186,12 @@ test("J13.17 (Q-240): a higher price 20 days before the renewal extends the term
   await pressLocator(sheet.getByRole("button", { name: "Save and extend" }));
   await expect(sheet).toHaveCount(0);
   const newEnd = await endsAtOf(licenseId);
-  expect(
-    Math.abs(
-      newEnd.getTime() - (Date.now() + RENEWAL_PRICE_NOTICE_DAYS * DAY_MS),
-    ),
-  ).toBeLessThan(10 * MINUTE_MS);
+  // The earliest end charged 45 days after the notice (Q-249), from the clock before or after the save.
+  const chargedAfterNotice = (from: number) =>
+    freeExtensionEnd(new Date(from)).getTime();
+  expect([chargedAfterNotice(since), chargedAfterNotice(Date.now())]).toContain(
+    newEnd.getTime(),
+  );
   const newDay = formatPostDate(newEnd);
   await expect(editor.getByRole("status")).toHaveText(
     `Saved. The license now ends on ${newDay} and renews at ${NEW_TOTAL}. We've emailed the buyer.`,

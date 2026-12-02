@@ -1,5 +1,6 @@
 import "server-only";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db, type Tx } from "@/db/client";
 import { licenseTermDates } from "@/db/license-term";
 import {
@@ -26,6 +27,7 @@ import {
   proposalNewPrice,
   type RenewalPrice,
   type RenewalPriceInvalid,
+  renewalPriceRefusal,
   validateRenewalPrice,
 } from "@/lib/renewals/price";
 import { normalizeEmail } from "@/lib/validation/email";
@@ -48,7 +50,12 @@ import { afterResponse, runEffects } from "../licensing/effects";
 import { applyTransition } from "../licensing/state-machine";
 import type { RequestContext } from "../request-context";
 import { detachSavedCard } from "./auto-renew";
-import { RENEWAL_ROW_BUSY } from "./claim";
+import {
+  closeOpenRows,
+  retireSessionsAfterResponse,
+  settleOpenRow,
+} from "./chain-end";
+import { CLAIM_IS_FREE, RENEWAL_ROW_BUSY } from "./claim";
 import { recordRenewalConsent } from "./consent";
 import { openRenewalRow } from "./lock";
 import { turnAutoRenewOff } from "./plan";
@@ -57,6 +64,9 @@ import { turnAutoRenewOff } from "./plan";
 // told to the buyer at once and, doing nothing, they renew at it on a renewal at least 45 days away; a closer renewal is
 // moved out by extending the term for free. The buyer may decline (auto-renewal off). Every write to
 // renewal_price_proposal is in this file; markRenewalPaid, the deadline and the plan's endings call its helpers.
+
+/** The chain's current term, beside the page's (any term of the chain). */
+const currentTerm = alias(license, "current_term");
 
 /** Why a new renewal price wasn't saved. */
 export type ProposeRefusal =
@@ -69,7 +79,7 @@ export type ProposeRefusal =
   | { reason: "same_price" | "plan_reserved" | "plan_ended" }
   /** The upcoming renewal is being charged (owner answer Q-236): try again after it renews. */
   | { reason: "renewal_in_progress"; renewalDate: Date }
-  /** The renewal is under 45 days away: the creator must confirm the free extension to `extendTo` (Q-240). */
+  /** The renewal is charged under 45 days from now: the creator must confirm the free extension to `extendTo` (Q-240). */
   | {
       reason: "confirm_extension";
       extendTo: Date;
@@ -111,13 +121,17 @@ const planPrice = (
 /**
  * The creator's new renewal price for license `licenseId`'s chain (any term of it), as creator `a` (02 §6.1; 07 D119
  * rules 1, 3, 4; Q-239, Q-240). Refused with nothing written: another creator's license or one with no chain
- * (`not_found`), an invalid price, the same price, a reserved or ended chain, an increase while the upcoming renewal is
- * being charged, and an increase that needs the free extension the creator hasn't confirmed (`confirmExtension`). Else
- * one transaction, the video then the plan locked (07 D110), on Postgres's now(): every open proposal superseded, the
- * proposal inserted, the plan's price changed unless the change is `scheduled` (an increase applies to the next renewal
- * at once: the buyer is told now and renews at it unless they decline); a short notice extends the current term to now +
- * 45 days, supersedes its open renewal row and reopens it at the new price; the buyer's email and the audits. The fee
- * comes from env, never from the browser.
+ * (`not_found`), an invalid price, the same price, a reserved or ended chain, an increase while a payment is started on
+ * the locked renewal, and an increase that needs the free extension the creator hasn't confirmed (`confirmExtension`).
+ * The buyer's own renewal (Renew now, auto-renewal off) open at the old price stops (owner answer Q-250): its stored
+ * Checkout is expired first, outside any transaction (`renewal_in_progress` when Stripe doesn't answer or a Checkout is
+ * being made; a complete one's payment is recorded, the buyer paid first). Then one transaction, the video, the plan and
+ * the term's open renewal row locked (07 D110), on Postgres's now(): every open proposal superseded, the buyer's own row
+ * canceled `price_changed`, the proposal inserted, the plan's price changed unless the change is `scheduled` (an increase
+ * applies to the next renewal at once: the buyer is told now and renews at it unless they decline); an increase on a
+ * locked renewal (a short notice's free extension, or the row it reopened) reopens the row at the new price; the
+ * buyer's email and the audits. After the commit, a session stored on the stopped row meanwhile is expired. The fee
+ * comes from env, never from the browser; the agreed price stays the creator's.
  */
 export async function proposeRenewalPrice(
   a: Actor,
@@ -134,9 +148,14 @@ export async function proposeRenewalPrice(
       planId: renewalPlan.id,
       videoId: renewalPlan.videoId,
       currency: renewalPlan.currency,
+      planStatus: renewalPlan.status,
+      autoRenew: renewalPlan.autoRenew,
+      agreedLicensePriceCents: renewalPlan.renewalLicensePriceCents,
+      renewalDate: currentTerm.endsAt,
     })
     .from(license)
     .innerJoin(renewalPlan, eq(renewalPlan.id, license.renewalPlanId))
+    .innerJoin(currentTerm, eq(currentTerm.id, renewalPlan.currentLicenseId))
     .where(
       and(
         eq(license.id, i.licenseId),
@@ -144,6 +163,9 @@ export async function proposeRenewalPrice(
       ),
     );
   if (!target) return { ok: false, reason: "not_found" };
+  if (!target.renewalDate) {
+    throw new Error("proposeRenewalPrice: a chain's term always ends");
+  }
   const feeBps = env.PLATFORM_FEE_BPS;
   const valid = validateRenewalPrice(
     i.licensePriceCents,
@@ -156,6 +178,23 @@ export async function proposeRenewalPrice(
       reason: "invalid_price",
       invalid: valid.reason,
       currency: target.currency,
+    };
+  }
+  const saves =
+    renewalPriceRefusal({
+      planStatus: target.planStatus,
+      agreedLicensePriceCents: target.agreedLicensePriceCents,
+      nextLicensePriceCents: valid.price.licensePriceCents,
+    }) === null;
+  if (
+    saves &&
+    !target.autoRenew &&
+    !(await settleOpenRow(target.planId, a, Date.now()))
+  ) {
+    return {
+      ok: false,
+      reason: "renewal_in_progress",
+      renewalDate: target.renewalDate,
     };
   }
   const done = await db.transaction(async (tx) => {
@@ -185,6 +224,26 @@ export async function proposeRenewalPrice(
     if (!term?.endsAt || !isOneOf(RENEWABLE_TERM_KEYS, term.termKey)) {
       throw new Error("proposeRenewalPrice: a chain's term always renews");
     }
+    // The term's open renewal row (one at most): the automatic one is the lock (I37), the buyer's own one stops.
+    const [openRow] = await tx
+      .select({
+        id: licenseRequest.id,
+        origin: licenseRequest.origin,
+        stripeAttempt: licenseRequest.stripeAttempt,
+        paymentAction: licenseRequest.paymentAction,
+        stripeCheckoutSessionId: licenseRequest.stripeCheckoutSessionId,
+        claimFree: CLAIM_IS_FREE,
+      })
+      .from(licenseRequest)
+      .where(
+        and(
+          eq(licenseRequest.renewsLicenseId, term.id),
+          eq(licenseRequest.status, "renewal_pending"),
+        ),
+      )
+      .for("update");
+    const lockRow = openRow?.origin === "auto_renewal" ? openRow : null;
+    const ownRow = openRow?.origin === "manual_renewal" ? openRow : null;
     const decision = decideRenewalPriceChange({
       planStatus: plan.status,
       autoRenew: plan.autoRenew,
@@ -195,45 +254,38 @@ export async function proposeRenewalPrice(
         endsAt: term.endsAt,
         termKey: term.termKey,
       },
+      rowOpen: lockRow !== null,
       now: term.now,
     });
     if (!decision.ok) return { ok: false as const, reason: decision.reason };
-    const [openRow] = decision.extendTo
-      ? await tx
-          .select({
-            id: licenseRequest.id,
-            stripeAttempt: licenseRequest.stripeAttempt,
-            paymentAction: licenseRequest.paymentAction,
-            stripeCheckoutSessionId: licenseRequest.stripeCheckoutSessionId,
-          })
-          .from(licenseRequest)
-          .where(
-            and(
-              eq(licenseRequest.renewsLicenseId, term.id),
-              eq(licenseRequest.status, "renewal_pending"),
-            ),
-          )
-          .for("update")
-      : [];
-    if (decision.extendTo) {
-      if (!isUnclaimedRenewalRow(openRow ?? null)) {
-        return {
-          ok: false as const,
-          reason: "renewal_in_progress" as const,
-          renewalDate: term.endsAt,
-        };
-      }
-      if (!i.confirmExtension) {
-        return {
-          ok: false as const,
-          reason: "confirm_extension" as const,
-          extendTo: decision.extendTo,
-          renewalDate: term.endsAt,
-          price: valid.price,
-        };
-      }
+    // An increase on a locked renewal reopens its row at the new price; never once a payment started on it (Q-236).
+    const reprice =
+      decision.status === "pending" &&
+      (decision.extendTo !== null || lockRow !== null);
+    // A Checkout being made on the buyer's own row (it raced the settle above): try again in a moment.
+    if (
+      (reprice && !isUnclaimedRenewalRow(lockRow)) ||
+      (ownRow && !ownRow.claimFree)
+    ) {
+      return {
+        ok: false as const,
+        reason: "renewal_in_progress" as const,
+        renewalDate: term.endsAt,
+      };
+    }
+    if (decision.extendTo && !i.confirmExtension) {
+      return {
+        ok: false as const,
+        reason: "confirm_extension" as const,
+        extendTo: decision.extendTo,
+        renewalDate: term.endsAt,
+        price: valid.price,
+      };
     }
     await supersedeOpenProposals(tx, plan.id);
+    const stopped = ownRow
+      ? (await closeOpenRows(tx, plan.id, "price_changed", a)).sessions
+      : [];
     const feeMinCents = PLATFORM_FEE_MIN_CENTS[plan.currency];
     const [proposal] = await tx
       .insert(renewalPriceProposal)
@@ -264,13 +316,13 @@ export async function proposeRenewalPrice(
         .set(planPrice(valid.price, feeBps, feeMinCents))
         .where(eq(renewalPlan.id, plan.id));
     }
-    if (decision.extendTo) {
-      await extendCurrentTerm(tx, {
+    if (reprice) {
+      await repriceLockedRenewal(tx, {
         planId: plan.id,
         termId: term.id,
         from: term.endsAt,
         to: decision.extendTo,
-        openRowId: openRow?.id ?? null,
+        openRowId: lockRow?.id ?? null,
         proposalId: proposal.id,
         a,
       });
@@ -331,36 +383,42 @@ export async function proposeRenewalPrice(
       renewalDate: decision.extendTo ?? term.endsAt,
       previousPrice: planRenewalPrice(plan),
       emailLogId,
+      stopped,
     };
   });
   if (!done.ok) return done;
-  const { emailLogId, ...result } = done;
+  const { emailLogId, stopped, ...result } = done;
   if (emailLogId) runEffects([{ kind: "email", emailLogId }]);
+  retireSessionsAfterResponse(stopped, target.currency, a);
   return result;
 }
 
 /**
- * The free extension (owner answer Q-240), in the proposal's transaction after the plan took the new price: the current
- * term ends at `to` (its column and its snapshot's endsAt, so /l, the PDF and /verify agree); its open renewal row, never
- * claimed (the caller checked), is superseded (T19) and reopened at once at the new price (the lock is open: `to` − 45
- * days is now), without renewal-locked (the price email says it); audit `license.extended` with the old end.
+ * An increase on a locked renewal (owner answers Q-240, Q-249), in the proposal's transaction after the plan took the
+ * new price. With `to`, the free extension: the current term ends at `to` (its column and its snapshot's endsAt, so /l,
+ * the PDF and /verify agree), audited `license.extended` with the old end. The term's open renewal row, never paid on
+ * (the caller checked), is superseded (T19) and reopened at once at the new price (openRenewalRow's `beforeLock`: the
+ * moved end's lock is a few hours to a day away, and the open row is the lock until then), without renewal-locked (the
+ * price email says it).
  */
-async function extendCurrentTerm(
+async function repriceLockedRenewal(
   tx: Tx,
   i: {
     planId: string;
     termId: string;
     from: Date;
-    to: Date;
+    to: Date | null;
     openRowId: string | null;
     proposalId: string;
     a: Actor;
   },
 ): Promise<void> {
-  await tx
-    .update(license)
-    .set(licenseTermDates({ endsAt: i.to }))
-    .where(eq(license.id, i.termId));
+  if (i.to) {
+    await tx
+      .update(license)
+      .set(licenseTermDates({ endsAt: i.to }))
+      .where(eq(license.id, i.termId));
+  }
   if (i.openRowId) {
     await applyTransition(
       tx,
@@ -370,7 +428,8 @@ async function extendCurrentTerm(
       i.a,
     );
   }
-  await openRenewalRow(tx, i.planId);
+  await openRenewalRow(tx, i.planId, { beforeLock: true });
+  if (!i.to) return;
   await writeAudit(tx, i.a, {
     action: "license.extended",
     entityType: "license",

@@ -34,6 +34,12 @@ export function RenewNowForm({ action, offer }: RenewProps) {
       }
     >
       <input type="hidden" name="autoRenew" value={autoRenew ? "on" : "off"} />
+      {/* The total this page showed: a price changed since is refused (owner answer Q-250). */}
+      <input
+        type="hidden"
+        name="expectedTotalCents"
+        value={offer.price.totalCents}
+      />
       <RenewalOptIn
         termKey={offer.termKey}
         price={offer.price}

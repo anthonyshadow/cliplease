@@ -129,7 +129,7 @@ async function renewalPaidFor(
  */
 export async function startRenewalCheckout(
   a: BuyerUserActor,
-  i: { licenseId: string; autoRenew?: boolean },
+  i: { licenseId: string; autoRenew?: boolean; expectedTotalCents?: number },
   ctx: RequestContext = { ip: null, userAgent: null },
 ): Promise<RenewalCheckoutStart> {
   const found = await getBuyerLicense({ email: a.email }, i.licenseId);
@@ -148,7 +148,12 @@ export async function startRenewalCheckout(
         : "renewal_closed",
     );
   }
-  const manual = await buyerRenewalRow(a, planId, i.autoRenew === true, ctx);
+  const manual = await buyerRenewalRow(
+    a,
+    planId,
+    { box: i.autoRenew === true, expectedTotalCents: i.expectedTotalCents },
+    ctx,
+  );
   if (!manual.ok) return manual;
   const created = await checkoutRow(eq(licenseRequest.id, manual.rowId));
   const expiresAt = created
@@ -353,4 +358,34 @@ async function paidReturn(row: {
         startedAtPayment: row.reservationId !== null,
       }
     : { state: "pending" };
+}
+
+/**
+ * Whether chain `planId` (of video `videoId`, which takes the request index)'s latest manual renewal was stopped by a
+ * price change (owner answer Q-250), for a canceled return: its Checkout was expired, so the buyer only ever comes back
+ * that way.
+ */
+export async function manualRenewalStoppedForPrice(chain: {
+  planId: string;
+  videoId: string;
+}): Promise<boolean> {
+  const [latest] = await db
+    .select({
+      status: licenseRequest.status,
+      statusReason: licenseRequest.statusReason,
+    })
+    .from(licenseRequest)
+    .where(
+      and(
+        eq(licenseRequest.videoId, chain.videoId),
+        eq(licenseRequest.renewalPlanId, chain.planId),
+        eq(licenseRequest.origin, "manual_renewal"),
+      ),
+    )
+    .orderBy(desc(licenseRequest.createdAt))
+    .limit(1);
+  return (
+    latest?.status === "renewal_canceled" &&
+    latest.statusReason === "price_changed"
+  );
 }

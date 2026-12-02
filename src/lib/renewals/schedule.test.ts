@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RenewableTermKey } from "@/lib/domain/values";
 import { computeEndsAt } from "@/lib/licensing/ends-at";
 import {
+  earliestEndChargedAtOrAfter,
   reminderDueAtsFor,
   renewalChargeSlot,
   renewalSchedule,
@@ -12,6 +13,29 @@ import {
 
 const at = (iso: string) => new Date(iso);
 const iso = (d: Date | undefined) => d?.toISOString();
+
+describe("earliestEndChargedAtOrAfter (owner answer Q-249)", () => {
+  it.each([
+    // The 06:30 run itself counts; any later moment waits for the next day's.
+    ["2027-11-20T06:30:00Z", "2027-11-20T09:30:00.000Z"],
+    ["2027-11-20T06:30:00.001Z", "2027-11-21T09:30:00.000Z"],
+    ["2027-11-30T15:00:00Z", "2027-12-01T09:30:00.000Z"],
+    ["2027-11-30T00:00:00Z", "2027-11-30T09:30:00.000Z"],
+  ])(
+    "at or after %s: the end %s, charged at the run at or after it",
+    (at, end) => {
+      const e = earliestEndChargedAtOrAfter(new Date(at));
+      expect(e.toISOString()).toBe(end);
+      expect(renewalChargeSlot(e).getTime()).toBeGreaterThanOrEqual(
+        new Date(at).getTime(),
+      );
+      // One minute earlier would charge before `at`.
+      expect(
+        renewalChargeSlot(new Date(e.getTime() - 60_000)).getTime(),
+      ).toBeLessThan(new Date(at).getTime());
+    },
+  );
+});
 
 describe("renewalChargeSlot (07 D134)", () => {
   it.each([

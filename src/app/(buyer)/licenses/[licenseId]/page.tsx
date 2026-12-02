@@ -41,6 +41,7 @@ import { getBuyerLicense } from "@/server/buyers/queries";
 import { env } from "@/server/env";
 import { afterResponse } from "@/server/licensing/effects";
 import {
+  manualRenewalStoppedForPrice,
   type RenewalReturn,
   reconcileRenewalCheckoutReturn,
 } from "@/server/renewals/checkout";
@@ -78,10 +79,13 @@ export async function generateMetadata({
  */
 export const maxDuration = 60;
 
-/** The panel's line for a Checkout return (04 §11.11): checking, paid, canceled, or none. */
+/**
+ * The panel's line for a Checkout return (04 §11.11): checking, paid, canceled (`price_changed` when the creator's new
+ * price stopped that renewal, owner answer Q-250), or none.
+ */
 function checkoutLine(
   returned: RenewalReturn | null,
-  canceled: boolean,
+  canceled: "canceled" | "price_changed" | null,
 ): RenewalCheckoutLine | null {
   if (returned?.state === "pending") return { kind: "checking" };
   if (returned?.state === "paid") {
@@ -91,7 +95,7 @@ function checkoutLine(
       : RENEWAL_COPY.checkoutReturn.paid(formatLicenseDate(returned.startsAt));
     return { kind: "paid", message };
   }
-  return canceled ? { kind: "canceled" } : null;
+  return canceled ? { kind: canceled } : null;
 }
 
 /**
@@ -122,7 +126,17 @@ export default async function MyLicensePage({
     sessionId && license.renewalPlanId
       ? await reconcileRenewalCheckoutReturn(license.renewalPlanId, sessionId)
       : null;
-  const checkout = checkoutLine(returned, canceled);
+  const stopped =
+    canceled && license.renewalPlanId
+      ? await manualRenewalStoppedForPrice({
+          planId: license.renewalPlanId,
+          videoId: snapshot.video.id,
+        })
+      : false;
+  const checkout = checkoutLine(
+    returned,
+    canceled ? (stopped ? "price_changed" : "canceled") : null,
+  );
   const now = new Date();
   let renewal = await licenseRenewalView(found, now);
   // Owner answer Q-241: an ended term or reservation is closed before the page renders, so the buyer sees the real state.
