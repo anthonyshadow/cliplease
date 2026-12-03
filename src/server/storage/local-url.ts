@@ -4,7 +4,7 @@ import { bytesEqual, hmacSha256 } from "../crypto/hmac";
 // The local driver's "presigned" URLs (07 D80, 02 §6.2): /api/dev/storage/<key>?…&exp=<unix s>&sig=<hex>, where sig is
 // HMAC-SHA256 under deriveSubkey("local-storage-url") over the method, the key and every query value that matters, one per
 // line. A part URL never signs a checksum or type (R2's UploadPart, 07 D80); a single PUT signs its exact type and size
-// (owner answer Q-36), the way P23's R2 URL signs Content-Type and Content-Length; a GET signs its Content-Disposition.
+// (owner answer Q-36), the way the R2 driver's URL signs Content-Type and Content-Length; a GET signs its Content-Disposition.
 
 export type SignedRequest =
   | { method: "PUT"; key: string; exp: number; ct: string; len: number }

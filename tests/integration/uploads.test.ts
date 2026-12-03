@@ -1829,7 +1829,7 @@ describe("posters (Q-34 a, Q-36 a)", () => {
         mode: "single",
         key: expect.stringMatching(posterKeyOf(v.id)),
         url: expect.any(String),
-        headers: { "Content-Type": "image/jpeg" },
+        headers: { "Content-Type": "image/jpeg", "If-None-Match": "*" },
         uploadToken: expect.stringMatching(/^v1\./),
       },
     });
@@ -1955,7 +1955,7 @@ describe("posters (Q-34 a, Q-36 a)", () => {
     expect((await videoRow(v.id)).posterObjectKey).toBe(upload.key);
   });
 
-  it("refuses a PUT with another Content-Type (403) or length (413 / 400), and a second PUT to the URL (412)", async () => {
+  it("refuses a PUT with another Content-Type or without If-None-Match: * (403) or another length (413 / 400), and a second PUT to the URL (412)", async () => {
     const c = await newCreator(disk);
     const v = await newVideo(c.creatorId);
     const jpeg = await fixture("poster.jpg");
@@ -1964,10 +1964,21 @@ describe("posters (Q-34 a, Q-36 a)", () => {
     longer.set(jpeg);
 
     expect(
-      (await putSigned(upload.url, jpeg, { "Content-Type": "image/png" }))
-        .status,
+      (
+        await putSigned(upload.url, jpeg, {
+          ...upload.headers,
+          "Content-Type": "image/png",
+        })
+      ).status,
     ).toBe(403);
     expect((await putSigned(upload.url, jpeg)).status).toBe(403);
+    expect(
+      (
+        await putSigned(upload.url, jpeg, {
+          "Content-Type": upload.headers["Content-Type"],
+        })
+      ).status,
+    ).toBe(403);
     expect((await putSigned(upload.url, longer, upload.headers)).status).toBe(
       413,
     );
@@ -2155,7 +2166,7 @@ describe("the dev storage route (07 D51, D80)", () => {
     new NextRequest(url, {
       method,
       body,
-      headers: { "Content-Type": "image/jpeg" },
+      headers: { "Content-Type": "image/jpeg", "If-None-Match": "*" },
     });
   const withParam = (url: string, name: string, value: string) => {
     const changed = new URL(url);

@@ -130,8 +130,13 @@ export async function handleDevStorage(
         headers: { ...NO_STORE, ETag: part.etag },
       });
     }
-    // Like R2, the signed type must be the one sent.
-    if (request.headers.get("content-type") !== r.ct) return status(403);
+    // Like R2, the signed type and the write-once header must be the ones sent (owner answers Q-36, Q-253).
+    if (
+      request.headers.get("content-type") !== r.ct ||
+      request.headers.get("if-none-match") !== "*"
+    ) {
+      return status(403);
+    }
     const written = await localDriver().receiveObject(
       r.key,
       request.body,

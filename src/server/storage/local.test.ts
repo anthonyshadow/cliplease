@@ -776,7 +776,10 @@ describe("presigned URLs", () => {
       contentLength: 48_213,
       expiresIn: 3600,
     });
-    expect(headers).toEqual({ "Content-Type": "image/jpeg" });
+    expect(headers).toEqual({
+      "Content-Type": "image/jpeg",
+      "If-None-Match": "*",
+    });
     const { url, key, sig } = read(raw);
     const exp = Number(url.searchParams.get("exp"));
     expect(exp).toBe(nowS() + 3600);

@@ -10,3 +10,15 @@ export async function GET(
   const { videoId } = await ctx.params;
   return posterResponse(videoId);
 }
+
+/**
+ * GET's status and headers with no body, from the stored object's details. Its own handler because Next's HEAD runs
+ * GET and never reads or cancels the body, and an unread R2 download holds one of the client's connections (P23).
+ */
+export async function HEAD(
+  _request: Request,
+  ctx: RouteContext<"/api/media/posters/[videoId]">,
+) {
+  const { videoId } = await ctx.params;
+  return posterResponse(videoId, { head: true });
+}

@@ -80,7 +80,7 @@ type Manifest = { key: string; contentType: string; createdAt: number };
 
 /**
  * What the dev route did with a single PUT's body: written; more or fewer bytes than the URL signed; or refused because
- * the object exists (a key is written once, like P23's If-None-Match: *, so a verified poster can't be swapped).
+ * the object exists (a key is written once, like the R2 driver's If-None-Match: *, so a verified poster can't be swapped).
  */
 type Received = "ok" | "too_large" | "short" | "exists";
 
@@ -327,7 +327,10 @@ export function createLocalStorage({
         ct: contentType,
         len: contentLength,
       });
-      return { url, headers: { "Content-Type": contentType } };
+      return {
+        url,
+        headers: { "Content-Type": contentType, "If-None-Match": "*" },
+      };
     },
 
     async createMultipart({ key, contentType }) {
@@ -454,7 +457,7 @@ export function createLocalStorage({
         async (temp, written): Promise<Received> => {
           if (!written) return "too_large";
           if (written.bytes !== length) return "short";
-          // A hard link fails atomically on an existing file: written once, like P23's If-None-Match: *.
+          // A hard link fails atomically on an existing file: written once, like the R2 driver's If-None-Match: *.
           try {
             await link(temp, target);
             return "ok";

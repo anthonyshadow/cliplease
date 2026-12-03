@@ -11,10 +11,11 @@ import {
   it,
   vi,
 } from "vitest";
-import { GET } from "../../src/app/api/media/posters/[videoId]/route";
+import { GET, HEAD } from "../../src/app/api/media/posters/[videoId]/route";
 import { db } from "../../src/db/client";
 import { video } from "../../src/db/schema";
 import { env } from "../../src/server/env";
+import { localDriver } from "../../src/server/storage";
 import { posterResponse } from "../../src/server/videos/poster";
 import {
   mockNextHeaders,
@@ -65,13 +66,20 @@ beforeAll(async () => {
   withPoster = await draftWithPoster(owner);
 });
 
-/** The browser's GET, through the route's handler with the session the mocked next/headers holds. */
-function getPoster(videoId: string, query = "") {
+/** The browser's GET (or HEAD), through the route's handler with the session the mocked next/headers holds. */
+function getPoster(
+  videoId: string,
+  query = "",
+  method: "GET" | "HEAD" = "GET",
+) {
   const url = new URL(
     `/api/media/posters/${encodeURIComponent(videoId)}${query}`,
     env.APP_URL,
   );
-  return GET(new NextRequest(url), { params: Promise.resolve({ videoId }) });
+  const handler = method === "HEAD" ? HEAD : GET;
+  return handler(new NextRequest(url, { method }), {
+    params: Promise.resolve({ videoId }),
+  });
 }
 
 const PUBLIC_CACHE =
@@ -106,6 +114,25 @@ describe("the poster's owner and admins", () => {
     mockNextHeaders(await signInWithOtp(ADMIN_EMAIL));
     expect((await userByEmail(ADMIN_EMAIL))?.role).toBe("admin");
     await expectPoster(await getPoster(withPoster.id));
+  });
+});
+
+describe("HEAD (P23)", () => {
+  it("answers GET's status and headers with no body, without opening a download", async () => {
+    mockNextHeaders(owner.session);
+    const download = vi.spyOn(localDriver(), "getStream");
+    try {
+      const response = await getPoster(withPoster.id, "", "HEAD");
+      expect(response.status).toBe(200);
+      expect(response.body).toBeNull();
+      expect(response.headers.get("content-type")).toBe("image/jpeg");
+      expect(response.headers.get("content-length")).toBe(String(jpeg.length));
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      await expectNotFound(await getPoster(randomUUID(), "", "HEAD"));
+      expect(download).not.toHaveBeenCalled();
+    } finally {
+      download.mockRestore();
+    }
   });
 });
 
@@ -195,7 +222,10 @@ describe("a video anyone may see (P14a; 07 D72)", () => {
         unverifiedReason: "no_link",
       },
     );
-    await expectPoster(await posterResponse(id, ["mock"]), PUBLIC_CACHE);
-    await expectNotFound(await posterResponse(id, []));
+    await expectPoster(
+      await posterResponse(id, { platforms: ["mock"] }),
+      PUBLIC_CACHE,
+    );
+    await expectNotFound(await posterResponse(id, { platforms: [] }));
   });
 });

@@ -124,6 +124,14 @@ const shape = {
     })
     .optional(),
   STORAGE_DRIVER: z.enum(STORAGE_DRIVERS),
+  // Cloudflare R2 (P23, 02 §10): all four with STORAGE_DRIVER=r2 (the superRefine below), never logged.
+  R2_ACCOUNT_ID: z
+    .string()
+    .regex(/^[0-9a-f]{32}$/, { error: "must be 32 lowercase hex characters" })
+    .optional(),
+  R2_ACCESS_KEY_ID: z.string().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().optional(),
+  R2_BUCKET: z.string().optional(),
   // The regex admits digits only, so the number is always an integer.
   PLATFORM_FEE_BPS: z
     .string()
@@ -145,14 +153,27 @@ type EnvKey = keyof typeof shape;
 /** Every key the schema reads. `.env.test` and `.env.example` list each one (blank when unused). */
 export const ENV_KEYS = Object.keys(shape) as EnvKey[];
 
+/** The four R2 settings STORAGE_DRIVER=r2 needs (P23). */
+export const R2_KEYS = [
+  "R2_ACCOUNT_ID",
+  "R2_ACCESS_KEY_ID",
+  "R2_SECRET_ACCESS_KEY",
+  "R2_BUCKET",
+] as const satisfies readonly EnvKey[];
+
 const schema = z.object(shape).superRefine((e, ctx) => {
+  const issue = (key: EnvKey, message: string) =>
+    ctx.addIssue({ code: "custom", path: [key], message });
+  if (e.STORAGE_DRIVER === "r2") {
+    for (const key of R2_KEYS) {
+      if (e[key] === undefined) {
+        issue(key, "is required when STORAGE_DRIVER is r2");
+      }
+    }
+  }
   if (isDevAppEnv(e.APP_ENV)) return;
   const refuse = (key: EnvKey, what: string) =>
-    ctx.addIssue({
-      code: "custom",
-      path: [key],
-      message: `${what} is allowed only when APP_ENV is development or test`,
-    });
+    issue(key, `${what} is allowed only when APP_ENV is development or test`);
   if (e.ENABLED_SOCIAL_PROVIDERS.includes("mock")) {
     refuse("ENABLED_SOCIAL_PROVIDERS", "mock");
   }
@@ -202,6 +223,35 @@ export function enabledCurrencies(
 /** The first ADMIN_EMAILS entry (the owner, 07 D88), or null when unset. */
 export function ownerEmail(e: Pick<Env, "ADMIN_EMAILS"> = env): string | null {
   return e.ADMIN_EMAILS[0] ?? null;
+}
+
+/** How the R2 driver reaches the bucket (P23): the S3 API endpoint P31b's connect-src also names. */
+export type R2Config = {
+  endpoint: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucket: string;
+};
+
+/** The R2 settings of an environment parseEnv accepted with STORAGE_DRIVER=r2 (it refuses r2 without all four). */
+export function r2Config(
+  e: Pick<Env, (typeof R2_KEYS)[number]> = env,
+): R2Config {
+  const {
+    R2_ACCOUNT_ID: accountId,
+    R2_ACCESS_KEY_ID: accessKeyId,
+    R2_SECRET_ACCESS_KEY: secretAccessKey,
+    R2_BUCKET: bucket,
+  } = e;
+  if (!accountId || !accessKeyId || !secretAccessKey || !bucket) {
+    throw new Error("r2Config: STORAGE_DRIVER=r2 needs the four R2_* values");
+  }
+  return {
+    endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+    accessKeyId,
+    secretAccessKey,
+    bucket,
+  };
 }
 
 /** APP_URL's host, for copy that names the site ("…at cliplease.com/licenses"; 04 §9.32): never hard-coded. */

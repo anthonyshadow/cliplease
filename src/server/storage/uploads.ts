@@ -11,7 +11,7 @@ import { errorName, logEvent } from "../log";
 import { ownedVideo } from "../videos/scope";
 import { contentDisposition } from "./content-disposition";
 import { MultipartError } from "./errors";
-import { storage } from "./index";
+import { type PutHeaders, storage } from "./index";
 import {
   originalKey,
   originalPrefix,
@@ -77,7 +77,8 @@ export type StartUploadResult =
       mode: "single";
       key: string;
       url: string;
-      headers: { "Content-Type": string };
+      /** Exactly the headers the URL signs (the driver's). */
+      headers: PutHeaders;
       /** Sent back to complete: it names the video, the key, the size and the poster's origin (Q-34 a). */
       uploadToken: string;
     };
@@ -566,7 +567,7 @@ async function startPoster(
   if (i.contentType !== POSTER_MIME) return fail("bad_type");
   if (i.size < 1 || i.size > POSTER_MAX_BYTES) return fail("too_large");
   const key = posterKey(row.id);
-  const [{ url }] = await Promise.all([
+  const [{ url, headers }] = await Promise.all([
     storage().presignPut({
       key,
       contentType: POSTER_MIME,
@@ -589,7 +590,7 @@ async function startPoster(
       mode: "single" as const,
       key,
       url,
-      headers: { "Content-Type": POSTER_MIME },
+      headers,
       uploadToken,
     },
   };

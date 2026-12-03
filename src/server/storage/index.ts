@@ -1,19 +1,26 @@
 import "server-only";
 import { deriveSubkey } from "../crypto/token-cipher";
-import { env } from "../env";
+import { env, r2Config } from "../env";
 import { createLocalStorage, type LocalStorage } from "./local";
+import { createR2Storage } from "./r2";
 
-// Private object storage (02 §5.9, 07 D61, D80): keys only, signed short-lived URLs only. CORE runs the local driver;
-// the R2 driver arrives in P23 behind the same interface.
+// Private object storage (02 §5.9, 07 D61, D80): keys only, signed short-lived URLs only. STORAGE_DRIVER picks Cloudflare
+// R2 (P23) or the local driver (development and test only, 07 D51).
+
+/** The headers a single PUT sends: the signed type, and If-None-Match: * so a key is written once (Q-36, Q-253). */
+export type PutHeaders = { "Content-Type": string; "If-None-Match": "*" };
 
 export interface ObjectStorage {
-  /** A single PUT (posters). It signs the exact type and size (owner answer Q-36), so the body must match both. */
+  /**
+   * A single PUT (posters). It signs the exact type and size and is written once (owner answers Q-36, Q-253): the body
+   * must match both, and a second PUT to the key answers 412.
+   */
   presignPut(i: {
     key: string;
     contentType: string;
     contentLength: number;
     expiresIn: number;
-  }): Promise<{ url: string; headers: Record<string, string> }>;
+  }): Promise<{ url: string; headers: PutHeaders }>;
   createMultipart(i: {
     key: string;
     contentType: string;
@@ -50,6 +57,7 @@ export interface ObjectStorage {
     contentType?: string;
   }): Promise<string>;
   putSmall(key: string, body: Uint8Array, contentType: string): Promise<void>;
+  /** The caller reads or cancels `body`: on R2 an unread body holds one of the client's pooled connections. */
   getStream(key: string): Promise<{
     body: ReadableStream<Uint8Array>;
     contentType: string | null;
@@ -72,10 +80,11 @@ export function localDriver(): LocalStorage {
   return local;
 }
 
-/** The driver env.STORAGE_DRIVER names; R2 says so at call time until P23 builds it. */
+let r2: ObjectStorage | undefined;
+
+/** The driver env.STORAGE_DRIVER names: one R2 client per process, or the local driver. */
 export function storage(): ObjectStorage {
-  if (env.STORAGE_DRIVER === "r2") {
-    throw new Error("STORAGE_DRIVER=r2 arrives in P23");
-  }
-  return localDriver();
+  if (env.STORAGE_DRIVER === "local") return localDriver();
+  r2 ??= createR2Storage(r2Config());
+  return r2;
 }

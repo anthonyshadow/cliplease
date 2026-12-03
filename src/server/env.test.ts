@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parseEnv as parseEnvFile } from "node:util";
 import { describe, expect, it } from "vitest";
+import { R2_TEST_ENV } from "../../tests/helpers/r2-env";
 import {
   APP_ENVS,
   ENV_KEYS,
@@ -10,6 +11,8 @@ import {
   MOCK_SOCIAL_SCENARIOS,
   ownerEmail,
   parseEnv,
+  R2_KEYS,
+  r2Config,
 } from "./env";
 
 // Fake values for these tests only: never real secrets.
@@ -40,6 +43,7 @@ const deployed = {
   ENABLED_SOCIAL_PROVIDERS: "youtube",
   PAYMENTS_DRIVER: "stripe",
   STORAGE_DRIVER: "r2",
+  ...R2_TEST_ENV,
   RESEND_API_KEY: "re_test_resend_key_value",
 };
 
@@ -236,6 +240,63 @@ describe("dev-only driver guards (07 D51)", () => {
 
   it("isDevAppEnv is true only for development and test", () => {
     expect(APP_ENVS.filter(isDevAppEnv)).toEqual(["development", "test"]);
+  });
+});
+
+describe("STORAGE_DRIVER=r2 (P23, 02 §10)", () => {
+  // Every APP_ENV accepts r2 with the four values: the deployable-config test above parses `deployed` in each.
+  it("builds the driver's config from the four R2_* values", () => {
+    expect(r2Config(parseEnv(deployed))).toEqual({
+      endpoint: `https://${R2_TEST_ENV.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      accessKeyId: R2_TEST_ENV.R2_ACCESS_KEY_ID,
+      secretAccessKey: R2_TEST_ENV.R2_SECRET_ACCESS_KEY,
+      bucket: R2_TEST_ENV.R2_BUCKET,
+    });
+  });
+
+  // Development and production: the check runs before the dev-env early return.
+  it.each(
+    (["development", "production"] as const).flatMap((appEnv) =>
+      R2_KEYS.map((key) => ({ appEnv, key })),
+    ),
+  )(
+    "refuses r2 in $appEnv without $key, naming it and no value",
+    ({ appEnv, key }) => {
+      const message = failure({
+        ...deployed,
+        APP_ENV: appEnv,
+        [key]: undefined,
+      });
+      expect(message).toContain(
+        `${key}: is required when STORAGE_DRIVER is r2`,
+      );
+      expect(message).not.toContain(R2_TEST_ENV.R2_SECRET_ACCESS_KEY);
+    },
+  );
+
+  it.each([
+    "0123456789ABCDEF0123456789ABCDEF",
+    "0123456789abcdef0123456789abcde",
+    "0123456789abcdef0123456789abcdef0",
+    "0123456789abcdef0123456789abcdeg",
+  ])("refuses R2_ACCOUNT_ID=%s without echoing it", (value) => {
+    const message = failure({ ...deployed, R2_ACCOUNT_ID: value });
+    expect(message).toContain(
+      "R2_ACCOUNT_ID: must be 32 lowercase hex characters",
+    );
+    expect(message).not.toContain(value);
+  });
+
+  it("asks nothing of the R2_* values with the local driver; r2Config then refuses", () => {
+    const e = parseEnv(baseline);
+    expect(e.STORAGE_DRIVER).toBe("local");
+    expect(e.R2_ACCOUNT_ID).toBeUndefined();
+    expect(() => r2Config(e)).toThrow("needs the four R2_* values");
+  });
+
+  it("reads the loaded env by default (.env.test: local, no R2 value)", () => {
+    expect(env.STORAGE_DRIVER).toBe("local");
+    expect(R2_KEYS.filter((key) => env[key] !== undefined)).toEqual([]);
   });
 });
 

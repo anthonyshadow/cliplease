@@ -22,14 +22,18 @@ const PRIVATE = "private, no-store";
  * read (a stale session cookie would otherwise be cleared on a cached response). Otherwise the signed-in owner or an
  * admin gets it private and never cached; everyone else gets the same empty 404 (a bad id, no poster, a draft, someone
  * else's video). `?v=` is only a cache-buster. A failed database or session read is logged and answers the same 404,
- * not Next's 500 with the whole error printed.
+ * not Next's 500 with the whole error printed. `head`: the same answer with no body, from the stored object's details
+ * (HeadObject on R2), so no download is opened (P23).
  */
 export async function posterResponse(
   videoId: string,
-  platforms: readonly SocialProviderId[] = enabledPlatforms(),
+  {
+    head = false,
+    platforms = enabledPlatforms(),
+  }: { head?: boolean; platforms?: readonly SocialProviderId[] } = {},
 ): Promise<Response> {
   try {
-    return await posterFor(videoId, platforms);
+    return await posterFor(videoId, platforms, head);
   } catch (error) {
     logEvent("error", "posters.lookup_failed", {
       videoId,
@@ -42,6 +46,7 @@ export async function posterResponse(
 async function posterFor(
   videoId: string,
   platforms: readonly SocialProviderId[],
+  head: boolean,
 ): Promise<Response> {
   if (!isUuid(videoId)) return notFoundNoStore();
   const [row] = await db
@@ -58,23 +63,28 @@ async function posterFor(
     return notFoundNoStore();
   }
   if (isPubliclyAvailable(row, platforms)) {
-    return posterBody(videoId, row.key, PUBLIC);
+    return posterBody(videoId, row.key, PUBLIC, head);
   }
   const user = await getSessionUser();
   if (!user || (user.role !== "admin" && row.ownerUserId !== user.id)) {
     return notFoundNoStore();
   }
-  return posterBody(videoId, row.key, PRIVATE);
+  return posterBody(videoId, row.key, PRIVATE, head);
 }
 
-/** The stored JPEG with `cacheControl`; a missing or unreadable object is the same 404. */
+/** The stored JPEG with `cacheControl` (no body for `head`); a missing or unreadable object is the same 404. */
 async function posterBody(
   videoId: string,
   key: string,
   cacheControl: string,
+  head: boolean,
 ): Promise<Response> {
   try {
-    const object = await storage().getStream(key);
+    const object = head
+      ? await storage()
+          .head(key)
+          .then((found) => found && { ...found, body: null })
+      : await storage().getStream(key);
     if (!object) return notFoundNoStore();
     return new Response(object.body, {
       headers: {

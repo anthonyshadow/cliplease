@@ -8,7 +8,10 @@ export class MultipartError extends Error {
   }
 }
 
-/** A key or upload id the local driver refuses before touching the disk (path traversal, a stray character). */
+/**
+ * A key, upload id or folder prefix a driver refuses before any I/O: the local driver's path traversal or stray
+ * character; any driver's list prefix without its trailing `/`.
+ */
 export class StorageKeyError extends Error {
   constructor() {
     super("invalid storage key");
