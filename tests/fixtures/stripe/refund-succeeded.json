@@ -1,0 +1,28 @@
+{
+  "id": "re_FIXTURE",
+  "object": "refund",
+  "amount": 1200,
+  "application": null,
+  "balance_transaction": "txn_FIXTURE",
+  "charge": "ch_FIXTURE",
+  "created": 1796320405,
+  "currency": "cad",
+  "customer": null,
+  "customer_account": null,
+  "destination_details": {
+    "card": {
+      "reference_status": "pending",
+      "reference_type": "acquirer_reference_number",
+      "type": "refund"
+    },
+    "type": "card"
+  },
+  "metadata": {},
+  "payment_intent": "pi_FIXTURE",
+  "payment_method": "pm_FIXTURE",
+  "reason": null,
+  "receipt_number": null,
+  "source_transfer_reversal": null,
+  "status": "succeeded",
+  "transfer_reversal": null
+}

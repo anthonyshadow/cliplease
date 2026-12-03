@@ -78,6 +78,7 @@ export async function bareCreator() {
 
 export type SignedInCreator = {
   session: string;
+  email: string;
   userId: string;
   creatorId: string;
   actor: Actor;
@@ -92,5 +93,5 @@ export async function signedInCreator(): Promise<SignedInCreator> {
   const creator = await insertCreator({ userId: owner.id });
   mockNextHeaders(session);
   const ids = { userId: owner.id, creatorId: creator.id };
-  return { session, ...ids, actor: creatorActor(ids) };
+  return { session, email, ...ids, actor: creatorActor(ids) };
 }

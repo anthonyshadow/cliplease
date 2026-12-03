@@ -117,11 +117,16 @@ const shape = {
   ENABLED_CURRENCIES: commaList(CURRENCIES)
     .default(["cad"])
     .transform((list) => CURRENCIES.filter((c) => list.includes(c))),
+  // The CAD platform account (07 D95): test keys only (AGENTS.md §5), never logged. P25 makes the webhook secret required.
   STRIPE_SECRET_KEY_CAD: z
     .string()
     .regex(/^(sk|rk)_test_/, {
       error: "must be a test key (sk_test_ or rk_test_)",
     })
+    .optional(),
+  STRIPE_WEBHOOK_SECRET_CAD: z
+    .string()
+    .regex(/^whsec_/, { error: "must be a webhook signing secret (whsec_)" })
     .optional(),
   STORAGE_DRIVER: z.enum(STORAGE_DRIVERS),
   // Cloudflare R2 (P23, 02 §10): all four with STORAGE_DRIVER=r2 (the superRefine below), never logged.
@@ -161,9 +166,36 @@ export const R2_KEYS = [
   "R2_BUCKET",
 ] as const satisfies readonly EnvKey[];
 
+/** Each currency's Stripe platform-account settings (07 D95). USD's arrive with its account in P34. */
+const STRIPE_KEYS = {
+  cad: {
+    secretKey: "STRIPE_SECRET_KEY_CAD",
+    webhookSecret: "STRIPE_WEBHOOK_SECRET_CAD",
+  },
+} as const satisfies Partial<
+  Record<Currency, { secretKey: EnvKey; webhookSecret: EnvKey }>
+>;
+type StripeCurrency = keyof typeof STRIPE_KEYS;
+const hasStripeAccount = (c: Currency): c is StripeCurrency => c in STRIPE_KEYS;
+type StripeKeyName = (typeof STRIPE_KEYS)[StripeCurrency][
+  | "secretKey"
+  | "webhookSecret"];
+
 const schema = z.object(shape).superRefine((e, ctx) => {
   const issue = (key: EnvKey, message: string) =>
     ctx.addIssue({ code: "custom", path: [key], message });
+  if (e.PAYMENTS_DRIVER === "stripe") {
+    for (const currency of e.ENABLED_CURRENCIES) {
+      if (!hasStripeAccount(currency)) {
+        issue("ENABLED_CURRENCIES", `${currency} has no Stripe account yet`);
+      } else if (e[STRIPE_KEYS[currency].secretKey] === undefined) {
+        issue(
+          STRIPE_KEYS[currency].secretKey,
+          "is required when PAYMENTS_DRIVER is stripe",
+        );
+      }
+    }
+  }
   if (e.STORAGE_DRIVER === "r2") {
     for (const key of R2_KEYS) {
       if (e[key] === undefined) {
@@ -218,6 +250,26 @@ export function enabledCurrencies(
   e: Pick<Env, "ENABLED_CURRENCIES"> = env,
 ): Currency[] {
   return [...e.ENABLED_CURRENCIES];
+}
+
+/** The settings every Stripe platform account reads (07 D95), named once by STRIPE_KEYS. */
+export type StripeKeysEnv = Pick<Env, StripeKeyName>;
+
+/**
+ * The Stripe keys of `currency`'s platform account (07 D95). parseEnv requires the secret key for every enabled currency
+ * with the stripe driver; the webhook secret is '' until P25 requires it. Throws for a currency with no account (P34).
+ */
+export function stripeKeysFor(
+  currency: Currency,
+  e: StripeKeysEnv = env,
+): { secretKey: string; webhookSecret: string } {
+  if (!hasStripeAccount(currency)) {
+    throw new Error(`stripeKeysFor: ${currency} has no Stripe account yet`);
+  }
+  const names = STRIPE_KEYS[currency];
+  const secretKey = e[names.secretKey];
+  if (!secretKey) throw new Error(`stripeKeysFor: ${names.secretKey} is unset`);
+  return { secretKey, webhookSecret: e[names.webhookSecret] ?? "" };
 }
 
 /** The first ADMIN_EMAILS entry (the owner, 07 D88), or null when unset. */

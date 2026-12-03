@@ -13,6 +13,19 @@ export type CancelReason =
   | "hold_too_short"
   | "video_unavailable";
 
+/** A creator's connected account (07 D95): one per creator, whatever retries the creation. */
+export function connectAccountKey(creatorId: string): string {
+  return `connect-account:${creatorId}`;
+}
+
+/**
+ * One try at the negative-balance setting (07 D139; owner answer Q-259): a fresh `tryId` makes each try a new request,
+ * since Stripe replays a saved failure for 24 h under a repeated key. The SDK's own network retries reuse the try's key.
+ */
+export function balanceSettingsKey(accountId: string, tryId: string): string {
+  return `connect-balance-settings:${accountId}:${tryId}`;
+}
+
 /** The Checkout Session for a request: one per request, whatever retries the creation. */
 export function checkoutSessionKey(requestId: string): string {
   return `checkout-session:${requestId}`;

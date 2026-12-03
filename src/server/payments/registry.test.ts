@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OFFLINE_STRIPE_KEY } from "../../../tests/helpers/stripe-offline";
 import {
   CURRENCY_ACCOUNT_COUNTRY,
   CurrencyNotEnabledError,
@@ -39,12 +40,21 @@ describe("paymentsDriver registry (07 D95)", () => {
     }
   });
 
-  it("has no Stripe driver before P24", () => {
-    const registry = createPaymentsRegistry({
-      ...testEnv,
-      PAYMENTS_DRIVER: "stripe",
-    });
-    expect(() => registry("cad")).toThrow("Stripe driver arrives in P24");
+  it("builds the Stripe driver from the currency's key, in any APP_ENV (P24)", () => {
+    for (const APP_ENV of ["test", "production"] as const) {
+      const registry = createPaymentsRegistry({
+        ...testEnv,
+        APP_ENV,
+        PAYMENTS_DRIVER: "stripe",
+        STRIPE_SECRET_KEY_CAD: OFFLINE_STRIPE_KEY,
+      });
+      expect(registry("cad")).toMatchObject({
+        name: "stripe",
+        currency: "cad",
+      });
+      expect(registry("cad")).toBe(registry("cad"));
+      expect(() => registry("usd")).toThrow(CurrencyNotEnabledError);
+    }
   });
 
   it("uses the app's env: the fake CAD driver in test", () => {

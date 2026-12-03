@@ -1,0 +1,12 @@
+{
+  "id": "trr_FIXTURE",
+  "object": "transfer_reversal",
+  "amount": 1000,
+  "balance_transaction": "txn_FIXTURE",
+  "created": 1796320406,
+  "currency": "cad",
+  "destination_payment_refund": "pyr_FIXTURE",
+  "metadata": {},
+  "source_refund": null,
+  "transfer": "tr_FIXTURE"
+}

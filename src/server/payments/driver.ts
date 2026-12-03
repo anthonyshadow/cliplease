@@ -212,11 +212,7 @@ export interface PaymentsDriver {
     accountId: string,
     opts?: { returnTo?: string },
   ): Promise<string>;
-  fetchPayoutsStatus(accountId: string): Promise<{
-    status: PayoutsStatus;
-    payoutsActive: boolean;
-    needsInfo: boolean;
-  }>;
+  fetchPayoutsStatus(accountId: string): Promise<PayoutsReading>;
   createCheckout(
     i: CreateCheckoutInput,
   ): Promise<{ sessionId: string; url: string }>;
@@ -291,6 +287,35 @@ export interface PaymentsDriver {
 
 /**
  * Transfer error codes the creator can fix in their own Stripe account (02 §5.8): the cron retries a failed transfer only
- * for these (owner answer Q-148). Empty until P24's spike S5 lists them for the CAD account.
+ * for these (owner answer Q-148). P24's spike S5 on the CAD account: a transfer to an account whose stripe_transfers
+ * isn't active is refused with this code (invalid_request_error, HTTP 400); finishing onboarding fixes it.
  */
-export const CREATOR_FIXABLE_TRANSFER_CODES: readonly string[] = [];
+export const CREATOR_FIXABLE_TRANSFER_CODES: readonly string[] = [
+  "insufficient_capabilities_for_transfer",
+];
+
+/** A payout-status reading (02 §5.8): the status, whether payouts are on, and whether Stripe needs the creator now. */
+export type PayoutsReading = {
+  status: PayoutsStatus;
+  payoutsActive: boolean;
+  needsInfo: boolean;
+};
+
+/** The fake driver's connected accounts: `acct_fake_<creatorId>`. Stripe has never heard of them (P24 Ask 4). */
+export const FAKE_ACCOUNT_PREFIX = "acct_fake_";
+
+/** The connected-account country for each currency's platform account (07 D95). */
+export const CURRENCY_ACCOUNT_COUNTRY = {
+  cad: "CA",
+  usd: "US",
+} as const satisfies Record<Currency, "CA" | "US">;
+
+/**
+ * Where payout setup comes back to (02 §6.2; owner answer Q-94): `returnTo`, a path already checked with returnToUrl, or
+ * Settings, with `payouts=returned` added. Both drivers' onboarding links use it.
+ */
+export function onboardingReturnUrl(appUrl: string, returnTo?: string): string {
+  const back = new URL(returnTo ?? "/dashboard/settings", appUrl);
+  back.searchParams.set("payouts", "returned");
+  return back.toString();
+}

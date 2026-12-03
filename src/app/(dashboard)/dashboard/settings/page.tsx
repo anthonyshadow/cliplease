@@ -12,6 +12,7 @@ import { StatusPill } from "@/components/ui/status-pill";
 import { ToastOnMount } from "@/components/ui/toast";
 import { currencyLabel } from "@/lib/money/currency";
 import {
+  FAKE_ACCOUNT_ON_STRIPE_MESSAGE,
   PAYOUTS_ON_MESSAGE,
   payoutsSetupHref,
   payoutsSetupLabel,
@@ -104,6 +105,9 @@ export default async function SettingsPage({
       <Section title="Payouts" id="payouts">
         {payouts === "error" ? (
           <Banner tone="error">{GENERIC_ERROR_MESSAGE}</Banner>
+        ) : null}
+        {payouts === "test_account" ? (
+          <Banner tone="info">{FAKE_ACCOUNT_ON_STRIPE_MESSAGE}</Banner>
         ) : null}
         {status !== "active" ? (
           <StatusPill tone="awaiting" className="self-start">

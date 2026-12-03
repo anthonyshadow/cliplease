@@ -10,11 +10,13 @@ import {
 import type { Currency, MoneyMovementKind } from "@/lib/domain/values";
 import { DAY_MS } from "@/lib/time";
 import { isUuid } from "@/lib/validation/uuid";
-import type {
-  Authorization,
-  FoundTransfer,
-  PaymentsDriver,
-  PiStatus,
+import {
+  type Authorization,
+  FAKE_ACCOUNT_PREFIX,
+  type FoundTransfer,
+  onboardingReturnUrl,
+  type PaymentsDriver,
+  type PiStatus,
 } from "./driver";
 import { renewalPaymentOf, savedCardOf } from "./fake-card";
 import { transferGroupFor } from "./keys";
@@ -236,15 +238,13 @@ export function createFakeDriver({
     name: "fake",
     currency,
     async createConnectedAccount({ id }) {
-      return `acct_fake_${id}`;
+      return `${FAKE_ACCOUNT_PREFIX}${id}`;
     },
     async enableNegativeBalanceDebits() {
       return { ok: true };
     },
     async createOnboardingLink(_accountId, opts) {
-      const back = new URL(opts?.returnTo ?? "/dashboard/settings", appUrl);
-      back.searchParams.set("payouts", "returned");
-      return back.toString();
+      return onboardingReturnUrl(appUrl, opts?.returnTo);
     },
     async fetchPayoutsStatus() {
       return { status: "active", payoutsActive: true, needsInfo: false };

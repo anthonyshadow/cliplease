@@ -1,0 +1,40 @@
+{
+  "id": "tr_FIXTURE",
+  "object": "transfer",
+  "amount": 1000,
+  "amount_reversed": 1000,
+  "balance_transaction": "txn_FIXTURE",
+  "created": 1796320363,
+  "currency": "cad",
+  "description": null,
+  "destination": "acct_FIXTURE",
+  "destination_payment": "py_FIXTURE",
+  "livemode": false,
+  "metadata": {
+    "license_request_id": "spike-1"
+  },
+  "reversals": {
+    "object": "list",
+    "data": [
+      {
+        "id": "trr_FIXTURE",
+        "object": "transfer_reversal",
+        "amount": 1000,
+        "balance_transaction": "txn_FIXTURE2",
+        "created": 1796320406,
+        "currency": "cad",
+        "destination_payment_refund": "pyr_FIXTURE",
+        "metadata": {},
+        "source_refund": null,
+        "transfer": "tr_FIXTURE"
+      }
+    ],
+    "has_more": false,
+    "total_count": 1,
+    "url": "url_FIXTURE"
+  },
+  "reversed": true,
+  "source_transaction": "ch_FIXTURE",
+  "source_type": "card",
+  "transfer_group": "license-request:spike-1"
+}

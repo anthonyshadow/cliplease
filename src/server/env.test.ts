@@ -13,6 +13,7 @@ import {
   parseEnv,
   R2_KEYS,
   r2Config,
+  stripeKeysFor,
 } from "./env";
 
 // Fake values for these tests only: never real secrets.
@@ -42,6 +43,7 @@ const deployed = {
   BETTER_AUTH_URL: "https://cliplease.com",
   ENABLED_SOCIAL_PROVIDERS: "youtube",
   PAYMENTS_DRIVER: "stripe",
+  STRIPE_SECRET_KEY_CAD: "sk_test_deployed",
   STORAGE_DRIVER: "r2",
   ...R2_TEST_ENV,
   RESEND_API_KEY: "re_test_resend_key_value",
@@ -165,7 +167,7 @@ describe("parseEnv", () => {
   });
 });
 
-describe("STRIPE_SECRET_KEY_CAD (07 D51, D95)", () => {
+describe("the Stripe keys (07 D51, D95; P24)", () => {
   it.each(APP_ENVS)("accepts sk_test_ and rk_test_ in %s", (appEnv) => {
     for (const key of ["sk_test_abc123", "rk_test_abc123"]) {
       const e = parseEnv({
@@ -190,6 +192,70 @@ describe("STRIPE_SECRET_KEY_CAD (07 D51, D95)", () => {
       expect(message).toContain("STRIPE_SECRET_KEY_CAD");
       expect(message).not.toContain("SuperSecretLiveKey123");
     }
+  });
+
+  it.each(APP_ENVS)(
+    "needs STRIPE_SECRET_KEY_CAD with PAYMENTS_DRIVER=stripe in %s",
+    (appEnv) => {
+      const message = failure({
+        ...deployed,
+        APP_ENV: appEnv,
+        STRIPE_SECRET_KEY_CAD: undefined,
+      });
+      expect(message).toContain(
+        "STRIPE_SECRET_KEY_CAD: is required when PAYMENTS_DRIVER is stripe",
+      );
+    },
+  );
+
+  it("needs a key only for the enabled currencies, and has no USD account yet (P34)", () => {
+    expect(
+      parseEnv({ ...deployed, ENABLED_CURRENCIES: "cad" }).PAYMENTS_DRIVER,
+    ).toBe("stripe");
+    expect(failure({ ...deployed, ENABLED_CURRENCIES: "cad,usd" })).toContain(
+      "ENABLED_CURRENCIES: usd has no Stripe account yet",
+    );
+    // The fake driver needs no Stripe value.
+    expect(
+      parseEnv({ ...baseline, ENABLED_CURRENCIES: "cad,usd" }).PAYMENTS_DRIVER,
+    ).toBe("fake");
+  });
+
+  it("takes a whsec_ webhook secret and refuses anything else without echoing it", () => {
+    const secret = "whsec_offline";
+    expect(
+      parseEnv({ ...deployed, STRIPE_WEBHOOK_SECRET_CAD: secret })
+        .STRIPE_WEBHOOK_SECRET_CAD,
+    ).toBe(secret);
+    const message = failure({
+      ...deployed,
+      STRIPE_WEBHOOK_SECRET_CAD: "sk_test_NotAWebhookSecret",
+    });
+    expect(message).toContain("STRIPE_WEBHOOK_SECRET_CAD");
+    expect(message).not.toContain("NotAWebhookSecret");
+  });
+
+  it("stripeKeysFor gives the CAD account's keys, the webhook secret '' until set", () => {
+    const e = parseEnv(deployed);
+    expect(stripeKeysFor("cad", e)).toEqual({
+      secretKey: "sk_test_deployed",
+      webhookSecret: "",
+    });
+    expect(
+      stripeKeysFor(
+        "cad",
+        parseEnv({ ...deployed, STRIPE_WEBHOOK_SECRET_CAD: "whsec_offline" }),
+      ),
+    ).toEqual({
+      secretKey: "sk_test_deployed",
+      webhookSecret: "whsec_offline",
+    });
+    expect(() => stripeKeysFor("usd", e)).toThrow(
+      "usd has no Stripe account yet",
+    );
+    expect(() => stripeKeysFor("cad", parseEnv(baseline))).toThrow(
+      "STRIPE_SECRET_KEY_CAD is unset",
+    );
   });
 });
 

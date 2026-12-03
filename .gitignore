@@ -49,3 +49,6 @@ blob-report/
 playwright/.cache/
 tests/e2e/.auth/
 .claude/settings.local.json
+
+# P24 spike scratch scripts (Stripe test mode; findings live in PROGRESS.md)
+scratch/

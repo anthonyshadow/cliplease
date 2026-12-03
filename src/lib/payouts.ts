@@ -10,6 +10,10 @@ export const PAYOUTS_STATUS_LABEL = {
   unsupported: "Payouts unavailable",
 } as const satisfies Record<PayoutsStatus, string>;
 
+/** Payout setup refused for a creator onboarded with the fake driver once the stripe driver is on (P24 Ask 4). */
+export const FAKE_ACCOUNT_ON_STRIPE_MESSAGE =
+  "This account was set up with test payouts. Use a new creator to try Stripe.";
+
 /** Back from payout setup, or Check again, with payouts on (05 §6.11 States, proposed copy). */
 export const PAYOUTS_ON_MESSAGE = "Payouts are on.";
 

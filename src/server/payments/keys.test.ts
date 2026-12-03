@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  balanceSettingsKey,
   cancelKey,
   captureKey,
   checkoutExpireKey,
   checkoutSessionKey,
+  connectAccountKey,
   pmDetachKey,
   refundKey,
   renewalChargeKey,
@@ -23,6 +25,16 @@ describe("payment keys (07 §2.4, D74)", () => {
     expect(cancelKey(ID, "decline", 2)).toBe(`pi-cancel:${ID}:decline:2`);
     expect(cancelKey(ID, "expire", 0)).toBe(`pi-cancel:${ID}:expire:0`);
     expect(transferGroupFor(ID)).toBe(`license-request:${ID}`);
+  });
+
+  it("keys a creator's connected account once, and each negative-balance try anew (07 D95, D139; Q-259)", () => {
+    expect(connectAccountKey(ID)).toBe(`connect-account:${ID}`);
+    expect(balanceSettingsKey("acct_X", "t1")).toBe(
+      "connect-balance-settings:acct_X:t1",
+    );
+    expect(balanceSettingsKey("acct_X", "t2")).not.toBe(
+      balanceSettingsKey("acct_X", "t1"),
+    );
   });
 
   it("keys a creator transfer by its money_movement claim's attempt (07 D75)", () => {

@@ -1,0 +1,171 @@
+{
+  "id": "acct_FIXTURE",
+  "object": "v2.core.account",
+  "applied_configurations": ["recipient"],
+  "closed": false,
+  "configuration": {
+    "customer": null,
+    "merchant": null,
+    "recipient": {
+      "applied": true,
+      "capabilities": {
+        "stripe_balance": {
+          "payouts": {
+            "status": "active",
+            "status_details": []
+          },
+          "stripe_transfers": {
+            "status": "active",
+            "status_details": []
+          }
+        }
+      }
+    }
+  },
+  "contact_email": "creator@example.com",
+  "contact_phone": null,
+  "created": "2026-12-03T17:26:13.000Z",
+  "dashboard": "express",
+  "identity": {
+    "attestations": {
+      "directorship_declaration": null,
+      "ownership_declaration": null,
+      "persons_provided": null,
+      "representative_declaration": null,
+      "terms_of_service": {
+        "account": {
+          "date": "2026-12-03T17:37:45.000Z",
+          "ip": null,
+          "user_agent": null
+        }
+      }
+    },
+    "business_details": {
+      "additional_addresses": [],
+      "address": {
+        "city": "Toronto",
+        "country": "CA",
+        "line1": "address_full_match",
+        "line2": null,
+        "postal_code": "M5V 2T6",
+        "state": "ON",
+        "town": null
+      },
+      "annual_revenue": null,
+      "documents": {
+        "bank_account_ownership_verification": null,
+        "company_license": null,
+        "company_memorandum_of_association": null,
+        "company_ministerial_decree": null,
+        "company_registration_verification": null,
+        "company_tax_id_verification": null,
+        "primary_verification": null,
+        "proof_of_address": null,
+        "proof_of_registration": null,
+        "proof_of_ultimate_beneficial_ownership": null
+      },
+      "estimated_worker_count": null,
+      "id_numbers": [],
+      "monthly_estimated_revenue": null,
+      "phone": "+10000000000",
+      "registered_name": null,
+      "registration_date": null,
+      "script_addresses": null,
+      "script_names": null,
+      "structure": null
+    },
+    "country": "CA",
+    "entity_type": "individual",
+    "individual": {
+      "id": "person_test_61Vs1rFIgUNvcAFlsA6Vs1j8RyA8Q5PSDAisA8CkC2JM",
+      "object": "v2.core.account_person",
+      "account": "acct_FIXTURE",
+      "additional_addresses": [],
+      "additional_names": null,
+      "additional_terms_of_service": null,
+      "address": {
+        "city": "Toronto",
+        "country": "CA",
+        "line1": "address_full_match",
+        "line2": null,
+        "postal_code": "M5V 2T6",
+        "state": "ON",
+        "town": null
+      },
+      "created": "2026-12-03T17:34:34.000Z",
+      "date_of_birth": null,
+      "documents": {
+        "company_authorization": null,
+        "passport": null,
+        "primary_verification": null,
+        "secondary_verification": null,
+        "visa": null
+      },
+      "email": "creator@example.com",
+      "given_name": "Spike",
+      "id_numbers": [],
+      "legal_gender": null,
+      "metadata": {},
+      "nationalities": [],
+      "phone": "+10000000000",
+      "political_exposure": null,
+      "relationship": {
+        "authorizer": false,
+        "director": false,
+        "executive": false,
+        "legal_guardian": false,
+        "owner": false,
+        "percent_ownership": null,
+        "representative": true,
+        "title": "Video creator"
+      },
+      "script_addresses": {
+        "kana": {
+          "city": null,
+          "country": null,
+          "line1": null,
+          "line2": null,
+          "postal_code": null,
+          "state": null,
+          "town": null
+        },
+        "kanji": {
+          "city": null,
+          "country": null,
+          "line1": null,
+          "line2": null,
+          "postal_code": null,
+          "state": null,
+          "town": null
+        }
+      },
+      "script_names": null,
+      "surname": "Creator",
+      "updated": "2026-12-03T17:37:57.000Z"
+    }
+  },
+  "defaults": {
+    "currency": "cad",
+    "locales": [],
+    "profile": {
+      "business_url": "https://accessible.stripe.com",
+      "doing_business_as": null,
+      "product_description": null
+    },
+    "responsibilities": {
+      "fees_collector": "application",
+      "losses_collector": "application",
+      "requirements_collector": "stripe"
+    }
+  },
+  "display_name": "Spike ca",
+  "future_requirements": null,
+  "metadata": {
+    "creator_profile_id": "spike-ca"
+  },
+  "requirements": {
+    "entries": [],
+    "summary": null
+  },
+  "livemode": false
+}
