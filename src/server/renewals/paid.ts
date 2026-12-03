@@ -1,8 +1,7 @@
 import "server-only";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db, type Tx } from "@/db/client";
 import {
-  auditEvent,
   license,
   licenseRequest,
   renewalPlan,
@@ -12,7 +11,7 @@ import type { Currency } from "@/lib/domain/values";
 import { formatPostDate } from "@/lib/format";
 import { heldByChain } from "@/lib/licensing/availability";
 import { PAYMENT_MISMATCH_CODE } from "@/lib/renewals/charge-rules";
-import { writeAudit } from "../audit";
+import { writeAudit, writeAuditOncePerPayment } from "../audit";
 import type { Actor } from "../auth/actor";
 import { queueEmail } from "../email/send";
 import { renewalSucceededSubject } from "../email/subjects";
@@ -244,29 +243,12 @@ async function flagOnce(
   action: "renewal.duplicate_payment" | "renewal.money_moved_late",
   data: Record<string, unknown>,
 ): Promise<void> {
-  const [seen] = await db
-    .select({ id: auditEvent.id })
-    .from(auditEvent)
-    .where(
-      and(
-        eq(auditEvent.entityId, row.id),
-        eq(auditEvent.action, action),
-        sql`${auditEvent.data}->>'paymentIntentId' = ${pi.paymentIntentId}`,
-      ),
-    )
-    .limit(1);
-  if (seen) return;
-  await writeAudit(db, a, {
-    action,
-    entityType: "license_request",
-    entityId: row.id,
-    data: {
-      ...data,
-      paymentIntentId: pi.paymentIntentId,
-      amountCents: pi.amountCents,
-      currency: pi.currency,
-    },
-  });
+  await writeAuditOncePerPayment(
+    db,
+    a,
+    { action, entityType: "license_request", entityId: row.id, data },
+    pi,
+  );
 }
 
 /** T16's transaction; null when the row no longer waits under the fence, `taken` when someone else holds the video. */

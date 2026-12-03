@@ -116,7 +116,7 @@ type RightsAnswers = Parameters<typeof answerRights>[1];
  * sample.mp4 → Where posted with the locked source row and the same-video tick → Rights, four answers → Review →
  * Publish) and stays on the success view. Returns the video's id, the link to share and its slug.
  */
-async function publishPost(
+export async function publishPost(
   page: Page,
   postId: string,
   rights: RightsAnswers,

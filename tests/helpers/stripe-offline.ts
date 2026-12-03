@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import Stripe from "stripe";
+import type { CreateCheckoutInput } from "../../src/server/payments/driver";
 import {
   createStripeClient,
   createStripeDriver,
@@ -23,8 +24,9 @@ export type StripeAnswer = {
   headers?: Record<string, string>;
 };
 
-/** The fake key the offline client signs with: short of the real-key pattern the Verify grep looks for. */
+/** The fake keys the offline client signs with: short of the real-key pattern the Verify grep looks for. */
 export const OFFLINE_STRIPE_KEY = "sk_test_offline";
+export const OFFLINE_WEBHOOK_SECRET = "whsec_offline";
 
 export function offlineStripe(
   answer: (request: SeenStripeRequest) => StripeAnswer,
@@ -59,23 +61,82 @@ export function offlineStripeDriver(
 ) {
   const { client, seen } = offlineStripe(answer);
   return {
-    driver: createStripeDriver({ client, currency: "cad", appUrl }),
+    driver: createStripeDriver({
+      client,
+      currency: "cad",
+      appUrl,
+      webhookSecret: OFFLINE_WEBHOOK_SECRET,
+    }),
     seen,
   };
 }
 
-/** A Stripe error body; `stripe-should-retry: false` keeps the SDK from retrying a 5xx or a 429 in a test. */
+/** A Stripe error body (plus `extra` fields such as the PaymentIntent); `stripe-should-retry: false` keeps the SDK from retrying. */
 export function stripeError(
   status: number,
   type: string,
   code?: string,
+  extra: Record<string, unknown> = {},
 ): StripeAnswer {
   return {
     status,
-    json: { error: { type, code, message: `offline ${type}` } },
+    json: { error: { type, code, message: `offline ${type}`, ...extra } },
     headers: { "stripe-should-retry": "false" },
   };
 }
+
+/** A deep copy of a fixture with each of `edits`' values at its path (e.g. `latest_charge.outcome.risk_level`). */
+export function withValues(
+  fixture: Record<string, unknown>,
+  edits: Record<string, unknown>,
+): Record<string, unknown> {
+  const copy: Record<string, unknown> = structuredClone(fixture);
+  for (const [path, value] of Object.entries(edits)) {
+    const keys = path.split(".");
+    const last = keys.pop() ?? "";
+    let node: unknown = copy;
+    for (const key of keys) node = Reflect.get(objectAt(node, key, path), key);
+    Reflect.set(objectAt(node, last, path), last, value);
+  }
+  return copy;
+}
+
+/** `node` as an object `key` is read from or set on, or a throw naming `path`. */
+function objectAt(node: unknown, key: string, path: string): object {
+  if (typeof node !== "object" || node === null) {
+    throw new Error(`withValues: no object for ${key} in ${path}`);
+  }
+  return node;
+}
+
+let signer: Stripe | undefined;
+
+/** `payload`'s Stripe-Signature header, signed now with `secret` (07 D107: the async helper only). */
+export function signWebhook(
+  payload: string,
+  secret = OFFLINE_WEBHOOK_SECRET,
+): Promise<string> {
+  signer ??= offlineStripe(() => ({ json: {} })).client;
+  return signer.webhooks.generateTestHeaderStringAsync({ payload, secret });
+}
+
+/** A license checkout's input: J4.7's CA$1,575.00 license and CA$157.50 fee for request `requestId`, with `over`. */
+export const checkoutInput = (
+  requestId: string,
+  over: Partial<CreateCheckoutInput> = {},
+): CreateCheckoutInput => ({
+  currency: "cad",
+  requestId,
+  buyerToken: "tok_AbC-123_xyz",
+  buyerEmail: "buyer@example.com",
+  licensePriceCents: 157_500,
+  platformFeeCents: 15_750,
+  licenseLabel: "First snow · Paid social ads · 1 year · Worldwide",
+  checkoutExpiresAt: new Date("2026-12-03T20:00:00Z"),
+  saveCardForRenewal: false,
+  renewalConsentLine: null,
+  ...over,
+});
 
 /** A scrubbed spike object from tests/fixtures/stripe (P24). */
 export function stripeFixture(name: string): Record<string, unknown> {

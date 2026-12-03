@@ -47,7 +47,7 @@ import type { ScriptedPayments } from "../helpers/scripted-payments";
 import { cancels, installScriptedPayments } from "../helpers/scripted-suite";
 
 // Authorization through the event path (P16b; 02 §8.1, §8.3; 03 T2, T3, T11–T13; 07 D24, D27, D28, D32, D35, D74,
-// D81, D95, D96; owner answers Q-119 a, Q-122 a, Q-123 a): the fake checkout's events and Stripe's, deduplicated in
+// D81, D95, D96; owner answers Q-119 a, Q-122 a, Q-266): the fake checkout's events and Stripe's, deduplicated in
 // stripe_event, through markAuthorized's asserts, the video and the hold's length, with every abandoned hold canceled
 // after its commit, once. The payments driver is the scripted double: the fake's answers unless a test scripts others.
 
@@ -678,27 +678,52 @@ describe("events that change nothing (02 §8.1; 03 T12)", () => {
     expect(scripted.log).toEqual([]);
   });
 
-  it.each(["checkout.session.completed", "payment_intent.succeeded"] as const)(
-    "only records a PaymentIntent already charged during checkout, from %s (owner answer Q-123 a)",
-    async (type) => {
+  it.each([
+    ["a held PaymentIntent captured by hand", {}, []],
+    [
+      "an automatic-capture PaymentIntent",
+      { captureMethod: "automatic" },
+      ["captureMethod"],
+    ],
+  ] as const)(
+    "flags %s already charged during checkout once and changes nothing (owner answer Q-266)",
+    async (_, overrides, fields) => {
       const { row } = await pendingRequest();
-      scripted.script({ getAuthorization: { status: "succeeded" } });
-      const event =
-        type === "payment_intent.succeeded"
-          ? piEvent(type, row.id)
-          : completed(row);
-      expect(await onWebhookEvent(event, "cad")).toBe("processed");
-      expect((await requestRow(row.id)).status).toBe("checkout_pending");
-      expect(await auditsOf(row.id, "license_request.ignored_event")).toEqual([
+      scripted.script({
+        getAuthorization: { status: "succeeded", ...overrides },
+      });
+      // Both events find the charge, then a redelivery of the second: one flag.
+      const succeeded = piEvent("payment_intent.succeeded", row.id);
+      expect(await onWebhookEvent(completed(row), "cad")).toBe("processed");
+      expect(await onWebhookEvent(succeeded, "cad")).toBe("processed");
+      expect(
+        await onWebhookEvent(
+          { ...succeeded, id: `evt_test_${randomUUID()}` },
+          "cad",
+        ),
+      ).toBe("processed");
+      expect(await requestRow(row.id)).toMatchObject({
+        status: "checkout_pending",
+        stripePaymentIntentId: null,
+      });
+      expect(
+        await auditsOf(row.id, "license_request.money_moved_late"),
+      ).toEqual([
         {
           data: {
-            from: "checkout_pending",
-            event: "authorized",
             piStatus: "succeeded",
+            status: "checkout_pending",
+            amountCents: row.amountTotalCents,
+            currency: "cad",
+            fields,
+            paymentIntentId: `pi_fake_${row.id}`,
           },
           actorType: "stripe",
         },
       ]);
+      expect(await auditsOf(row.id, "license_request.ignored_event")).toEqual(
+        [],
+      );
       expect(cancels()).toEqual([]);
     },
   );

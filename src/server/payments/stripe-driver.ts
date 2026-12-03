@@ -5,19 +5,32 @@ import { APP_NAME } from "@/lib/app-name";
 import type { Currency } from "@/lib/domain/values";
 import { payoutsSetupHref } from "@/lib/payouts";
 import { env, type StripeKeysEnv, stripeKeysFor } from "../env";
-import { errorName } from "../log";
 import {
   CURRENCY_ACCOUNT_COUNTRY,
   FAKE_ACCOUNT_PREFIX,
-  type MoneyCallFailure,
   onboardingReturnUrl,
   type PaymentsDriver,
   type PayoutsReading,
+  type StripeCallOutcome,
 } from "./driver";
-import { balanceSettingsKey, connectAccountKey } from "./keys";
+import {
+  balanceSettingsKey,
+  checkoutSessionKey,
+  connectAccountKey,
+  transferGroupFor,
+} from "./keys";
+import {
+  buildCheckoutSessionParams,
+  classifyStripeError,
+  mapPayoutsStatus,
+  toAuthorization,
+  toCheckoutReading,
+  toFoundTransfer,
+  toPaymentsEvent,
+} from "./stripe-mapping";
 
 // The Stripe driver (02 §5.8, 07 D74, D95, D139): one per currency's platform account, separate charges and transfers.
-// P24 builds the Connect half; Checkout, webhooks, capture and transfers are P25's, refunds P25b's, renewals P25c/P25d's.
+// P24 built the Connect half and P25 the license checkout; refunds are P25b's, renewals P25c/P25d's.
 
 /** Must equal Stripe.API_VERSION of the pinned stripe@23.0.0 (unit-tested). */
 export const STRIPE_API_VERSION = "2026-09-30.endive";
@@ -58,46 +71,6 @@ export function stripeClient(
   return client;
 }
 
-/**
- * A Stripe call's failure as a money-call outcome (07 D25): a lost connection or timeout, a rate limit or a 5xx may pass
- * on a retry (transient); any other Stripe error is Stripe's answer (permanent, its code, else its type).
- */
-export function stripeFailure(error: unknown): MoneyCallFailure {
-  if (!(error instanceof Stripe.errors.StripeError)) {
-    return { ok: false, kind: "transient", code: errorName(error) };
-  }
-  const transient =
-    error instanceof Stripe.errors.StripeConnectionError ||
-    error instanceof Stripe.errors.StripeRateLimitError ||
-    (error.statusCode ?? 0) >= 500;
-  return {
-    ok: false,
-    kind: transient ? "transient" : "permanent",
-    code: error.code ?? error.type,
-  };
-}
-
-/**
- * payouts_status from a v2 account (research stripe.md §4.4; gating is on stripe_transfers only). Spike S2: right after
- * hosted onboarding, while Stripe verifies, the capability is still `restricted` with nothing due: that window reads as
- * `pending` ("Stripe is checking your details"), so the status and needsInfo always agree.
- */
-function mapPayoutsStatus(account: Stripe.V2.Core.Account): PayoutsReading {
-  const balance =
-    account.configuration?.recipient?.capabilities?.stripe_balance;
-  const transfers = balance?.stripe_transfers?.status;
-  const deadline = account.requirements?.summary?.minimum_deadline?.status;
-  const needsInfo = deadline === "currently_due" || deadline === "past_due";
-  return {
-    status:
-      transfers === "restricted" && !needsInfo
-        ? "pending"
-        : (transfers ?? "not_started"),
-    payoutsActive: balance?.payouts?.status === "active",
-    needsInfo,
-  };
-}
-
 /** A fake-driver account (P24 Ask 4) as Stripe would never see it: unavailable, so no read or money call is tried. */
 const FAKE_ACCOUNT_READING: PayoutsReading = {
   status: "unsupported",
@@ -110,17 +83,33 @@ const arrivesIn = (what: string) => async (): Promise<never> => {
   throw new Error(`Stripe ${what}`);
 };
 
-/** The driver for `currency`'s platform account through `client` (stripeClient in the app, an offline one in tests). */
+/** Runs a Stripe write; its failure is the money-call outcome classifyStripeError makes of it. */
+async function outcome(
+  call: () => Promise<unknown>,
+): Promise<StripeCallOutcome> {
+  try {
+    await call();
+    return { ok: true };
+  } catch (error) {
+    return classifyStripeError(error);
+  }
+}
+
+/**
+ * The driver for `currency`'s platform account through `client` (stripeClient in the app, an offline one in tests).
+ * `webhookSecret` is that account's STRIPE_WEBHOOK_SECRET_<CURRENCY> (07 D96): another account's signature fails.
+ */
 export function createStripeDriver({
   client,
   currency,
   appUrl,
+  webhookSecret,
 }: {
   client: Stripe;
   currency: Currency;
   appUrl: string;
+  webhookSecret: string;
 }): PaymentsDriver {
-  const checkout = arrivesIn("checkout arrives in P25");
   const refunds = arrivesIn("refunds arrive in P25b");
   const renewals = arrivesIn("renewal charges arrive in P25c");
   const recovery = arrivesIn("renewal Checkout arrives in P25d");
@@ -158,18 +147,15 @@ export function createStripeDriver({
       return account.id;
     },
     async enableNegativeBalanceDebits(accountId) {
-      try {
-        await client.balanceSettings.update(
+      return outcome(() =>
+        client.balanceSettings.update(
           { payments: { debit_negative_balances: true } },
           {
             stripeAccount: accountId,
             idempotencyKey: balanceSettingsKey(accountId, randomUUID()),
           },
-        );
-        return { ok: true };
-      } catch (error) {
-        return stripeFailure(error);
-      }
+        ),
+      );
     },
     async createOnboardingLink(accountId, opts) {
       const link = await client.v2.core.accountLinks.create({
@@ -188,21 +174,109 @@ export function createStripeDriver({
       return link.url;
     },
     async fetchPayoutsStatus(accountId) {
-      if (accountId.startsWith(FAKE_ACCOUNT_PREFIX))
+      if (accountId.startsWith(FAKE_ACCOUNT_PREFIX)) {
         return FAKE_ACCOUNT_READING;
+      }
       const account = await client.v2.core.accounts.retrieve(accountId, {
         include: ["configuration.recipient", "requirements"],
       });
       return mapPayoutsStatus(account);
     },
-    createCheckout: checkout,
-    retrieveCheckout: checkout,
-    getAuthorization: checkout,
-    capture: checkout,
-    cancel: checkout,
-    createTransfer: checkout,
-    findTransfers: checkout,
-    parseWebhook: checkout,
+    async createCheckout(input) {
+      if (input.currency !== currency) {
+        throw new Error(
+          `stripe driver: a ${input.currency} checkout on the ${currency} account`,
+        );
+      }
+      // Saving the card for auto-renewal is P25c's (owner answer Q-265's note): never a checkout that silently doesn't.
+      if (input.saveCardForRenewal) {
+        throw new Error("Stripe checkout with auto-renewal arrives in P25c");
+      }
+      const session = await client.checkout.sessions.create(
+        buildCheckoutSessionParams(input, appUrl),
+        { idempotencyKey: checkoutSessionKey(input.requestId) },
+      );
+      if (!session.url) throw new Error("stripe driver: a session with no URL");
+      return { sessionId: session.id, url: session.url };
+    },
+    async retrieveCheckout(sessionId) {
+      return toCheckoutReading(
+        await client.checkout.sessions.retrieve(sessionId),
+      );
+    },
+    async getAuthorization(paymentIntentId) {
+      return toAuthorization(
+        await client.paymentIntents.retrieve(paymentIntentId, {
+          expand: ["latest_charge"],
+        }),
+      );
+    },
+    async capture(paymentIntentId, idempotencyKey) {
+      return outcome(() =>
+        client.paymentIntents.capture(paymentIntentId, {}, { idempotencyKey }),
+      );
+    },
+    async cancel(paymentIntentId, reason, idempotencyKey) {
+      try {
+        await client.paymentIntents.cancel(
+          paymentIntentId,
+          { cancellation_reason: reason },
+          { idempotencyKey },
+        );
+        return { ok: true };
+      } catch (error) {
+        // Already canceled is done (02 §5.8): Stripe's refusal carries the PaymentIntent it found.
+        if (
+          error instanceof Stripe.errors.StripeError &&
+          error.payment_intent?.status === "canceled"
+        ) {
+          return { ok: true };
+        }
+        return classifyStripeError(error);
+      }
+    },
+    async createTransfer({
+      requestId,
+      chargeId,
+      destinationAccountId,
+      amountCents,
+      idempotencyKey,
+    }) {
+      try {
+        // The source charge's own transfer group: Stripe refuses any other (spike S4).
+        const transfer = await client.transfers.create(
+          {
+            amount: amountCents,
+            currency,
+            destination: destinationAccountId,
+            source_transaction: chargeId,
+            transfer_group: transferGroupFor(requestId),
+            metadata: { license_request_id: requestId },
+          },
+          { idempotencyKey },
+        );
+        return { ok: true, transferId: transfer.id };
+      } catch (error) {
+        return classifyStripeError(error);
+      }
+    },
+    async findTransfers(requestId) {
+      const listed = await client.transfers.list({
+        transfer_group: transferGroupFor(requestId),
+        limit: 100,
+      });
+      return listed.data.map(toFoundTransfer);
+    },
+    async parseWebhook(rawBody, signature) {
+      // Async verification with the default tolerance, never 0 (07 D107); a bad or foreign signature rejects.
+      return toPaymentsEvent(
+        await client.webhooks.constructEventAsync(
+          rawBody,
+          signature,
+          webhookSecret,
+        ),
+      );
+    },
     refund: refunds,
     reverseTransfer: refunds,
     detachPaymentMethod: renewals,

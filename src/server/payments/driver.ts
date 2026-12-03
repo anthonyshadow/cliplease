@@ -56,6 +56,19 @@ export type Authorization = {
   card: SavedCard | null;
 };
 
+/** A Checkout session as retrieveCheckout reads it (02 §5.8). */
+export type CheckoutReading = {
+  sessionId: string;
+  requestId: string | null;
+  paymentIntentId: string | null;
+  amountTotalCents: number | null;
+  currency: string | null;
+  status: "open" | "complete" | "expired";
+  url: string | null;
+  /** When an open session expires (a renewal Checkout is reused only with ≥ 5 min left); P25d maps `expires_at`. */
+  expiresAt: Date | null;
+};
+
 /** One of a request's transfers as findTransfers lists it (02 §5.8). */
 export type FoundTransfer = {
   transferId: string;
@@ -216,17 +229,7 @@ export interface PaymentsDriver {
   createCheckout(
     i: CreateCheckoutInput,
   ): Promise<{ sessionId: string; url: string }>;
-  retrieveCheckout(sessionId: string): Promise<{
-    sessionId: string;
-    requestId: string | null;
-    paymentIntentId: string | null;
-    amountTotalCents: number | null;
-    currency: string | null;
-    status: "open" | "complete" | "expired";
-    url: string | null;
-    /** When an open session expires (a renewal Checkout is reused only with ≥ 5 min left); P25d maps `expires_at`. */
-    expiresAt: Date | null;
-  }>;
+  retrieveCheckout(sessionId: string): Promise<CheckoutReading>;
   getAuthorization(paymentIntentId: string): Promise<Authorization>;
   capture(
     paymentIntentId: string,
@@ -264,8 +267,8 @@ export interface PaymentsDriver {
     idempotencyKey: string,
   ): Promise<StripeCallOutcome>;
   /**
-   * Renewals (07 D120, D125): platform charges with automatic capture and no destination, fee or on_behalf_of. The
-   * off-session charge of a renewal row's locked amount, on the chain's Customer and saved card.
+   * Renewals (07 D120, D125): platform charges with automatic capture and no destination, fee or on-behalf-of
+   * account. The off-session charge of a renewal row's locked amount, on the chain's Customer and saved card.
    */
   chargeRenewal(i: ChargeRenewalInput): Promise<RenewalChargeResult>;
   /** The Customer's PaymentIntents for renewal row `requestId` (its metadata), never `search`. */

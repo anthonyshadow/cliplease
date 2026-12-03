@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { OFFLINE_STRIPE_KEY } from "../../../tests/helpers/stripe-offline";
+import {
+  OFFLINE_STRIPE_KEY,
+  OFFLINE_WEBHOOK_SECRET,
+} from "../../../tests/helpers/stripe-offline";
 import {
   CURRENCY_ACCOUNT_COUNTRY,
   CurrencyNotEnabledError,
@@ -47,6 +50,7 @@ describe("paymentsDriver registry (07 D95)", () => {
         APP_ENV,
         PAYMENTS_DRIVER: "stripe",
         STRIPE_SECRET_KEY_CAD: OFFLINE_STRIPE_KEY,
+        STRIPE_WEBHOOK_SECRET_CAD: OFFLINE_WEBHOOK_SECRET,
       });
       expect(registry("cad")).toMatchObject({
         name: "stripe",

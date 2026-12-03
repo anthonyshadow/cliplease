@@ -37,6 +37,9 @@ const DEMO_LAUNCH = DEMO_VIDEO
 
 export default defineConfig({
   testDir: "tests/e2e",
+  // Real-Stripe specs are tagged @stripe: local only, on their own config (P25; owner answer Q-264), `bun run
+  // test:e2e:stripe`.
+  grepInvert: /@stripe/,
   // The test-run lock: an overlapping test:int run stops at once instead of emptying the database mid-run.
   globalSetup: "./tests/e2e/global-setup.ts",
   // One server; the tests run in parallel because each one signs in its own address.

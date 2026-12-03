@@ -117,7 +117,7 @@ const shape = {
   ENABLED_CURRENCIES: commaList(CURRENCIES)
     .default(["cad"])
     .transform((list) => CURRENCIES.filter((c) => list.includes(c))),
-  // The CAD platform account (07 D95): test keys only (AGENTS.md §5), never logged. P25 makes the webhook secret required.
+  // The CAD platform account (07 D95, D96): test keys only (AGENTS.md §5), never logged; both required with the stripe driver.
   STRIPE_SECRET_KEY_CAD: z
     .string()
     .regex(/^(sk|rk)_test_/, {
@@ -188,11 +188,12 @@ const schema = z.object(shape).superRefine((e, ctx) => {
     for (const currency of e.ENABLED_CURRENCIES) {
       if (!hasStripeAccount(currency)) {
         issue("ENABLED_CURRENCIES", `${currency} has no Stripe account yet`);
-      } else if (e[STRIPE_KEYS[currency].secretKey] === undefined) {
-        issue(
-          STRIPE_KEYS[currency].secretKey,
-          "is required when PAYMENTS_DRIVER is stripe",
-        );
+      } else {
+        for (const key of Object.values(STRIPE_KEYS[currency])) {
+          if (e[key] === undefined) {
+            issue(key, "is required when PAYMENTS_DRIVER is stripe");
+          }
+        }
       }
     }
   }
@@ -256,8 +257,8 @@ export function enabledCurrencies(
 export type StripeKeysEnv = Pick<Env, StripeKeyName>;
 
 /**
- * The Stripe keys of `currency`'s platform account (07 D95). parseEnv requires the secret key for every enabled currency
- * with the stripe driver; the webhook secret is '' until P25 requires it. Throws for a currency with no account (P34).
+ * The Stripe keys of `currency`'s platform account (07 D95, D96). parseEnv requires both for every enabled currency with
+ * the stripe driver. Throws for a currency with no account (P34) or a key that is unset.
  */
 export function stripeKeysFor(
   currency: Currency,
@@ -268,8 +269,12 @@ export function stripeKeysFor(
   }
   const names = STRIPE_KEYS[currency];
   const secretKey = e[names.secretKey];
+  const webhookSecret = e[names.webhookSecret];
   if (!secretKey) throw new Error(`stripeKeysFor: ${names.secretKey} is unset`);
-  return { secretKey, webhookSecret: e[names.webhookSecret] ?? "" };
+  if (!webhookSecret) {
+    throw new Error(`stripeKeysFor: ${names.webhookSecret} is unset`);
+  }
+  return { secretKey, webhookSecret };
 }
 
 /** The first ADMIN_EMAILS entry (the owner, 07 D88), or null when unset. */

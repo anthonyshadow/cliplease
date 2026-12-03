@@ -6,6 +6,7 @@ import {
   env,
   isDevAppEnv,
   type StripeKeysEnv,
+  stripeKeysFor,
 } from "@/server/env";
 import type { PaymentsDriver } from "./driver";
 import { createFakeDriver } from "./fake-driver";
@@ -50,6 +51,7 @@ export function createPaymentsRegistry(
             client: stripeClient(currency, e),
             currency,
             appUrl: e.APP_URL,
+            webhookSecret: stripeKeysFor(currency, e).webhookSecret,
           })
         : createFakeDriver({ currency, appUrl: e.APP_URL });
     drivers.set(currency, driver);

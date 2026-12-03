@@ -1,21 +1,22 @@
 import Stripe from "stripe";
 import { describe, expect, it } from "vitest";
 import {
+  checkoutInput,
   OFFLINE_STRIPE_KEY,
+  OFFLINE_WEBHOOK_SECRET,
   offlineStripeDriver,
   type SeenStripeRequest,
   type StripeAnswer,
+  signWebhook,
   stripeError,
   stripeFixture,
   v2Account,
+  withValues,
 } from "../../../tests/helpers/stripe-offline";
-import {
-  STRIPE_API_VERSION,
-  stripeClient,
-  stripeFailure,
-} from "./stripe-driver";
+import { STRIPE_API_VERSION, stripeClient } from "./stripe-driver";
 
-// The Stripe driver's Connect half (P24; 02 §5.8, 07 D93, D95, D139) through a real client that never leaves the process.
+// The Stripe driver (P24's Connect half, P25's license checkout; 02 §5.8, 07 D74, D93, D95, D96, D107, D139) through a
+// real client that never leaves the process.
 
 const APP = "https://cliplease.test";
 const ACCT = "acct_FIXTURE";
@@ -39,10 +40,13 @@ describe("the client (07 D95)", () => {
   });
 
   it("is built from STRIPE_SECRET_KEY_CAD: one client per key", () => {
-    const keys = { STRIPE_SECRET_KEY_CAD: OFFLINE_STRIPE_KEY };
+    const keys = {
+      STRIPE_SECRET_KEY_CAD: OFFLINE_STRIPE_KEY,
+      STRIPE_WEBHOOK_SECRET_CAD: OFFLINE_WEBHOOK_SECRET,
+    };
     expect(stripeClient("cad", keys)).toBe(stripeClient("cad", keys));
     expect(
-      stripeClient("cad", { STRIPE_SECRET_KEY_CAD: "sk_test_other" }),
+      stripeClient("cad", { ...keys, STRIPE_SECRET_KEY_CAD: "sk_test_other" }),
     ).not.toBe(stripeClient("cad", keys));
   });
 });
@@ -265,49 +269,396 @@ describe("enableNegativeBalanceDebits (07 D139; owner answer Q-259)", () => {
   });
 });
 
-describe("stripeFailure", () => {
-  it("classifies a lost connection, a rate limit and a 5xx as transient, Stripe's other answers as permanent", () => {
-    const raw = { message: "offline" };
-    expect(
-      stripeFailure(new Stripe.errors.StripeConnectionError(raw)),
-    ).toMatchObject({ kind: "transient" });
-    expect(
-      stripeFailure(new Stripe.errors.StripeRateLimitError(raw)),
-    ).toMatchObject({ kind: "transient" });
-    expect(
-      stripeFailure(
-        new Stripe.errors.StripeAPIError({ ...raw, statusCode: 503 }),
-      ),
-    ).toMatchObject({ kind: "transient" });
-    expect(
-      stripeFailure(
-        new Stripe.errors.StripeInvalidRequestError({
-          ...raw,
-          statusCode: 400,
-          code: "charge_already_refunded",
-        }),
-      ),
-    ).toEqual({
-      ok: false,
-      kind: "permanent",
-      code: "charge_already_refunded",
+const ID = "6f4c8d7e-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
+const piFixture = () => stripeFixture("pi-requires-capture");
+const form = (r: SeenStripeRequest | undefined) => new URLSearchParams(r?.body);
+
+describe("createCheckout (02 §5.8; 07 D74, D95)", () => {
+  const input = (over: Parameters<typeof checkoutInput>[1] = {}) =>
+    checkoutInput(ID, over);
+
+  it("sends the built session once per request and returns Stripe's id and hosted URL", async () => {
+    const { driver, seen } = driverAnswering(() => ({
+      json: {
+        id: "cs_test_1",
+        object: "checkout.session",
+        url: "https://checkout.stripe.com/c/pay/cs_test_1",
+      },
+    }));
+    await expect(driver.createCheckout(input())).resolves.toEqual({
+      sessionId: "cs_test_1",
+      url: "https://checkout.stripe.com/c/pay/cs_test_1",
     });
-    expect(stripeFailure(new TypeError("boom"))).toEqual({
-      ok: false,
-      kind: "transient",
-      code: "TypeError",
+    expect(seen).toMatchObject([
+      { method: "POST", path: "/v1/checkout/sessions" },
+    ]);
+    expect(seen[0]?.headers.get("idempotency-key")).toBe(
+      `checkout-session:${ID}`,
+    );
+    const sent = form(seen[0]);
+    expect(sent.get("line_items[0][price_data][currency]")).toBe("cad");
+    expect(sent.get("line_items[1][price_data][currency]")).toBe("cad");
+    expect(sent.get("payment_intent_data[capture_method]")).toBe("manual");
+    expect(sent.get("success_url")).toContain(
+      "session_id={CHECKOUT_SESSION_ID}",
+    );
+  });
+
+  it("refuses another currency's checkout and an auto-renewal one before any request", async () => {
+    const { driver, seen } = driverAnswering(() => ({ json: {} }));
+    await expect(
+      driver.createCheckout(input({ currency: "usd" })),
+    ).rejects.toThrow("a usd checkout on the cad account");
+    await expect(
+      driver.createCheckout(
+        input({ saveCardForRenewal: true, renewalConsentLine: "Renews…" }),
+      ),
+    ).rejects.toThrow("auto-renewal arrives in P25c");
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("retrieveCheckout (02 §5.8, §8.3)", () => {
+  const session = (status: string) => ({
+    json: {
+      id: "cs_test_1",
+      object: "checkout.session",
+      status,
+      client_reference_id: ID,
+      payment_intent: status === "open" ? null : "pi_1",
+      amount_total: 173_250,
+      currency: "cad",
+      url:
+        status === "open"
+          ? "https://checkout.stripe.com/c/pay/cs_test_1"
+          : null,
+      expires_at: 1_796_925_000,
+    },
+  });
+
+  it("reads an open session with its URL and expiry, and a completed one with its PaymentIntent", async () => {
+    await expect(
+      driverAnswering(() => session("open")).driver.retrieveCheckout(
+        "cs_test_1",
+      ),
+    ).resolves.toEqual({
+      sessionId: "cs_test_1",
+      requestId: ID,
+      paymentIntentId: null,
+      amountTotalCents: 173_250,
+      currency: "cad",
+      status: "open",
+      url: "https://checkout.stripe.com/c/pay/cs_test_1",
+      expiresAt: new Date(1_796_925_000_000),
+    });
+    await expect(
+      driverAnswering(() => session("complete")).driver.retrieveCheckout(
+        "cs_test_1",
+      ),
+    ).resolves.toMatchObject({
+      status: "complete",
+      paymentIntentId: "pi_1",
+      url: null,
+      expiresAt: null,
     });
   });
 });
 
-describe("what later prompts build", () => {
-  it("throws until P25, P25b, P25c and P25d", async () => {
-    const { driver, seen } = driverAnswering(() => ({ json: {} }));
-    await expect(driver.getAuthorization("pi_1")).rejects.toThrow(
-      "Stripe checkout arrives in P25",
+describe("getAuthorization (07 D74, D76; spike S3)", () => {
+  const authorizationOf = async (pi: Record<string, unknown>) => {
+    const { driver, seen } = driverAnswering(() => ({ json: pi }));
+    const auth = await driver.getAuthorization("pi_FIXTURE");
+    expect(seen[0]?.query.get("expand[0]")).toBe("latest_charge");
+    return auth;
+  };
+
+  it("maps the spike's held PaymentIntent: CAD, the hold's deadline, Radar's level, a platform charge", async () => {
+    await expect(authorizationOf(piFixture())).resolves.toEqual({
+      paymentIntentId: "pi_FIXTURE",
+      status: "requires_capture",
+      amountCents: 1_200,
+      currency: "cad",
+      applicationFeeCents: null,
+      destination: null,
+      transferGroup: "license-request:spike-1",
+      onBehalfOf: null,
+      chargeId: "ch_FIXTURE",
+      riskLevel: "normal",
+      amountRefundedCents: 0,
+      refundId: null,
+      captureMethod: "manual",
+      metadataRequestId: "spike-1",
+      authorizedAt: new Date(1_796_320_193_000),
+      captureBefore: new Date(1_796_924_993_000),
+      requestId: "spike-1",
+      customerId: null,
+      paymentMethodId: "pm_FIXTURE",
+      setupFutureUsage: null,
+      card: null,
+    });
+  });
+
+  it("leaves a missing capture_before null (computeExpiresAt's fallback) and reads other Radar levels", async () => {
+    await expect(
+      authorizationOf(
+        withValues(piFixture(), {
+          "latest_charge.payment_method_details.card.capture_before": null,
+        }),
+      ),
+    ).resolves.toMatchObject({ captureBefore: null });
+    await expect(
+      authorizationOf(
+        withValues(piFixture(), {
+          "latest_charge.outcome.risk_level": "elevated",
+        }),
+      ),
+    ).resolves.toMatchObject({ riskLevel: "elevated" });
+    await expect(
+      authorizationOf(
+        withValues(piFixture(), { "latest_charge.outcome": null }),
+      ),
+    ).resolves.toMatchObject({ riskLevel: null });
+  });
+
+  it("refuses a status this code doesn't know instead of guessing", async () => {
+    await expect(
+      authorizationOf(withValues(piFixture(), { status: "requires_sorcery" })),
+    ).rejects.toThrow('unexpected status "requires_sorcery"');
+  });
+});
+
+describe("capture and cancel (07 D24, D30)", () => {
+  it("captures with the domain's key", async () => {
+    const { driver, seen } = driverAnswering(() => ({
+      json: { id: "pi_1", object: "payment_intent", status: "succeeded" },
+    }));
+    await expect(driver.capture("pi_1", `pi-capture:${ID}:1`)).resolves.toEqual(
+      { ok: true },
     );
-    await expect(driver.parseWebhook("", "")).rejects.toThrow("arrives in P25");
-    await expect(driver.findTransfers("r1")).rejects.toThrow("arrives in P25");
+    expect(seen).toMatchObject([
+      { method: "POST", path: "/v1/payment_intents/pi_1/capture" },
+    ]);
+    expect(seen[0]?.headers.get("idempotency-key")).toBe(`pi-capture:${ID}:1`);
+  });
+
+  it("answers a refused capture by its class", async () => {
+    const { driver } = driverAnswering(() =>
+      stripeError(400, "invalid_request_error", "charge_expired_for_capture"),
+    );
+    await expect(driver.capture("pi_1", "k")).resolves.toEqual({
+      ok: false,
+      kind: "permanent",
+      code: "charge_expired_for_capture",
+    });
+  });
+
+  it("cancels with Stripe's reason and the key, and calls an already canceled PaymentIntent done", async () => {
+    const { driver, seen } = driverAnswering(() => ({
+      json: { id: "pi_1", object: "payment_intent", status: "canceled" },
+    }));
+    await expect(
+      driver.cancel(
+        "pi_1",
+        "requested_by_customer",
+        `pi-cancel:${ID}:decline:1`,
+      ),
+    ).resolves.toEqual({ ok: true });
+    expect(form(seen[0]).get("cancellation_reason")).toBe(
+      "requested_by_customer",
+    );
+    expect(seen[0]?.headers.get("idempotency-key")).toBe(
+      `pi-cancel:${ID}:decline:1`,
+    );
+
+    // Stripe's refusal names the PaymentIntent's state: already canceled is done, captured is not.
+    const refusedAt = (status: string) =>
+      driverAnswering(() =>
+        stripeError(
+          400,
+          "invalid_request_error",
+          "payment_intent_unexpected_state",
+          { payment_intent: { id: "pi_1", object: "payment_intent", status } },
+        ),
+      ).driver.cancel("pi_1", "abandoned", "k");
+    await expect(refusedAt("canceled")).resolves.toEqual({ ok: true });
+    await expect(refusedAt("succeeded")).resolves.toEqual({
+      ok: false,
+      kind: "permanent",
+      code: "payment_intent_unexpected_state",
+    });
+  });
+});
+
+describe("transfers (07 D74, D75, D95)", () => {
+  const transfer = {
+    requestId: ID,
+    chargeId: "ch_1",
+    destinationAccountId: "acct_creator",
+    amountCents: 157_500,
+  };
+
+  it("sends exactly the license price in CAD from the charge, in its own group, with the domain's key", async () => {
+    const { driver, seen } = driverAnswering(() => ({
+      json: stripeFixture("transfer"),
+    }));
+    await expect(
+      driver.createTransfer({
+        ...transfer,
+        idempotencyKey: `transfer:${ID}:1`,
+      }),
+    ).resolves.toEqual({ ok: true, transferId: "tr_FIXTURE" });
+    expect(seen[0]?.path).toBe("/v1/transfers");
+    expect(Object.fromEntries(form(seen[0]))).toEqual({
+      amount: "157500",
+      currency: "cad",
+      destination: "acct_creator",
+      source_transaction: "ch_1",
+      transfer_group: `license-request:${ID}`,
+      "metadata[license_request_id]": ID,
+    });
+    expect(seen[0]?.headers.get("idempotency-key")).toBe(`transfer:${ID}:1`);
+  });
+
+  it("answers a creator who can't receive transfers yet with spike S5's permanent code", async () => {
+    const { driver } = driverAnswering(() =>
+      stripeError(
+        400,
+        "invalid_request_error",
+        "insufficient_capabilities_for_transfer",
+      ),
+    );
+    await expect(
+      driver.createTransfer({ ...transfer, idempotencyKey: "k" }),
+    ).resolves.toEqual({
+      ok: false,
+      kind: "permanent",
+      code: "insufficient_capabilities_for_transfer",
+    });
+  });
+
+  it("lists a request's transfers by its group", async () => {
+    const { driver, seen } = driverAnswering(() => ({
+      json: {
+        object: "list",
+        data: [stripeFixture("transfer")],
+        has_more: false,
+        url: "/v1/transfers",
+      },
+    }));
+    await expect(driver.findTransfers(ID)).resolves.toEqual([
+      {
+        transferId: "tr_FIXTURE",
+        amountCents: 1_000,
+        amountReversedCents: 0,
+        reversalId: null,
+        destinationAccountId: "acct_FIXTURE",
+      },
+    ]);
+    expect(seen[0]?.query.get("transfer_group")).toBe(`license-request:${ID}`);
+  });
+});
+
+describe("parseWebhook (02 §8.1; 07 D96, D107)", () => {
+  const event = (type: string, object: Record<string, unknown>) =>
+    JSON.stringify({
+      id: "evt_1",
+      object: "event",
+      type,
+      livemode: false,
+      created: 1,
+      data: { object },
+    });
+  const parse = async (payload: string, secret?: string) => {
+    const { driver } = driverAnswering(() => ({ json: {} }));
+    return driver.parseWebhook(payload, await signWebhook(payload, secret));
+  };
+  const metadata = { license_request_id: ID, app_url: APP };
+  /** What every parsed test-mode event carries: its id and livemode. */
+  const base = { id: "evt_1", livemode: false };
+
+  it("maps a completed session with its request, PaymentIntent and app", async () => {
+    await expect(
+      parse(
+        event("checkout.session.completed", {
+          id: "cs_1",
+          object: "checkout.session",
+          metadata,
+          client_reference_id: ID,
+          payment_intent: "pi_1",
+        }),
+      ),
+    ).resolves.toEqual({
+      ...base,
+      appUrl: APP,
+      type: "checkout.session.completed",
+      sessionId: "cs_1",
+      requestId: ID,
+      paymentIntentId: "pi_1",
+    });
+  });
+
+  it("takes an expired session's request from client_reference_id when its metadata has none", async () => {
+    await expect(
+      parse(
+        event("checkout.session.expired", {
+          id: "cs_1",
+          object: "checkout.session",
+          metadata: {},
+          client_reference_id: ID,
+        }),
+      ),
+    ).resolves.toEqual({
+      ...base,
+      appUrl: null,
+      type: "checkout.session.expired",
+      sessionId: "cs_1",
+      requestId: ID,
+    });
+  });
+
+  it.each([
+    "payment_intent.amount_capturable_updated",
+    "payment_intent.succeeded",
+    "payment_intent.canceled",
+    "payment_intent.payment_failed",
+  ])("maps %s by its PaymentIntent", async (type) => {
+    await expect(
+      parse(event(type, { id: "pi_1", object: "payment_intent", metadata })),
+    ).resolves.toEqual({
+      ...base,
+      appUrl: APP,
+      type,
+      paymentIntentId: "pi_1",
+      requestId: ID,
+    });
+  });
+
+  it("ignores any other event, transfers included (ADR-20)", async () => {
+    await expect(
+      parse(event("transfer.created", { id: "tr_1", object: "transfer" })),
+    ).resolves.toEqual({
+      ...base,
+      appUrl: null,
+      type: "ignored",
+      stripeType: "transfer.created",
+    });
+  });
+
+  it("rejects a bad signature and one made with another account's secret", async () => {
+    const { driver } = driverAnswering(() => ({ json: {} }));
+    const payload = event("payment_intent.succeeded", {
+      id: "pi_1",
+      object: "payment_intent",
+      metadata,
+    });
+    await expect(driver.parseWebhook(payload, "t=1,v1=bad")).rejects.toThrow();
+    await expect(parse(payload, "whsec_another_account")).rejects.toThrow();
+  });
+});
+
+describe("what later prompts build", () => {
+  it("throws until P25b, P25c and P25d", async () => {
+    const { driver, seen } = driverAnswering(() => ({ json: {} }));
     await expect(
       driver.refund({
         requestId: "r1",

@@ -43,7 +43,7 @@ import { estimateRenewalDate } from "@/lib/renewals/reservation";
 import type { StartCheckoutInput } from "@/lib/validation/checkout";
 import { normalizeEmail } from "@/lib/validation/email";
 import { normalizeTimeZone } from "@/lib/validation/time-zone";
-import { writeAudit } from "../audit";
+import { writeAudit, writeAuditOncePerPayment } from "../audit";
 import { type Actor, LAZY, WEBHOOK } from "../auth/actor";
 import type { SessionUser } from "../auth/session";
 import { appHost, enabledCurrencies, env } from "../env";
@@ -58,6 +58,7 @@ import {
 import {
   type Authorization,
   CHECKOUT_SESSION_TTL_MINUTES,
+  type CheckoutReading,
 } from "../payments/driver";
 import { CurrencyNotEnabledError } from "../payments/registry";
 import {
@@ -549,7 +550,8 @@ async function resubmitted(
  * decision is one short transaction; after the commit its emails are sent (after the response) or the abandoned hold is
  * released, and an auto_approve request's automatic approval runs after the response (07 D81). Anything else changes
  * nothing: another status (a webhook's late or second event is audited), no session or PaymentIntent, a session of
- * another request, a PaymentIntent not held. `platforms`: the enabled social platforms (tests pass their own).
+ * another request, a PaymentIntent not held (one already captured is flagged for the admin, Q-266). `platforms`: the
+ * enabled social platforms (tests pass their own).
  */
 export async function markAuthorized(
   requestId: string,
@@ -572,21 +574,56 @@ export async function markAuthorized(
     }
     return unchanged;
   }
-  if (!row.stripeCheckoutSessionId) return unchanged;
+  const read = await readCheckoutHold(row);
+  return read ? authorizeHold(row, read, actor, platforms) : unchanged;
+}
+
+type CheckoutHold = { session: CheckoutReading; auth: Authorization };
+
+/**
+ * The request's session and its PaymentIntent, from Stripe; null without a session of this request that has one, or
+ * (`completeOnly`, the buyer's return) one Stripe doesn't call complete yet, before the PaymentIntent is read.
+ */
+async function readCheckoutHold(
+  row: LicenseRequest,
+  { completeOnly = false } = {},
+): Promise<CheckoutHold | null> {
+  if (!row.stripeCheckoutSessionId) return null;
   const session = await retrieveCheckout(
     row.currency,
     row.stripeCheckoutSessionId,
   );
-  if (session.requestId !== row.id || !session.paymentIntentId) {
-    return unchanged;
-  }
+  if (session.requestId !== row.id || !session.paymentIntentId) return null;
+  if (completeOnly && session.status !== "complete") return null;
   const auth = await getAuthorization(row.currency, session.paymentIntentId);
+  return { session, auth };
+}
+
+/** markAuthorized's decision on a checkout_pending row and what Stripe holds for it. */
+async function authorizeHold(
+  row: LicenseRequest,
+  { session, auth }: CheckoutHold,
+  actor: Actor,
+  platforms: readonly SocialProviderId[],
+): Promise<TransitionResult> {
+  const unchanged = unchangedResult(row);
   if (auth.status === "succeeded") {
-    // Charged before any approval (07 D32): recorded only, until P18 and P25 reconcile it (owner answer Q-123 a).
-    await writeAudit(
+    // Captured with no approval (owner answer Q-266; 07 D25, D32): nothing changes, no license or transfer. Events
+    // flags it once per PaymentIntent with the D32 asserts it fails; the admin refunds it in Stripe's Dashboard.
+    await writeAuditOncePerPayment(
       db,
       actor,
-      ignoredEvent(row.id, row.status, "authorized", { piStatus: auth.status }),
+      {
+        action: "license_request.money_moved_late",
+        entityType: "license_request",
+        entityId: row.id,
+        data: {
+          piStatus: auth.status,
+          status: row.status,
+          fields: authorizationMismatches(row, auth, session.currency),
+        },
+      },
+      auth,
     );
     return unchanged;
   }
@@ -648,8 +685,8 @@ async function releaseHold(
 
 /**
  * The buyer is back from Checkout (02 §8.3), maybe before the webhook: with their own link and the session it stored,
- * once Stripe calls that session complete (owner answer Q-119 a) and the card is held, markAuthorized runs as the
- * webhook's would. Anything else changes nothing, and the page shows the stored status.
+ * once Stripe calls that session complete (owner answer Q-119 a) and the card is held, markAuthorized's decision runs on
+ * those same reads, as the webhook's would. Anything else changes nothing, and the page shows the stored status.
  */
 export async function reconcileCheckoutReturn(
   requestId: string,
@@ -663,17 +700,14 @@ export async function reconcileCheckoutReturn(
   ) {
     return;
   }
-  const session = await retrieveCheckout(row.currency, sessionId);
-  if (
-    session.status !== "complete" ||
-    session.requestId !== row.id ||
-    !session.paymentIntentId
-  ) {
-    return;
-  }
-  const auth = await getAuthorization(row.currency, session.paymentIntentId);
-  if (auth.status !== "requires_capture") return;
-  await markAuthorized(row.id, { kind: "system", source: "return_url" });
+  const read = await readCheckoutHold(row, { completeOnly: true });
+  if (read?.auth.status !== "requires_capture") return;
+  await authorizeHold(
+    row,
+    read,
+    { kind: "system", source: "return_url" },
+    enabledPlatforms(),
+  );
 }
 
 /**

@@ -44,6 +44,7 @@ const deployed = {
   ENABLED_SOCIAL_PROVIDERS: "youtube",
   PAYMENTS_DRIVER: "stripe",
   STRIPE_SECRET_KEY_CAD: "sk_test_deployed",
+  STRIPE_WEBHOOK_SECRET_CAD: "whsec_deployed",
   STORAGE_DRIVER: "r2",
   ...R2_TEST_ENV,
   RESEND_API_KEY: "re_test_resend_key_value",
@@ -194,16 +195,23 @@ describe("the Stripe keys (07 D51, D95; P24)", () => {
     }
   });
 
-  it.each(APP_ENVS)(
-    "needs STRIPE_SECRET_KEY_CAD with PAYMENTS_DRIVER=stripe in %s",
-    (appEnv) => {
+  it.each(
+    APP_ENVS.flatMap((appEnv) =>
+      ["STRIPE_SECRET_KEY_CAD", "STRIPE_WEBHOOK_SECRET_CAD"].map((key) => ({
+        appEnv,
+        key,
+      })),
+    ),
+  )(
+    "needs $key with PAYMENTS_DRIVER=stripe in $appEnv (07 D95, D96)",
+    ({ appEnv, key }) => {
       const message = failure({
         ...deployed,
         APP_ENV: appEnv,
-        STRIPE_SECRET_KEY_CAD: undefined,
+        [key]: undefined,
       });
       expect(message).toContain(
-        "STRIPE_SECRET_KEY_CAD: is required when PAYMENTS_DRIVER is stripe",
+        `${key}: is required when PAYMENTS_DRIVER is stripe`,
       );
     },
   );
@@ -235,20 +243,11 @@ describe("the Stripe keys (07 D51, D95; P24)", () => {
     expect(message).not.toContain("NotAWebhookSecret");
   });
 
-  it("stripeKeysFor gives the CAD account's keys, the webhook secret '' until set", () => {
+  it("stripeKeysFor gives the CAD account's two keys, and names an unset one", () => {
     const e = parseEnv(deployed);
     expect(stripeKeysFor("cad", e)).toEqual({
       secretKey: "sk_test_deployed",
-      webhookSecret: "",
-    });
-    expect(
-      stripeKeysFor(
-        "cad",
-        parseEnv({ ...deployed, STRIPE_WEBHOOK_SECRET_CAD: "whsec_offline" }),
-      ),
-    ).toEqual({
-      secretKey: "sk_test_deployed",
-      webhookSecret: "whsec_offline",
+      webhookSecret: "whsec_deployed",
     });
     expect(() => stripeKeysFor("usd", e)).toThrow(
       "usd has no Stripe account yet",
@@ -256,6 +255,9 @@ describe("the Stripe keys (07 D51, D95; P24)", () => {
     expect(() => stripeKeysFor("cad", parseEnv(baseline))).toThrow(
       "STRIPE_SECRET_KEY_CAD is unset",
     );
+    expect(() =>
+      stripeKeysFor("cad", { STRIPE_SECRET_KEY_CAD: "sk_test_deployed" }),
+    ).toThrow("STRIPE_WEBHOOK_SECRET_CAD is unset");
   });
 });
 

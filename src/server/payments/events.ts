@@ -168,7 +168,7 @@ async function handle(
       break;
     case "payment_intent.succeeded":
       // Always re-read the PaymentIntent (02 §8.1 step 3). A request still in checkout stored none yet: markAuthorized
-      // reads the session's and records a charge made before approval (owner answer Q-123 a; P25 builds the rest).
+      // reads the session's and flags a charge made before approval, changing nothing (owner answer Q-266).
       if (row.status === "checkout_pending") {
         await markAuthorized(requestId, WEBHOOK);
       } else {

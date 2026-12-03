@@ -174,11 +174,8 @@ export type LicenseChoice = {
   autoRenew?: boolean;
 };
 
-/**
- * Opens `shareUrl` as a buyer, chooses the scope, fills valid details, ticks the terms, requests and lands on the fake
- * checkout. Returns the new request's id.
- */
-export async function requestLicense(
+/** Opens `shareUrl` as a buyer, chooses the scope, fills valid details and ticks the terms: ready to request. */
+export async function fillLicenseRequest(
   page: Page,
   shareUrl: string,
   {
@@ -211,6 +208,15 @@ export async function requestLicense(
     await turnOnAutoRenew(page, email);
   }
   await tickTerms(page);
+}
+
+/** fillLicenseRequest, then Request: lands on the fake checkout. Returns the new request's id. */
+export async function requestLicense(
+  page: Page,
+  shareUrl: string,
+  choice: LicenseChoice,
+) {
+  await fillLicenseRequest(page, shareUrl, choice);
   await pressLocator(requestButton(page));
   await page.waitForURL(FAKE_CHECKOUT_URL);
   return page.url().split("/").at(-1) ?? "";

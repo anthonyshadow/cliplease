@@ -1,4 +1,5 @@
 import "server-only";
+import { and, eq, sql } from "drizzle-orm";
 import type { db } from "../db/client";
 import { auditEvent } from "../db/schema";
 import type { AuditActorType } from "../lib/domain/values";
@@ -89,4 +90,42 @@ export async function writeAudits(
   const rows = entries.map((entry) => auditRow(actor, entry));
   if (rows.length === 0) return;
   await exec.insert(auditEvent).values(rows);
+}
+
+/** The payment a money flag names: the PaymentIntent, its amount and currency (02's Authorization fits). */
+type FlaggedPayment = {
+  paymentIntentId: string;
+  amountCents: number;
+  currency: string;
+};
+
+/**
+ * writeAudit for a money flag on Events (07 D25; owner answers Q-232, Q-266), once per PaymentIntent: when entity
+ * `entry.entityId` already has `entry.action` for that PaymentIntent, a redelivery or a reconcile that finds the same
+ * payment again writes nothing. The payment's id, amount and currency join `data`.
+ */
+export async function writeAuditOncePerPayment(
+  exec: Pick<typeof db, "insert" | "select">,
+  actor: Actor,
+  entry: AuditEntry,
+  { paymentIntentId, amountCents, currency }: FlaggedPayment,
+): Promise<void> {
+  const [seen] = await exec
+    .select({ id: auditEvent.id })
+    .from(auditEvent)
+    .where(
+      and(
+        // audit_event_entity_idx's leading columns.
+        eq(auditEvent.entityType, entry.entityType),
+        eq(auditEvent.entityId, entry.entityId),
+        eq(auditEvent.action, entry.action),
+        sql`${auditEvent.data}->>'paymentIntentId' = ${paymentIntentId}`,
+      ),
+    )
+    .limit(1);
+  if (seen) return;
+  await writeAudit(exec, actor, {
+    ...entry,
+    data: { ...entry.data, amountCents, currency, paymentIntentId },
+  });
 }
