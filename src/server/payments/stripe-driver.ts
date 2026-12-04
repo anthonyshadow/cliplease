@@ -5,12 +5,16 @@ import { APP_NAME } from "@/lib/app-name";
 import type { Currency } from "@/lib/domain/values";
 import { payoutsSetupHref } from "@/lib/payouts";
 import { env, type StripeKeysEnv, stripeKeysFor } from "../env";
+import { logEvent } from "../log";
 import {
   CURRENCY_ACCOUNT_COUNTRY,
   FAKE_ACCOUNT_PREFIX,
+  type MoneyCallFailure,
   onboardingReturnUrl,
   type PaymentsDriver,
   type PayoutsReading,
+  type RefundResult,
+  type ReversalResult,
   type StripeCallOutcome,
 } from "./driver";
 import {
@@ -21,16 +25,22 @@ import {
 } from "./keys";
 import {
   buildCheckoutSessionParams,
+  buildRefundParams,
+  buildReversalParams,
+  classifyMoneyError,
   classifyStripeError,
   mapPayoutsStatus,
+  newestGivenBack,
   toAuthorization,
   toCheckoutReading,
   toFoundTransfer,
   toPaymentsEvent,
+  toRefundResult,
 } from "./stripe-mapping";
 
 // The Stripe driver (02 §5.8, 07 D74, D95, D139): one per currency's platform account, separate charges and transfers.
-// P24 built the Connect half and P25 the license checkout; refunds are P25b's, renewals P25c/P25d's.
+// P24 built the Connect half, P25 the license checkout and P25b the revoke's refund and take-back; renewals are
+// P25c/P25d's.
 
 /** Must equal Stripe.API_VERSION of the pinned stripe@23.0.0 (unit-tested). */
 export const STRIPE_API_VERSION = "2026-09-30.endive";
@@ -96,6 +106,27 @@ async function outcome(
 }
 
 /**
+ * A refund or take-back that didn't happen, logged with its code and kind only (P25b Task 3): never a message or id.
+ * `stripeCode`, not `code`: log lines redact a `code` key (sign-in codes), as the domain's money logs do.
+ */
+function moneyFailure(
+  op: "refund" | "reversal",
+  requestId: string,
+  { kind, code }: Omit<MoneyCallFailure, "ok">,
+): MoneyCallFailure {
+  logEvent("warn", `payments.${op}_failed`, {
+    requestId,
+    stripeCode: code,
+    kind,
+  });
+  return { ok: false, kind, code };
+}
+
+/** A reconcile read that threw: Stripe's state is unknown, so the domain's next claim reconciles again. */
+const unreadable = (error: unknown) =>
+  ({ kind: "transient", code: classifyStripeError(error).code }) as const;
+
+/**
  * The driver for `currency`'s platform account through `client` (stripeClient in the app, an offline one in tests).
  * `webhookSecret` is that account's STRIPE_WEBHOOK_SECRET_<CURRENCY> (07 D96): another account's signature fails.
  */
@@ -110,7 +141,49 @@ export function createStripeDriver({
   appUrl: string;
   webhookSecret: string;
 }): PaymentsDriver {
-  const refunds = arrivesIn("refunds arrive in P25b");
+  /** A refund Stripe refused as already made (07 D86): the newest one that gives money back, read from Stripe. */
+  async function existingRefund(i: {
+    requestId: string;
+    paymentIntentId: string;
+  }): Promise<RefundResult> {
+    try {
+      const listed = await client.refunds.list({
+        payment_intent: i.paymentIntentId,
+        limit: 10,
+      });
+      const found = newestGivenBack(listed.data);
+      return found
+        ? toRefundResult(found)
+        : moneyFailure("refund", i.requestId, {
+            kind: "transient",
+            code: "charge_already_refunded",
+          });
+    } catch (error) {
+      return moneyFailure("refund", i.requestId, unreadable(error));
+    }
+  }
+
+  /** A take-back Stripe refused on a transfer it reads as reversed in full (07 D86): its newest reversal. */
+  async function existingReversal(i: {
+    requestId: string;
+    transferId: string;
+  }): Promise<ReversalResult> {
+    try {
+      const listed = await client.transfers.listReversals(i.transferId, {
+        limit: 10,
+      });
+      const newest = listed.data[0];
+      return newest
+        ? { ok: true, reversalId: newest.id }
+        : moneyFailure("reversal", i.requestId, {
+            kind: "transient",
+            code: "already_reversed",
+          });
+    } catch (error) {
+      return moneyFailure("reversal", i.requestId, unreadable(error));
+    }
+  }
+
   const renewals = arrivesIn("renewal charges arrive in P25c");
   const recovery = arrivesIn("renewal Checkout arrives in P25d");
   return {
@@ -205,9 +278,11 @@ export function createStripeDriver({
       );
     },
     async getAuthorization(paymentIntentId) {
+      // The charge's refunds too: since API 2022-11 Stripe lists them only when expanded, and the domain finishes a
+      // payment refunded already with its refund's id (owner answer Q-206; AD-186).
       return toAuthorization(
         await client.paymentIntents.retrieve(paymentIntentId, {
-          expand: ["latest_charge"],
+          expand: ["latest_charge.refunds"],
         }),
       );
     },
@@ -267,6 +342,49 @@ export function createStripeDriver({
       });
       return listed.data.map(toFoundTransfer);
     },
+    async refund(i) {
+      try {
+        const result = toRefundResult(
+          await client.refunds.create(buildRefundParams(i, appUrl), {
+            idempotencyKey: i.idempotencyKey,
+          }),
+        );
+        return result.ok ? result : moneyFailure("refund", i.requestId, result);
+      } catch (error) {
+        const sorted = classifyMoneyError(error, "refund");
+        return sorted.kind === "reconcile"
+          ? existingRefund(i)
+          : moneyFailure("refund", i.requestId, sorted);
+      }
+    },
+    async reverseTransfer(i) {
+      try {
+        const reversal = await client.transfers.createReversal(
+          i.transferId,
+          buildReversalParams(i, appUrl),
+          { idempotencyKey: i.idempotencyKey },
+        );
+        return { ok: true, reversalId: reversal.id };
+      } catch (error) {
+        // A refused reversal asks whether Stripe reads the transfer as taken back in full (spike S6: no code says so).
+        let transferReversed = false;
+        if (error instanceof Stripe.errors.StripeInvalidRequestError) {
+          try {
+            ({ reversed: transferReversed } = await client.transfers.retrieve(
+              i.transferId,
+            ));
+          } catch (readError) {
+            return moneyFailure("reversal", i.requestId, unreadable(readError));
+          }
+        }
+        const sorted = classifyMoneyError(error, "reversal", {
+          transferReversed,
+        });
+        return sorted.kind === "reconcile"
+          ? existingReversal(i)
+          : moneyFailure("reversal", i.requestId, sorted);
+      }
+    },
     async parseWebhook(rawBody, signature) {
       // Async verification with the default tolerance, never 0 (07 D107); a bad or foreign signature rejects.
       return toPaymentsEvent(
@@ -277,8 +395,6 @@ export function createStripeDriver({
         ),
       );
     },
-    refund: refunds,
-    reverseTransfer: refunds,
     detachPaymentMethod: renewals,
     chargeRenewal: renewals,
     findRenewalPayments: renewals,

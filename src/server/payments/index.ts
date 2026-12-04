@@ -7,8 +7,10 @@ import {
   type CreateCheckoutInput,
   type CreateRenewalCheckoutInput,
   type MoneyCallFailure,
+  type RefundResult,
   type RenewalChargeResult,
   type RenewalPayment,
+  type ReversalResult,
   type StripeCallOutcome,
   settled,
 } from "./driver";
@@ -138,10 +140,7 @@ export async function refund(
   requestId: string,
   paymentIntentId: string,
   attempt: number,
-): Promise<
-  | { ok: true; refundId: string; status: "succeeded" | "pending" }
-  | MoneyCallFailure
-> {
+): Promise<RefundResult> {
   const driver = paymentsDriver(currency);
   return settled(() =>
     driver.refund({
@@ -161,7 +160,7 @@ export async function reverseTransfer(
   requestId: string,
   transferId: string,
   attempt: number,
-): Promise<{ ok: true; reversalId: string } | MoneyCallFailure> {
+): Promise<ReversalResult> {
   const driver = paymentsDriver(currency);
   return settled(() =>
     driver.reverseTransfer({

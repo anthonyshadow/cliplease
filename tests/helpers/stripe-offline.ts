@@ -85,6 +85,14 @@ export function stripeError(
   };
 }
 
+/** A Stripe list of `data` (one page, newest first) at `url`. */
+export const list = (
+  data: Record<string, unknown>[],
+  url: string,
+): StripeAnswer => ({
+  json: { object: "list", data, has_more: false, url },
+});
+
 /** A deep copy of a fixture with each of `edits`' values at its path (e.g. `latest_charge.outcome.risk_level`). */
 export function withValues(
   fixture: Record<string, unknown>,

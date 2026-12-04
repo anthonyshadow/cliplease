@@ -104,8 +104,17 @@ export async function pendingCheckoutRequest(
   return { row, token: key.token };
 }
 
-/** T2 in its own transaction, as markAuthorized commits it: `pi_fake_<id>`, `ch_fake_<id>`, a 7-day hold, 72 h to answer. */
-export function authorizeRequest(id: string): Promise<TransitionResult> {
+/**
+ * T2 in its own transaction, as markAuthorized commits it: `pi_fake_<id>`, `ch_fake_<id>` (or a Stripe model's ids,
+ * P25b), a 7-day hold, 72 h to answer.
+ */
+export function authorizeRequest(
+  id: string,
+  {
+    paymentIntentId = `pi_fake_${id}`,
+    chargeId = `ch_fake_${id}`,
+  }: { paymentIntentId?: string; chargeId?: string } = {},
+): Promise<TransitionResult> {
   const authorizedAt = new Date();
   return db.transaction((tx) =>
     applyTransition(
@@ -113,8 +122,8 @@ export function authorizeRequest(id: string): Promise<TransitionResult> {
       id,
       "authorized",
       {
-        stripePaymentIntentId: `pi_fake_${id}`,
-        stripeChargeId: `ch_fake_${id}`,
+        stripePaymentIntentId: paymentIntentId,
+        stripeChargeId: chargeId,
         authorizedAt,
         captureBefore: new Date(authorizedAt.getTime() + 7 * DAY_MS),
         expiresAt: new Date(authorizedAt.getTime() + 72 * HOUR_MS),

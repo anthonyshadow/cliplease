@@ -1,7 +1,9 @@
 import Stripe from "stripe";
 import { describe, expect, it } from "vitest";
+import { captureLogEvents } from "../../../tests/helpers/logs";
 import {
   checkoutInput,
+  list,
   OFFLINE_STRIPE_KEY,
   OFFLINE_WEBHOOK_SECRET,
   offlineStripeDriver,
@@ -15,14 +17,28 @@ import {
 } from "../../../tests/helpers/stripe-offline";
 import { STRIPE_API_VERSION, stripeClient } from "./stripe-driver";
 
-// The Stripe driver (P24's Connect half, P25's license checkout; 02 §5.8, 07 D74, D93, D95, D96, D107, D139) through a
-// real client that never leaves the process.
+// The Stripe driver (P24's Connect half, P25's license checkout, P25b's refund and take-back; 02 §5.8, 07 D74, D86,
+// D93, D95, D96, D107, D139) through a real client that never leaves the process.
 
 const APP = "https://cliplease.test";
 const ACCT = "acct_FIXTURE";
 
 const driverAnswering = (answer: (r: SeenStripeRequest) => StripeAnswer) =>
   offlineStripeDriver(answer, APP);
+
+/** Refuses every POST with `refusal`, then answers each read by its path from `reads` (any other: 404). */
+const refusedThen =
+  (refusal: StripeAnswer, reads: Record<string, StripeAnswer>) =>
+  (r: SeenStripeRequest): StripeAnswer =>
+    r.method === "POST"
+      ? refusal
+      : (reads[r.path] ?? stripeError(404, "invalid_request_error"));
+
+/** A refund Stripe made but failed: it gave nothing back. */
+const failedRefund = withValues(stripeFixture("refund-succeeded"), {
+  id: "re_failed",
+  status: "failed",
+});
 
 describe("the client (07 D95)", () => {
   it("pins the API version of stripe@23.0.0", () => {
@@ -368,7 +384,7 @@ describe("getAuthorization (07 D74, D76; spike S3)", () => {
   const authorizationOf = async (pi: Record<string, unknown>) => {
     const { driver, seen } = driverAnswering(() => ({ json: pi }));
     const auth = await driver.getAuthorization("pi_FIXTURE");
-    expect(seen[0]?.query.get("expand[0]")).toBe("latest_charge");
+    expect(seen[0]?.query.get("expand[0]")).toBe("latest_charge.refunds");
     return auth;
   };
 
@@ -418,6 +434,42 @@ describe("getAuthorization (07 D74, D76; spike S3)", () => {
         withValues(piFixture(), { "latest_charge.outcome": null }),
       ),
     ).resolves.toMatchObject({ riskLevel: null });
+  });
+
+  it("reads a payment refunded in full: spike S6's amount, and the newest refund that gave it back (Q-206)", async () => {
+    const refunded = stripeFixture("pi-refunded");
+    await expect(authorizationOf(refunded)).resolves.toMatchObject({
+      status: "succeeded",
+      amountRefundedCents: 1_200,
+      refundId: null,
+    });
+    await expect(
+      authorizationOf(
+        withValues(refunded, {
+          "latest_charge.refunds": list(
+            [failedRefund, stripeFixture("refund-succeeded")],
+            "/v1/refunds",
+          ).json,
+        }),
+      ),
+    ).resolves.toMatchObject({
+      amountRefundedCents: 1_200,
+      refundId: "re_FIXTURE",
+    });
+  });
+
+  it("reads nothing refunded on a held payment or one with no charge", async () => {
+    await expect(authorizationOf(piFixture())).resolves.toMatchObject({
+      amountRefundedCents: 0,
+      refundId: null,
+    });
+    await expect(
+      authorizationOf(withValues(piFixture(), { latest_charge: null })),
+    ).resolves.toMatchObject({
+      amountRefundedCents: 0,
+      refundId: null,
+      chargeId: null,
+    });
   });
 
   it("refuses a status this code doesn't know instead of guessing", async () => {
@@ -537,14 +589,9 @@ describe("transfers (07 D74, D75, D95)", () => {
   });
 
   it("lists a request's transfers by its group", async () => {
-    const { driver, seen } = driverAnswering(() => ({
-      json: {
-        object: "list",
-        data: [stripeFixture("transfer")],
-        has_more: false,
-        url: "/v1/transfers",
-      },
-    }));
+    const { driver, seen } = driverAnswering(() =>
+      list([stripeFixture("transfer")], "/v1/transfers"),
+    );
     await expect(driver.findTransfers(ID)).resolves.toEqual([
       {
         transferId: "tr_FIXTURE",
@@ -555,6 +602,260 @@ describe("transfers (07 D74, D75, D95)", () => {
       },
     ]);
     expect(seen[0]?.query.get("transfer_group")).toBe(`license-request:${ID}`);
+  });
+
+  it("reads spike S6's reversed transfer: all of it taken back, its reversal, the same creator when expanded", async () => {
+    const reversed = stripeFixture("transfer-reversed");
+    const listOf = (transfer: Record<string, unknown>) =>
+      driverAnswering(() =>
+        list([transfer], "/v1/transfers"),
+      ).driver.findTransfers(ID);
+    const read = {
+      transferId: "tr_FIXTURE",
+      amountCents: 1_000,
+      amountReversedCents: 1_000,
+      reversalId: "trr_FIXTURE",
+      destinationAccountId: "acct_FIXTURE",
+    };
+    await expect(listOf(reversed)).resolves.toEqual([read]);
+    await expect(
+      listOf(
+        withValues(reversed, {
+          destination: { id: "acct_FIXTURE", object: "account" },
+        }),
+      ),
+    ).resolves.toEqual([read]);
+  });
+});
+
+describe("refund (07 D86; owner answer OQ-13)", () => {
+  const refund = { requestId: "r1", paymentIntentId: "pi_1" };
+  /** Refuses the refund as already made, then answers the refunds read with `listed`. */
+  const refusedAsRefunded = (listed: StripeAnswer) =>
+    refusedThen(
+      stripeError(400, "invalid_request_error", "charge_already_refunded"),
+      { "/v1/refunds": listed },
+    );
+
+  it("refunds the whole payment once, under the domain's key as given", async () => {
+    const { driver, seen } = driverAnswering(() => ({
+      json: stripeFixture("refund-succeeded"),
+    }));
+    await expect(
+      driver.refund({ ...refund, idempotencyKey: "refund:r1:3" }),
+    ).resolves.toEqual({
+      ok: true,
+      refundId: "re_FIXTURE",
+      status: "succeeded",
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.method).toBe("POST");
+    expect(seen[0]?.path).toBe("/v1/refunds");
+    expect(seen[0]?.headers.get("idempotency-key")).toBe("refund:r1:3");
+    expect(Object.fromEntries(form(seen[0]))).toEqual({
+      payment_intent: "pi_1",
+      "metadata[license_request_id]": "r1",
+      "metadata[cause]": "admin_revoke",
+      "metadata[app_url]": APP,
+    });
+  });
+
+  it("answers a refund Stripe made but failed as Stripe's no, logged by code and kind only", async () => {
+    const { driver } = driverAnswering(() => ({
+      json: withValues(stripeFixture("refund-succeeded"), { status: "failed" }),
+    }));
+    const logs = captureLogEvents("payments.refund_failed");
+    await expect(
+      driver.refund({ ...refund, idempotencyKey: "k" }),
+    ).resolves.toEqual({ ok: false, kind: "permanent", code: "refund_failed" });
+    const { events, written } = logs();
+    expect(events).toEqual([
+      expect.objectContaining({
+        event: "payments.refund_failed",
+        requestId: "r1",
+        stripeCode: "refund_failed",
+        kind: "permanent",
+      }),
+    ]);
+    expect(written).not.toContain("pi_1");
+    expect(written).not.toContain("re_FIXTURE");
+  });
+
+  it("finishes a payment refunded already with Stripe's newest given-back refund, never a second one", async () => {
+    const { driver, seen } = driverAnswering(
+      refusedAsRefunded(
+        list([failedRefund, stripeFixture("refund-succeeded")], "/v1/refunds"),
+      ),
+    );
+    await expect(
+      driver.refund({ ...refund, idempotencyKey: "refund:r1:1" }),
+    ).resolves.toEqual({
+      ok: true,
+      refundId: "re_FIXTURE",
+      status: "succeeded",
+    });
+    expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
+      "POST /v1/refunds",
+      "GET /v1/refunds",
+    ]);
+    expect(Object.fromEntries(seen[1]?.query ?? [])).toEqual({
+      payment_intent: "pi_1",
+      limit: "10",
+    });
+  });
+
+  it("lets the claim go when Stripe calls it refunded but lists no refund that gave it back, or can't be read", async () => {
+    for (const listed of [
+      list(
+        [withValues(stripeFixture("refund-succeeded"), { status: "canceled" })],
+        "/v1/refunds",
+      ),
+      stripeError(503, "api_error"),
+    ]) {
+      const { driver } = driverAnswering(refusedAsRefunded(listed));
+      const logs = captureLogEvents("payments.refund_failed");
+      const outcome = await driver.refund({ ...refund, idempotencyKey: "k" });
+      logs();
+      expect(outcome).toMatchObject({ ok: false, kind: "transient" });
+    }
+  });
+
+  it("answers a disputed charge as permanent and a 5xx as transient, each in one request", async () => {
+    for (const [answer, kind, code] of [
+      [
+        stripeError(400, "invalid_request_error", "charge_disputed"),
+        "permanent",
+        "charge_disputed",
+      ],
+      [stripeError(500, "api_error"), "transient", "StripeAPIError"],
+    ] as const) {
+      const { driver, seen } = driverAnswering(() => answer);
+      const logs = captureLogEvents("payments.refund_failed");
+      await expect(
+        driver.refund({ ...refund, idempotencyKey: "k" }),
+      ).resolves.toEqual({ ok: false, kind, code });
+      expect(logs().events).toHaveLength(1);
+      expect(seen).toHaveLength(1);
+    }
+  });
+});
+
+describe("reverseTransfer (07 D86; spike S6)", () => {
+  const reversal = { requestId: "r1", transferId: "tr_1" };
+  const reversalList = (...reversals: Record<string, unknown>[]) =>
+    list(reversals, "/v1/transfers/tr_1/reversals");
+  const secondReversal = stripeError(400, "invalid_request_error");
+  const reversedTransfer = { json: stripeFixture("transfer-reversed") };
+
+  it("takes the whole transfer back once, under the domain's key as given", async () => {
+    const { driver, seen } = driverAnswering(() => ({
+      json: stripeFixture("transfer-reversal"),
+    }));
+    await expect(
+      driver.reverseTransfer({
+        ...reversal,
+        idempotencyKey: "transfer-reversal:r1:2",
+      }),
+    ).resolves.toEqual({ ok: true, reversalId: "trr_FIXTURE" });
+    expect(seen).toHaveLength(1);
+    expect(`${seen[0]?.method} ${seen[0]?.path}`).toBe(
+      "POST /v1/transfers/tr_1/reversals",
+    );
+    expect(seen[0]?.headers.get("idempotency-key")).toBe(
+      "transfer-reversal:r1:2",
+    );
+    expect(Object.fromEntries(form(seen[0]))).toEqual({
+      "metadata[license_request_id]": "r1",
+      "metadata[cause]": "admin_revoke",
+      "metadata[app_url]": APP,
+    });
+  });
+
+  it("finishes a transfer Stripe reads as reversed with its newest reversal, never a second one", async () => {
+    const { driver, seen } = driverAnswering(
+      refusedThen(secondReversal, {
+        "/v1/transfers/tr_1": reversedTransfer,
+        "/v1/transfers/tr_1/reversals": reversalList(
+          stripeFixture("transfer-reversal"),
+        ),
+      }),
+    );
+    await expect(
+      driver.reverseTransfer({ ...reversal, idempotencyKey: "k" }),
+    ).resolves.toEqual({ ok: true, reversalId: "trr_FIXTURE" });
+    expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
+      "POST /v1/transfers/tr_1/reversals",
+      "GET /v1/transfers/tr_1",
+      "GET /v1/transfers/tr_1/reversals",
+    ]);
+    expect(seen[2]?.query.get("limit")).toBe("10");
+  });
+
+  it("answers a refusal on a transfer still out as permanent with its code (balance_insufficient: S6 recorded none)", async () => {
+    const { driver, seen } = driverAnswering(
+      refusedThen(
+        stripeError(400, "invalid_request_error", "balance_insufficient"),
+        {
+          "/v1/transfers/tr_1": { json: stripeFixture("transfer") },
+        },
+      ),
+    );
+    const logs = captureLogEvents("payments.reversal_failed");
+    await expect(
+      driver.reverseTransfer({ ...reversal, idempotencyKey: "k" }),
+    ).resolves.toEqual({
+      ok: false,
+      kind: "permanent",
+      code: "balance_insufficient",
+    });
+    expect(logs().events).toEqual([
+      expect.objectContaining({
+        requestId: "r1",
+        stripeCode: "balance_insufficient",
+        kind: "permanent",
+      }),
+    ]);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("lets the claim go when the transfer or its reversals can't be read, or none is listed", async () => {
+    const unreadable: Record<string, StripeAnswer>[] = [
+      { "/v1/transfers/tr_1": stripeError(503, "api_error") },
+      {
+        "/v1/transfers/tr_1": reversedTransfer,
+        "/v1/transfers/tr_1/reversals": stripeError(503, "api_error"),
+      },
+      {
+        "/v1/transfers/tr_1": reversedTransfer,
+        "/v1/transfers/tr_1/reversals": reversalList(),
+      },
+    ];
+    for (const reads of unreadable) {
+      const { driver } = driverAnswering(refusedThen(secondReversal, reads));
+      const logs = captureLogEvents("payments.reversal_failed");
+      const outcome = await driver.reverseTransfer({
+        ...reversal,
+        idempotencyKey: "k",
+      });
+      logs();
+      expect(outcome).toMatchObject({ ok: false, kind: "transient" });
+    }
+  });
+
+  it("answers a 5xx as transient without reading the transfer", async () => {
+    const { driver, seen } = driverAnswering(() =>
+      stripeError(502, "api_error"),
+    );
+    const logs = captureLogEvents("payments.reversal_failed");
+    await expect(
+      driver.reverseTransfer({ ...reversal, idempotencyKey: "k" }),
+    ).resolves.toEqual({
+      ok: false,
+      kind: "transient",
+      code: "StripeAPIError",
+    });
+    logs();
+    expect(seen).toHaveLength(1);
   });
 });
 
@@ -657,15 +958,8 @@ describe("parseWebhook (02 §8.1; 07 D96, D107)", () => {
 });
 
 describe("what later prompts build", () => {
-  it("throws until P25b, P25c and P25d", async () => {
+  it("throws until P25c and P25d", async () => {
     const { driver, seen } = driverAnswering(() => ({ json: {} }));
-    await expect(
-      driver.refund({
-        requestId: "r1",
-        paymentIntentId: "pi_1",
-        idempotencyKey: "refund:r1:1",
-      }),
-    ).rejects.toThrow("Stripe refunds arrive in P25b");
     await expect(
       driver.detachPaymentMethod("pm_1", "pm-detach:pm_1"),
     ).rejects.toThrow("Stripe renewal charges arrive in P25c");

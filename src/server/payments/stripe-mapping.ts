@@ -13,6 +13,7 @@ import type {
   PaymentsEvent,
   PayoutsReading,
   PiStatus,
+  RefundResult,
 } from "./driver";
 import { transferGroupFor } from "./keys";
 
@@ -164,7 +165,7 @@ export function toAuthorization(pi: Stripe.PaymentIntent): Authorization {
     chargeId: idOf(pi.latest_charge),
     riskLevel: riskLevelOf(charge),
     amountRefundedCents: charge?.amount_refunded ?? 0,
-    refundId: charge?.refunds?.data[0]?.id ?? null,
+    refundId: newestGivenBack(charge?.refunds?.data ?? [])?.id ?? null,
     captureMethod:
       oneOf(pi.capture_method, [
         "manual",
@@ -203,6 +204,85 @@ export function toFoundTransfer(transfer: Stripe.Transfer): FoundTransfer {
     reversalId: transfer.reversals.data[0]?.id ?? null,
     destinationAccountId: idOf(transfer.destination) ?? "",
   };
+}
+
+/** What a revoke's refund and reversal carry (07 D86, D51): the request, why, and the app that sent it. */
+function revokeMetadata(requestId: string, appUrl: string) {
+  return {
+    license_request_id: requestId,
+    cause: "admin_revoke",
+    app_url: appUrl,
+  };
+}
+
+/**
+ * A revoke's full refund (07 D86; owner answer OQ-13): the PaymentIntent and no amount, so the license and the service
+ * fee; no reason, and none of the destination-charge options (reversing the transfer, refunding the application fee:
+ * research §4.1), which separate charges and transfers don't have.
+ */
+export function buildRefundParams(
+  i: { requestId: string; paymentIntentId: string },
+  appUrl: string,
+): Stripe.RefundCreateParams {
+  return {
+    payment_intent: i.paymentIntentId,
+    metadata: revokeMetadata(i.requestId, appUrl),
+  };
+}
+
+/** A revoke's full take-back of the creator's transfer (07 D86): no amount, and no application-fee refund. */
+export function buildReversalParams(
+  i: { requestId: string },
+  appUrl: string,
+): Stripe.TransferCreateReversalParams {
+  return { metadata: revokeMetadata(i.requestId, appUrl) };
+}
+
+/** A refund that gives money back: Stripe calls it succeeded, or pending (it will be). */
+type GivenBack = Stripe.Refund & { status: "succeeded" | "pending" };
+
+const givesBack = (refund: Stripe.Refund): refund is GivenBack =>
+  refund.status === "succeeded" || refund.status === "pending";
+
+/** The newest refund of `refunds` (Stripe lists newest first) that gives money back, or undefined. */
+export function newestGivenBack(
+  refunds: readonly Stripe.Refund[],
+): GivenBack | undefined {
+  return refunds.find(givesBack);
+}
+
+/** The refund call's answer (02 §5.8): succeeded or pending is done; failed, canceled or anything else is Stripe's no. */
+export function toRefundResult(refund: Stripe.Refund): RefundResult {
+  return givesBack(refund)
+    ? { ok: true, refundId: refund.id, status: refund.status }
+    : { ok: false, kind: "permanent", code: `refund_${refund.status}` };
+}
+
+/** A refund or reversal call's error sorted: a failure the domain sees, or money given back already to read. */
+type MoneyErrorKind =
+  | Omit<MoneyCallFailure, "ok">
+  | { kind: "reconcile"; code: string };
+
+/**
+ * How a refund or a reversal call that threw is answered (07 D25, D86; research §4.3, §4.4): P25's transient rules
+ * first (Stripe may have acted: the domain reconciles under a new key); then money already given back is `reconcile`
+ * (the driver finishes with Stripe's own object): a refund refused as `charge_already_refunded`, or a reversal refused
+ * as an invalid request on a transfer Stripe reads as `reversed` (spike S6: a second full reversal has no code); any
+ * other refusal, `charge_disputed` included, is permanent with its code.
+ */
+export function classifyMoneyError(
+  error: unknown,
+  op: "refund" | "reversal",
+  { transferReversed = false }: { transferReversed?: boolean } = {},
+): MoneyErrorKind {
+  const { kind, code } = classifyStripeError(error);
+  if (kind === "transient") return { kind, code };
+  const alreadyDone =
+    op === "refund"
+      ? code === "charge_already_refunded"
+      : error instanceof Stripe.errors.StripeInvalidRequestError &&
+        transferReversed;
+  return { kind: alreadyDone ? "reconcile" : "permanent", code };
 }
 
 /**

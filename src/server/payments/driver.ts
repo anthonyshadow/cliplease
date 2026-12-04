@@ -89,6 +89,16 @@ export type MoneyCallFailure = {
   code: string;
 };
 
+/** A refund's answer (02 §5.8): given back (succeeded, or pending and on its way), or a failure. */
+export type RefundResult =
+  | { ok: true; refundId: string; status: "succeeded" | "pending" }
+  | MoneyCallFailure;
+
+/** A take-back's answer (02 §5.8): Stripe's reversal, or a failure. */
+export type ReversalResult =
+  | { ok: true; reversalId: string }
+  | MoneyCallFailure;
+
 /** A money call's outcome, or a transient failure named after what it threw: Stripe may or may not have acted (07 D25). */
 export async function settled<T>(
   call: () => Promise<T | MoneyCallFailure>,
@@ -252,15 +262,12 @@ export interface PaymentsDriver {
     requestId: string;
     paymentIntentId: string;
     idempotencyKey: string;
-  }): Promise<
-    | { ok: true; refundId: string; status: "succeeded" | "pending" }
-    | MoneyCallFailure
-  >;
+  }): Promise<RefundResult>;
   reverseTransfer(i: {
     requestId: string;
     transferId: string;
     idempotencyKey: string;
-  }): Promise<{ ok: true; reversalId: string } | MoneyCallFailure>;
+  }): Promise<ReversalResult>;
   /** Detaches a saved card (07 D115, D125): one already detached is `{ ok: true }`. */
   detachPaymentMethod(
     paymentMethodId: string,

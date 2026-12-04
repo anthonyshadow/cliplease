@@ -19,28 +19,24 @@ import {
 } from "../../helpers/approval-fixtures";
 import { auditsOf } from "../../helpers/connect-flow";
 import { randomHex, requestRow } from "../../helpers/factories";
-import {
-  AFTER_FAILED,
-  dropStderr,
-  endStderr,
-  recordStderr,
-} from "../../helpers/logs";
+import { AFTER_FAILED, recordStderr } from "../../helpers/logs";
 import {
   emailTemplatesOf,
   licensesOf,
   movementsOf,
   onlyLicense,
 } from "../../helpers/request-outcomes";
+import { finishRecordedTest } from "../../helpers/scripted-suite";
 import {
-  offlineStripeDriver,
-  type SeenStripeRequest,
-  type StripeAnswer,
-  signWebhook,
-  stripeError,
-  stripeFixture,
-  v2Account,
-  withValues,
-} from "../../helpers/stripe-offline";
+  chargeId,
+  holdFor,
+  type Json,
+  piId,
+  type StripeAccount,
+  seconds,
+  stripeAccount,
+} from "../../helpers/stripe-account";
+import { signWebhook } from "../../helpers/stripe-offline";
 
 // The Stripe webhook route (P25; 02 §8.1; 07 D24, D25, D32, D51, D74, D81, D95, D96, D107; owner answer Q-266) on the
 // test database: bodies signed with the async helper and the CAD account's secret, verified by the Stripe driver, whose
@@ -65,100 +61,14 @@ vi.mock("next/server", async (importOriginal) => ({
   after: (await import("../../helpers/after")).runAfter,
 }));
 
-type Json = Record<string, unknown>;
+let account: StripeAccount;
 
-/** The CAD account as these tests see it: its objects by id, and every request the driver sent. */
-type Account = {
-  paymentIntents: Map<string, Json>;
-  sessions: Map<string, Json>;
-  transfers: Json[];
-  seen: SeenStripeRequest[];
-  unhandled: string[];
-};
-
-let account: Account;
-
-const list = (data: Json[], url: string): StripeAnswer => ({
-  json: { object: "list", data, has_more: false, url },
-});
-
-/** Stripe's answers: reads of the model, capture and cancel move a PaymentIntent, a transfer joins its group's list. */
-function installAccount(): Account {
-  const paymentIntents = new Map<string, Json>();
-  const sessions = new Map<string, Json>();
-  const transfers: Json[] = [];
-  const unhandled: string[] = [];
-  const missing = () =>
-    stripeError(404, "invalid_request_error", "resource_missing");
-  const { driver, seen } = offlineStripeDriver((r) => {
-    const [, version, kind, id, verb] = r.path.split("/");
-    if (version === "v1" && kind === "payment_intents" && id) {
-      const pi = paymentIntents.get(id);
-      if (!pi) return missing();
-      if (r.method === "GET") return { json: pi };
-      if (verb === "capture") {
-        const captured = withValues(pi, {
-          status: "succeeded",
-          "latest_charge.captured": true,
-        });
-        paymentIntents.set(id, captured);
-        return { json: captured };
-      }
-      if (verb === "cancel") {
-        const canceled = withValues(pi, { status: "canceled" });
-        paymentIntents.set(id, canceled);
-        return { json: canceled };
-      }
-    }
-    if (version === "v1" && kind === "checkout" && id === "sessions" && verb) {
-      const session = sessions.get(verb);
-      return session ? { json: session } : missing();
-    }
-    if (version === "v1" && kind === "transfers" && r.method === "GET") {
-      const group = r.query.get("transfer_group");
-      return list(
-        transfers.filter((t) => t.transfer_group === group),
-        "/v1/transfers",
-      );
-    }
-    if (version === "v1" && kind === "transfers" && r.method === "POST") {
-      const form = new URLSearchParams(r.body);
-      // money_movement.stripe_object_id is unique: each transfer is named apart from earlier runs'.
-      const transferId = `tr_int_${randomHex(8)}`;
-      const transfer = {
-        id: transferId,
-        object: "transfer",
-        amount: Number(form.get("amount")),
-        amount_reversed: 0,
-        currency: form.get("currency"),
-        destination: form.get("destination"),
-        source_transaction: form.get("source_transaction"),
-        transfer_group: form.get("transfer_group"),
-        metadata: {
-          license_request_id: form.get("metadata[license_request_id]"),
-        },
-        reversals: list([], `/v1/transfers/${transferId}/reversals`).json,
-      };
-      transfers.push(transfer);
-      return { json: transfer };
-    }
-    if (version === "v2" && kind === "core" && id === "accounts" && verb) {
-      return v2Account(verb, "active");
-    }
-    if (r.path === "/v1/balance_settings") {
-      return {
-        json: {
-          object: "balance_settings",
-          payments: { debit_negative_balances: true },
-        },
-      };
-    }
-    unhandled.push(`${r.method} ${r.path}`);
-    return stripeError(400, "invalid_request_error", "offline_unhandled");
-  }, env.APP_URL);
-  offline.driver = driver;
+/** A fresh account whose driver the registry hands out. */
+function installAccount(): StripeAccount {
+  const installed = stripeAccount();
+  offline.driver = installed.driver;
   offline.driverCalls = 0;
-  return { paymentIntents, sessions, transfers, seen, unhandled };
+  return installed.account;
 }
 
 beforeEach(() => {
@@ -167,43 +77,12 @@ beforeEach(() => {
 });
 afterEach(async () => {
   try {
-    await flushAfter();
-    endStderr();
+    await finishRecordedTest();
     expect(account.unhandled).toEqual([]);
   } finally {
-    dropStderr();
     offline.driver = null;
-    vi.restoreAllMocks();
   }
 });
-
-const piId = (row: LicenseRequest) => `pi_int_${row.id}`;
-const chargeId = (row: LicenseRequest) => `ch_int_${row.id}`;
-const seconds = (ms: number) => Math.floor(ms / 1000);
-
-/**
- * The request's PaymentIntent as checkout leaves it (spike S3's shape, `latest_charge` expanded): held for the total in
- * the request's currency, grouped for the transfer, authorized now with a 7-day hold; `edits` by path change it.
- */
-function holdFor(row: LicenseRequest, edits: Json = {}): Json {
-  return withValues(stripeFixture("pi-requires-capture"), {
-    id: piId(row),
-    status: "requires_capture",
-    amount: row.amountTotalCents,
-    amount_capturable: row.amountTotalCents,
-    currency: row.currency,
-    transfer_group: `license-request:${row.id}`,
-    metadata: { license_request_id: row.id, app_url: env.APP_URL },
-    "latest_charge.id": chargeId(row),
-    "latest_charge.payment_intent": piId(row),
-    "latest_charge.created": seconds(Date.now()),
-    "latest_charge.payment_method_details.card.capture_before": seconds(
-      Date.now() + 7 * DAY_MS,
-    ),
-    "latest_charge.outcome.risk_level": "normal",
-    ...edits,
-  });
-}
 
 /** The request's completed session, and its PaymentIntent (holdFor with `edits`) on the account. */
 function paid(row: LicenseRequest, edits: Json = {}): Json {
@@ -289,15 +168,6 @@ async function storedEvent(id: string) {
     .where(eq(stripeEvent.id, id));
   return row;
 }
-
-/** The driver's POSTs to `suffix` (capture, cancel, transfers): their idempotency key and form. */
-const posts = (suffix: string) =>
-  account.seen
-    .filter((r) => r.method === "POST" && r.path.endsWith(suffix))
-    .map((r) => ({
-      key: r.headers.get("idempotency-key"),
-      form: Object.fromEntries(new URLSearchParams(r.body)),
-    }));
 
 const transitionsTo = async (id: string, to: string) =>
   (await auditsOf(id, "license_request.transition")).filter(
@@ -432,7 +302,7 @@ describe("authorization through the route (02 §8.1 row 1; 07 D24, D32, D74, D95
         actorType: "stripe",
       },
     ]);
-    expect(posts("/cancel")).toEqual([]);
+    expect(account.posts("/cancel")).toEqual([]);
   });
 
   it("flags a PaymentIntent captured while the request is still in checkout, once, and changes nothing (owner answer Q-266)", async () => {
@@ -461,8 +331,8 @@ describe("authorization through the route (02 §8.1 row 1; 07 D24, D32, D74, D95
       },
     ]);
     expect(await licensesOf(row.id)).toEqual([]);
-    expect(posts("/cancel")).toEqual([]);
-    expect(posts("/capture")).toEqual([]);
+    expect(account.posts("/cancel")).toEqual([]);
+    expect(account.posts("/capture")).toEqual([]);
   });
 
   it("ignores an event for a request it doesn't know, storing it processed", async () => {
@@ -518,7 +388,7 @@ describe("authorization through the route (02 §8.1 row 1; 07 D24, D32, D74, D95
       expect(await auditsOf(row.id, "license_request.amount_mismatch")).toEqual(
         [{ data: { fields }, actorType: "stripe" }],
       );
-      expect(posts(`/v1/payment_intents/${piId(row)}/cancel`)).toEqual([
+      expect(account.posts(`/v1/payment_intents/${piId(row)}/cancel`)).toEqual([
         {
           key: `pi-cancel:${row.id}:amount_mismatch:1`,
           form: { cancellation_reason: "abandoned" },
@@ -541,10 +411,10 @@ describe("auto-approve through the route (02 §8.1; 07 D74, D75, D81; spike S8's
       autoApproveFallbackAt: null,
     });
     await onlyLicense(row.id);
-    expect(posts(`/v1/payment_intents/${piId(row)}/capture`)).toEqual([
+    expect(account.posts(`/v1/payment_intents/${piId(row)}/capture`)).toEqual([
       { key: `pi-capture:${row.id}:1`, form: {} },
     ]);
-    expect(posts("/v1/transfers")).toEqual([
+    expect(account.posts("/v1/transfers")).toEqual([
       {
         key: `transfer:${row.id}:1`,
         form: {
@@ -585,8 +455,8 @@ describe("auto-approve through the route (02 §8.1; 07 D74, D75, D81; spike S8's
       "request-new",
       "request-received",
     ]);
-    expect(posts("/capture")).toEqual([]);
-    expect(posts("/v1/transfers")).toEqual([]);
+    expect(account.posts("/capture")).toEqual([]);
+    expect(account.posts("/v1/transfers")).toEqual([]);
     expect(await licensesOf(row.id)).toEqual([]);
   });
 });
