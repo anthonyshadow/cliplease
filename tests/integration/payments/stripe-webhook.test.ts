@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { db } from "../../../src/db/client";
-import { stripeEvent } from "../../../src/db/schema";
 import type {
   LicenseRequest,
   NewLicenseRequest,
@@ -38,6 +35,7 @@ import {
   completedSession,
   deliver,
   eventBody,
+  storedEvent,
 } from "../../helpers/stripe-events";
 import { signWebhook } from "../../helpers/stripe-offline";
 
@@ -104,17 +102,6 @@ async function outcomeOf(body: string): Promise<string> {
   return (JSON.parse(response.text) as { outcome: string }).outcome;
 }
 
-const eventIdOf = (body: string): string =>
-  (JSON.parse(body) as { id: string }).id;
-
-async function storedEvent(id: string) {
-  const [row] = await db
-    .select()
-    .from(stripeEvent)
-    .where(eq(stripeEvent.id, id));
-  return row;
-}
-
 const transitionsTo = async (id: string, to: string) =>
   (await auditsOf(id, "license_request.transition")).filter(
     ({ data }) => data.to === to,
@@ -153,7 +140,7 @@ describe("the route's gate (07 D51, D96, D107)", () => {
     const body = eventBody("checkout.session.completed", {});
     const response = await deliver(body, { signature: null });
     expect(response).toMatchObject({ status: 400, text: "Missing signature" });
-    expect(await storedEvent(eventIdOf(body))).toBeUndefined();
+    expect(await storedEvent(body)).toBeUndefined();
   });
 
   it("answers a bad signature, or one made with another account's secret, with 400 and stores nothing", async () => {
@@ -168,7 +155,7 @@ describe("the route's gate (07 D51, D96, D107)", () => {
         text: "Invalid signature",
       });
     }
-    expect(await storedEvent(eventIdOf(body))).toBeUndefined();
+    expect(await storedEvent(body)).toBeUndefined();
     expect((await requestRow(row.id)).status).toBe("checkout_pending");
   });
 
@@ -179,7 +166,7 @@ describe("the route's gate (07 D51, D96, D107)", () => {
       status: 400,
       text: "Live events not accepted",
     });
-    expect(await storedEvent(eventIdOf(body))).toBeUndefined();
+    expect(await storedEvent(body)).toBeUndefined();
   });
 
   it("ignores another environment's event (its app_url) without touching the database", async () => {
@@ -193,7 +180,7 @@ describe("the route's gate (07 D51, D96, D107)", () => {
       },
     });
     expect(await outcomeOf(body)).toBe("ignored");
-    expect(await storedEvent(eventIdOf(body))).toBeUndefined();
+    expect(await storedEvent(body)).toBeUndefined();
     expect((await requestRow(row.id)).status).toBe("checkout_pending");
     expect(account.seen).toEqual([]);
   });
@@ -201,7 +188,7 @@ describe("the route's gate (07 D51, D96, D107)", () => {
   it("stores a type it doesn't handle as ignored", async () => {
     const body = eventBody("charge.refunded", { id: "ch_int_other" });
     expect(await outcomeOf(body)).toBe("ignored");
-    expect(await storedEvent(eventIdOf(body))).toMatchObject({
+    expect(await storedEvent(body)).toMatchObject({
       type: "charge.refunded",
       platformCurrency: "cad",
       processedAt: expect.any(Date),
@@ -220,7 +207,7 @@ describe("authorization through the route (02 §8.1 row 1; 07 D24, D32, D74, D95
       stripePaymentIntentId: piId(row),
       stripeChargeId: chargeId(row),
     });
-    expect(await storedEvent(eventIdOf(body))).toMatchObject({
+    expect(await storedEvent(body)).toMatchObject({
       type: "checkout.session.completed",
       platformCurrency: "cad",
       licenseRequestId: row.id,
@@ -292,7 +279,7 @@ describe("authorization through the route (02 §8.1 row 1; 07 D24, D32, D74, D95
       metadata: { license_request_id: stranger, app_url: env.APP_URL },
     });
     expect(await outcomeOf(body)).toBe("ignored");
-    expect(await storedEvent(eventIdOf(body))).toMatchObject({
+    expect(await storedEvent(body)).toMatchObject({
       platformCurrency: "cad",
       licenseRequestId: null,
       processedAt: expect.any(Date),

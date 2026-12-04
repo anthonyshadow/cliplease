@@ -33,8 +33,13 @@ export async function POST(
   if (event.livemode) {
     return new Response("Live events not accepted", { status: 400 });
   }
-  // Another environment on the same test account (07 D51): not ours, and nothing is stored.
-  if (event.type !== "ignored" && event.appUrl !== env.APP_URL) {
+  // Another environment on the same test account (07 D51): not ours, and nothing is stored. A card Checkout saved has no
+  // metadata, so a card update is matched by the plan holding the card instead (owner answer Q-278).
+  if (
+    event.type !== "ignored" &&
+    event.type !== "payment_method.automatically_updated" &&
+    event.appUrl !== env.APP_URL
+  ) {
     return Response.json({ outcome: "ignored" });
   }
   try {

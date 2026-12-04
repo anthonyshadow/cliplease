@@ -11,6 +11,7 @@ import type {
 } from "../../src/db/schema/types";
 import { renewalChargeSlot } from "../../src/lib/renewals/schedule";
 import { DAY_MS, HOUR_MS } from "../../src/lib/time";
+import { toBuyerActor } from "../../src/server/auth/actor";
 import { openDueRenewals } from "../../src/server/renewals/lock";
 import { approvingCreatorWithVideo } from "./approval-fixtures";
 import {
@@ -104,12 +105,16 @@ export const setRow = (
 export const dueNow = (id: string) =>
   setRow(id, { renewalNextAttemptAt: new Date(Date.now() - 1) });
 
+/** The chain's buyer: its email as a signed-in buyer. */
+export const buyerOf = (d: Due) =>
+  toBuyerActor({ id: `user-${d.request.id}`, email: d.request.buyerEmail });
+
 /** The keys of the row's Pay now emails (`renewal-payment-failed/<id>/<attempt>`). */
 export const payNowEmailKeys = (id: string) =>
   emailKeysStartingWith(`renewal-payment-failed/${id}/`);
 
 /** Term `licenseId`'s one renewal row. */
-async function renewalRowOf(licenseId: string): Promise<LicenseRequest> {
+export async function renewalRowOf(licenseId: string): Promise<LicenseRequest> {
   const rows = await db
     .select()
     .from(licenseRequest)
@@ -121,7 +126,10 @@ async function renewalRowOf(licenseId: string): Promise<LicenseRequest> {
 }
 
 /** A sent renewal-reminder for term `licenseId` at `sentAt` (what the notice guard reads). */
-async function sentReminder(licenseId: string, sentAt: Date): Promise<void> {
+export async function sentReminder(
+  licenseId: string,
+  sentAt: Date,
+): Promise<void> {
   await db.insert(emailLog).values({
     template: "renewal-reminder",
     recipientHash: randomBytes(32).toString("hex"),

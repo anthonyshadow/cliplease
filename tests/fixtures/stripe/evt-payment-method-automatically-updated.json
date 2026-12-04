@@ -1,0 +1,75 @@
+{
+  "id": "evt_constructed_r11",
+  "object": "event",
+  "api_version": "2026-09-30.endive",
+  "created": 1796404293,
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": null,
+    "idempotency_key": null
+  },
+  "type": "payment_method.automatically_updated",
+  "data": {
+    "object": {
+      "id": "pm_FIXTURE_new",
+      "object": "payment_method",
+      "allow_redisplay": "limited",
+      "billing_details": {
+        "address": {
+          "city": null,
+          "country": "CA",
+          "line1": null,
+          "line2": null,
+          "postal_code": null,
+          "state": null
+        },
+        "email": null,
+        "name": null,
+        "phone": null,
+        "tax_id": null
+      },
+      "card": {
+        "brand": "mastercard",
+        "checks": {
+          "address_line1_check": null,
+          "address_postal_code_check": null,
+          "cvc_check": "pass"
+        },
+        "country": "DE",
+        "display_brand": "mastercard",
+        "exp_month": 12,
+        "exp_year": 2031,
+        "fingerprint": "fingerprint_FIXTURE",
+        "funding": "credit",
+        "generated_from": null,
+        "last4": "4444",
+        "networks": {
+          "available": ["visa"],
+          "preferred": null
+        },
+        "regulated_status": "unregulated",
+        "three_d_secure_usage": {
+          "supported": true
+        },
+        "wallet": null
+      },
+      "created": 1796404246,
+      "customer": "cus_FIXTURE",
+      "customer_account": "acct_FIXTURE",
+      "livemode": false,
+      "metadata": {},
+      "shared_payment_granted_token": null,
+      "type": "card"
+    },
+    "previous_attributes": {
+      "card": {
+        "brand": "visa",
+        "display_brand": "visa",
+        "last4": "3184",
+        "exp_month": 12,
+        "exp_year": 2034
+      }
+    }
+  }
+}

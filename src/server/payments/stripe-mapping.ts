@@ -2,6 +2,7 @@ import "server-only";
 import Stripe from "stripe";
 import { APP_NAME } from "@/lib/app-name";
 import { type Currency, isOneOf } from "@/lib/domain/values";
+import { renewalCheckoutExpiresAt } from "@/lib/renewals/charge-rules";
 import { classifyRenewalDecline } from "@/lib/renewals/decline-codes";
 import { requestStatusPath } from "@/lib/urls";
 import { errorName } from "../log";
@@ -10,6 +11,7 @@ import type {
   ChargeRenewalInput,
   CheckoutReading,
   CreateCheckoutInput,
+  CreateRenewalCheckoutInput,
   FoundTransfer,
   MoneyCallFailure,
   PaymentsEvent,
@@ -76,6 +78,12 @@ const BRANDING: Stripe.Checkout.SessionCreateParams.BrandingSettings = {
   font_family: "default",
 };
 
+/** One Checkout line item of `cents` in `currency` (04 §9.32: the license, then the service fee). */
+const lineItem = (currency: Currency, name: string, cents: number) => ({
+  quantity: 1,
+  price_data: { currency, unit_amount: cents, product_data: { name } },
+});
+
 /** Stripe's limit on a Checkout `custom_text` message. */
 const CUSTOM_TEXT_MAX_CHARS = 1_200;
 
@@ -104,22 +112,18 @@ export function buildCheckoutSessionParams(
     );
   }
   const metadata = { license_request_id: input.requestId, app_url: appUrl };
-  const line = (name: string, cents: number) => ({
-    quantity: 1,
-    price_data: {
-      currency: input.currency,
-      unit_amount: cents,
-      product_data: { name },
-    },
-  });
   const status = (extra: Record<string, string>) =>
     `${appUrl}${requestStatusPath(input.requestId, input.buyerToken, extra)}`;
   return {
     mode: "payment",
     allowed_payment_method_types: ["card"],
     line_items: [
-      line(input.licenseLabel, input.licensePriceCents),
-      line(`${APP_NAME} service fee`, input.platformFeeCents),
+      lineItem(input.currency, input.licenseLabel, input.licensePriceCents),
+      lineItem(
+        input.currency,
+        `${APP_NAME} service fee`,
+        input.platformFeeCents,
+      ),
     ],
     payment_intent_data: {
       capture_method: "manual",
@@ -144,6 +148,65 @@ export function buildCheckoutSessionParams(
     branding_settings: BRANDING,
   };
 }
+
+/**
+ * A renewal row's buyer-present Checkout Session (02 §5.8; 07 D120, D125, D136; research stripe-renewals §2.3): charged
+ * now (automatic capture; the `automatic_async` default can leave `balance_transaction` null, and the creator's
+ * transfer needs it) on the chain's Customer, never with `customer_email` (spike R9 refuses both); without one, the email,
+ * and a new Customer only when the card is saved. The card is saved again while auto-renewal is on. Adaptive Pricing off
+ * (spike R7: CA$ only), the 04 §9.32 look and line items, a platform charge grouped for the renewal's transfer with no
+ * destination, fee or on-behalf-of account, and `app_url` on both metadata blocks (07 D51). The success URL keeps its
+ * literal `{CHECKOUT_SESSION_ID}`. `expiresAt` outside [now + 30 min, now + 24 h] throws (the domain never passes one).
+ */
+export function buildRenewalCheckoutParams(
+  i: Omit<CreateRenewalCheckoutInput, "idempotencyKey">,
+  ctx: { currency: Currency; appUrl: string; now: Date },
+): Stripe.Checkout.SessionCreateParams {
+  // The domain's own window (renewalCheckoutExpiresAt) keeps an in-window expiry as it is.
+  if (
+    renewalCheckoutExpiresAt(ctx.now, i.expiresAt)?.getTime() !==
+    i.expiresAt.getTime()
+  ) {
+    throw new RangeError("renewal_checkout_window");
+  }
+  const metadata = { license_request_id: i.requestId, app_url: ctx.appUrl };
+  return {
+    mode: "payment",
+    allowed_payment_method_types: ["card"],
+    client_reference_id: i.requestId,
+    ...(i.customerId
+      ? { customer: i.customerId }
+      : {
+          customer_email: i.buyerEmail,
+          ...(i.saveCard && { customer_creation: "always" as const }),
+        }),
+    adaptive_pricing: { enabled: false },
+    line_items: [
+      lineItem(ctx.currency, i.licenseLabel, i.licensePriceCents),
+      lineItem(ctx.currency, `${APP_NAME} service fee`, i.platformFeeCents),
+    ],
+    payment_intent_data: {
+      capture_method: "automatic",
+      transfer_group: transferGroupFor(i.requestId),
+      description: `${APP_NAME} renewal ${i.requestId}`,
+      metadata: {
+        ...metadata,
+        renews_license_id: i.renewsLicenseId,
+        kind: "renewal_checkout",
+      },
+      ...(i.saveCard && { setup_future_usage: "off_session" as const }),
+    },
+    metadata,
+    expires_at: Math.floor(i.expiresAt.getTime() / 1000),
+    success_url: i.successUrl,
+    cancel_url: i.cancelUrl,
+    branding_settings: BRANDING,
+  };
+}
+
+/** A session that can take no more payment (spike R8): `expired` or `complete`; undefined while it is open. */
+export const sessionEnded = (status: string | null) =>
+  oneOf(status, ["expired", "complete"] as const);
 
 /** What retrieveCheckout returns (02 §5.8): the session's ids, amount and state; its URL and expiry only while open. */
 export function toCheckoutReading(
@@ -437,8 +500,8 @@ export function classifyMoneyError(
 
 /**
  * A verified Stripe event as the app's PaymentsEvent (02 §8.1; 07 D96): the six request events by type, their
- * `app_url` and request id from metadata (a session's client_reference_id too); anything else is `ignored`. Transfers
- * are pulled, never pushed (ADR-20); the card-update event joins with P25c (07 D108).
+ * `app_url` and request id from metadata (a session's client_reference_id too), and the card-update event (07 D108,
+ * D125); anything else is `ignored`. Transfers are pulled, never pushed (ADR-20).
  */
 export function toPaymentsEvent(event: Stripe.Event): PaymentsEvent {
   const base = { id: event.id, livemode: event.livemode };
@@ -476,9 +539,38 @@ export function toPaymentsEvent(event: Stripe.Event): PaymentsEvent {
         requestId: pi.metadata.license_request_id ?? null,
       };
     }
+    case "payment_method.automatically_updated":
+      return toPaymentMethodUpdatedEvent(event);
     default:
       return { ...base, appUrl: null, type: "ignored", stripeType: event.type };
   }
+}
+
+/**
+ * The network updated a saved card (02 §8.1; 07 D120, D125): its id, Customer and new card, and the brand Stripe lists as
+ * the previous one (null when the brand didn't change). A saved card carries no metadata, so `appUrl` is null: the route
+ * exempts this event from its `app_url` check and matches it by the plan's card (owner answer Q-278). No card → ignored.
+ */
+export function toPaymentMethodUpdatedEvent(
+  event: Stripe.PaymentMethodAutomaticallyUpdatedEvent,
+): PaymentsEvent {
+  const base = { id: event.id, livemode: event.livemode, appUrl: null };
+  const method = event.data.object;
+  const { card } = method;
+  if (!card) return { ...base, type: "ignored", stripeType: event.type };
+  return {
+    ...base,
+    type: event.type,
+    paymentMethodId: method.id,
+    customerId: idOf(method.customer),
+    card: {
+      brand: card.brand,
+      last4: card.last4,
+      expMonth: card.exp_month,
+      expYear: card.exp_year,
+    },
+    previousBrand: event.data.previous_attributes?.card?.brand ?? null,
+  };
 }
 
 /** The id of an expandable field: the string itself, or the expanded object's id. */

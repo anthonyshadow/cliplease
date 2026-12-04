@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import Stripe from "stripe";
-import type { CreateCheckoutInput } from "../../src/server/payments/driver";
+import type {
+  CreateCheckoutInput,
+  CreateRenewalCheckoutInput,
+} from "../../src/server/payments/driver";
 import {
   createStripeClient,
   createStripeDriver,
@@ -150,6 +153,26 @@ export const checkoutInput = (
   checkoutExpiresAt: new Date("2026-12-03T20:00:00Z"),
   saveCardForRenewal: false,
   renewalConsentLine: null,
+  ...over,
+});
+
+/** A renewal row's recovery Checkout (P25d): CA$4,725.00 + CA$472.50, the card saved, open for an hour. */
+export const renewalCheckoutInput = (
+  appUrl: string,
+  over: Partial<CreateRenewalCheckoutInput> = {},
+): CreateRenewalCheckoutInput => ({
+  requestId: "r1",
+  renewsLicenseId: "l1",
+  customerId: "cus_FIXTURE",
+  buyerEmail: "buyer@example.com",
+  licensePriceCents: 472_500,
+  platformFeeCents: 47_250,
+  licenseLabel: "Renewal · Exclusive license · First snow",
+  saveCard: true,
+  expiresAt: new Date(Date.now() + 60 * 60_000),
+  successUrl: `${appUrl}/licenses/l1?session_id={CHECKOUT_SESSION_ID}`,
+  cancelUrl: `${appUrl}/licenses/l1?checkout=canceled`,
+  idempotencyKey: "renewal-checkout:r1:2",
   ...over,
 });
 

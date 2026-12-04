@@ -15,7 +15,7 @@ import type { License } from "../../src/db/schema/types";
 import { LicenseSnapshotV1Schema } from "../../src/lib/licensing/snapshot";
 import { isPaymentNeeded } from "../../src/lib/renewals/charge-rules";
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "../../src/lib/time";
-import { RENEWALS, toBuyerActor, WEBHOOK } from "../../src/server/auth/actor";
+import { RENEWALS, WEBHOOK } from "../../src/server/auth/actor";
 import { getAuthorization } from "../../src/server/payments";
 import type {
   Authorization,
@@ -38,6 +38,7 @@ import { markRenewalPaid } from "../../src/server/renewals/paid";
 import { flushAfter } from "../helpers/after";
 import { resetDb } from "../helpers/db";
 import {
+  buyerOf,
   type Due,
   dueChain,
   dueNow,
@@ -103,10 +104,6 @@ const issuedBy = async (requestId: string): Promise<License | undefined> =>
 
 const chargeKeys = () =>
   scripted.renewalCalls("chargeRenewal").map((c) => c.key);
-
-/** The fake's buyer: the chain's email as a signed-in buyer. */
-const buyerOf = (d: Due) =>
-  toBuyerActor({ id: `user-${d.request.id}`, email: d.request.buyerEmail });
 
 describe("the off-session charge, paid (J13.10; 03 T16, T17; 07 D116, D134)", () => {
   it("charges the row's amount once with key :1, approves it at the payment, and issues the next term from the old end", async () => {

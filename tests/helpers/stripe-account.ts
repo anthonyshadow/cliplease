@@ -16,11 +16,12 @@ import {
 } from "./stripe-offline";
 import { txDepth } from "./tx-depth";
 
-// A small model of the CAD platform account for [int] tests on the Stripe driver (P25, P25b, P25c): its PaymentIntents,
-// sessions, transfers, refunds, reversals and saved cards by id, answered in process by an offline client. Capture and
-// cancel move a PaymentIntent, a transfer joins its group's list, a refund gives the payment back in full and a reversal
-// takes the transfer back in full; a second of either is refused as Stripe refuses it (spike S6). A session is created
-// open; an off-session renewal charge succeeds at once on the Customer's card (spike R3); a card detached twice is
+// A small model of the CAD platform account for [int] tests on the Stripe driver (P25, P25b, P25c, P25d): its
+// PaymentIntents, sessions, transfers, refunds, reversals and saved cards by id, answered in process by an offline
+// client. Capture and cancel move a PaymentIntent, a transfer joins its group's list, a refund gives the payment back in
+// full and a reversal takes the transfer back in full; a second of either is refused as Stripe refuses it (spike S6). A
+// session is created open, expires only while open (spike R8) and is paid as the buyer would pay it (paySession, spike
+// R7); an off-session renewal charge succeeds at once on the Customer's card (spike R3); a card detached twice is
 // refused as spike R2 recorded.
 
 export type Json = Record<string, unknown>;
@@ -56,6 +57,20 @@ export type StripeAccount = {
   refundOutside(paymentIntentId: string): void;
   /** A full reversal made outside the app (the Dashboard's): no metadata. */
   reverseOutside(transferId: string): void;
+  /**
+   * The buyer pays open session `sessionId` on the hosted page with `card` at `paidAt` (spike R7; R7's card, now, unless
+   * said): a succeeded, automatically captured PaymentIntent with the session's PaymentIntent data, on its Customer; the
+   * session complete. No event is sent.
+   */
+  paySession(sessionId: string, o?: { card?: PaidCard; paidAt?: Date }): Json;
+};
+
+/** The card a buyer pays a recovery session with (spike R7's Visa ending 3184 by default). */
+export type PaidCard = { id: string; brand: string; last4: string };
+export const RECOVERY_CARD: PaidCard = {
+  id: "pm_test_new",
+  brand: "visa",
+  last4: "3184",
 };
 
 /** `node[key]` when node is an object. */
@@ -64,12 +79,17 @@ export const at = (node: unknown, key: string): unknown =>
     ? Reflect.get(node, key)
     : undefined;
 
-/** The `metadata[key]` fields of a form as Stripe stores them. */
-function metadataOf(form: URLSearchParams): Record<string, string> {
+/** The `metadata[key]` fields of a form as Stripe stores them (`under[metadata][key]` for a nested object's). */
+function metadataOf(
+  form: URLSearchParams,
+  under?: string,
+): Record<string, string> {
   const metadata: Record<string, string> = {};
+  const opening = under ? `${under}[metadata][` : "metadata[";
   for (const [key, value] of form) {
-    const name = /^metadata\[(.+)\]$/.exec(key)?.[1];
-    if (name) metadata[name] = value;
+    if (key.startsWith(opening) && key.endsWith("]")) {
+      metadata[key.slice(opening.length, -1)] = value;
+    }
   }
   return metadata;
 }
@@ -102,10 +122,15 @@ export const SECOND_DETACH: StripeAnswer = stripeError(
   "invalid_request_error",
 );
 
+/** Spike R8: Stripe refuses to expire a session that isn't open, a 400 with no code (the driver reads the session back). */
+const EXPIRE_REFUSED: StripeAnswer = stripeError(400, "invalid_request_error");
+
 /** The account, and the CAD Stripe driver whose calls it answers (for the app at APP_URL). */
 export function stripeAccount() {
   const paymentIntents = new Map<string, Json>();
   const sessions = new Map<string, Json>();
+  /** Each session's create form: the PaymentIntent data paySession carries over. */
+  const sessionForms = new Map<string, URLSearchParams>();
   const transfers: Json[] = [];
   const refunds: Json[] = [];
   const reversals = new Map<string, Json[]>();
@@ -194,6 +219,7 @@ export function stripeAccount() {
       id: sessionId,
       object: "checkout.session",
       client_reference_id: form.get("client_reference_id"),
+      customer: form.get("customer"),
       payment_intent: null,
       amount_total: total,
       currency: form.get("line_items[0][price_data][currency]"),
@@ -203,7 +229,74 @@ export function stripeAccount() {
       metadata: metadataOf(form),
     };
     sessions.set(sessionId, session);
+    sessionForms.set(sessionId, form);
     return { json: session };
+  }
+
+  /** Expires an open session; any other is refused as spike R8 recorded. */
+  function expireSession(sessionId: string): StripeAnswer {
+    const session = sessions.get(sessionId);
+    if (!session) return missing();
+    if (session.status !== "open") return EXPIRE_REFUSED;
+    const expired = { ...session, status: "expired", url: null };
+    sessions.set(sessionId, expired);
+    return { json: expired };
+  }
+
+  /** paySession: the recovery PaymentIntent spike R7 recorded, made from the session's form, its charge as R3's reads. */
+  function paySession(
+    sessionId: string,
+    {
+      card = RECOVERY_CARD,
+      paidAt = new Date(),
+    }: { card?: PaidCard; paidAt?: Date } = {},
+  ): Json {
+    const session = sessions.get(sessionId);
+    const form = sessionForms.get(sessionId);
+    if (!session || !form || session.status !== "open") {
+      throw new Error(`no open session ${sessionId}`);
+    }
+    const paymentIntentId = `pi_int_${randomHex(8)}`;
+    const customer =
+      form.get("customer") ??
+      (form.get("customer_creation") ? `cus_int_${randomHex(6)}` : null);
+    const amount = Number(session.amount_total);
+    const charge = withValues(stripeFixture("pi-renewal-succeeded"), {
+      "latest_charge.id": `ch_int_${randomHex(8)}`,
+      "latest_charge.amount": amount,
+      "latest_charge.amount_captured": amount,
+      "latest_charge.currency": session.currency,
+      "latest_charge.customer": customer,
+      "latest_charge.payment_intent": paymentIntentId,
+      "latest_charge.payment_method": card.id,
+      "latest_charge.created": seconds(paidAt.getTime()),
+    }).latest_charge;
+    const paid = withValues(stripeFixture("pi-renewal-checkout-succeeded"), {
+      id: paymentIntentId,
+      amount,
+      amount_received: amount,
+      currency: session.currency,
+      customer,
+      created: seconds(paidAt.getTime()),
+      latest_charge: charge,
+      setup_future_usage: form.get("payment_intent_data[setup_future_usage]"),
+      transfer_group: form.get("payment_intent_data[transfer_group]"),
+      description: form.get("payment_intent_data[description]"),
+      metadata: metadataOf(form, "payment_intent_data"),
+      "payment_method.id": card.id,
+      "payment_method.customer": customer,
+      "payment_method.card.brand": card.brand,
+      "payment_method.card.display_brand": card.brand,
+      "payment_method.card.last4": card.last4,
+    });
+    paymentIntents.set(paymentIntentId, paid);
+    sessions.set(sessionId, {
+      ...session,
+      status: "complete",
+      url: null,
+      payment_intent: paymentIntentId,
+    });
+    return paid;
   }
 
   /** An off-session renewal charge (spike R3's shape): succeeded at once on the Customer's saved card. */
@@ -268,7 +361,7 @@ export function stripeAccount() {
 
   /** What the account does with request `r`, and its answer. */
   function model(r: SeenStripeRequest): StripeAnswer {
-    const [, version, kind, id, verb] = r.path.split("/");
+    const [, version, kind, id, verb, action] = r.path.split("/");
     const form = new URLSearchParams(r.body);
     if (version === "v1" && kind === "payment_intents" && !id) {
       if (r.method === "GET") return customerPayments(r.query);
@@ -307,6 +400,8 @@ export function stripeAccount() {
       }
     }
     if (version === "v1" && kind === "checkout" && id === "sessions" && verb) {
+      if (r.method === "POST" && action === "expire")
+        return expireSession(verb);
       const session = sessions.get(verb);
       return session ? { json: session } : missing();
     }
@@ -404,6 +499,7 @@ export function stripeAccount() {
     reverseOutside(transferId) {
       takeBack(transferId, {});
     },
+    paySession,
   };
   return { driver, account };
 }

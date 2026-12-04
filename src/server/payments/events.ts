@@ -103,6 +103,21 @@ async function claim(
   return retried !== undefined;
 }
 
+/** Another platform account's event (07 D96): audited on the event, changes nothing, and stays ignored. */
+async function currencyMismatch(
+  e: PaymentsEvent,
+  data: { requestId: string } | { planId: string },
+  requestId: string | null,
+): Promise<Handled> {
+  await writeAudit(db, WEBHOOK, {
+    action: "stripe_event.currency_mismatch",
+    entityType: "stripe_event",
+    entityId: e.id,
+    data,
+  });
+  return { outcome: "ignored", requestId, lastError: "currency_mismatch" };
+}
+
 function objectIdOf(e: PaymentsEvent): string | null {
   if (e.type === "ignored") return null;
   if (e.type === "payment_method.automatically_updated") {
@@ -120,12 +135,16 @@ async function handle(
     return { outcome: "ignored", requestId: null, lastError: null };
   }
   if (e.type === "payment_method.automatically_updated") {
-    // A saved card the network updated: its plan's card (07 D120). No request: the event links none.
+    // A saved card the network updated: its plan's card (07 D120). No request: the event links none. A plan on another
+    // platform account is that account's, as for a request (07 D96; owner answer Q-278).
     const updated = await applyPaymentMethodUpdate(
       e,
       platformCurrency,
       WEBHOOK,
     );
+    if (updated.outcome === "currency_mismatch") {
+      return currencyMismatch(e, { planId: updated.planId }, null);
+    }
     return { outcome: updated.outcome, requestId: null, lastError: null };
   }
   const row = await resolveRequest(e);
@@ -136,13 +155,7 @@ async function handle(
   const requestId = row.id;
   // Another account's event for this request: before any transition or payments call (07 D96).
   if (row.currency !== platformCurrency) {
-    await writeAudit(db, WEBHOOK, {
-      action: "stripe_event.currency_mismatch",
-      entityType: "stripe_event",
-      entityId: e.id,
-      data: { requestId },
-    });
-    return { outcome: "ignored", requestId, lastError: "currency_mismatch" };
+    return currencyMismatch(e, { requestId }, requestId);
   }
   // A renewal row (07 D120): its own branch; the license checkout's handlers never see one.
   if (row.origin !== "checkout") {

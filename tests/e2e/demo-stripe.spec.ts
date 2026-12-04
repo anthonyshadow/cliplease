@@ -1,14 +1,10 @@
-import { execFileSync } from "node:child_process";
 import {
   type Browser,
   type BrowserContext,
   expect,
-  type Frame,
   type Page,
   test,
 } from "@playwright/test";
-import { Client } from "pg";
-import Stripe from "stripe";
 import { LICENSE_PAGE_COPY } from "../../src/lib/licensing/license-page";
 import { PAYOUT_LINE_COPY } from "../../src/lib/licensing/payout-line";
 import { REQUEST_STATUS_COPY } from "../../src/lib/licensing/request-status";
@@ -25,6 +21,15 @@ import { approveInInbox, declineRequest, publishPost } from "./helpers/flows";
 import { connectDemo, libraryPostId, POST_01 } from "./helpers/library";
 import { pressLocator } from "./helpers/press";
 import { signInWithEmail } from "./helpers/sign-in";
+import { payInStripeCheckout, TEST_CARDS } from "./helpers/stripe-checkout";
+import {
+  devClock,
+  devRows,
+  expectDevServer,
+  STRIPE_CREATOR,
+  stripe,
+  transfersOf,
+} from "./helpers/stripe-dev";
 
 // The demo on real Stripe (P25 Task 7; 01 J7–J9, J11.4; 07 D74, D95, D99; spike S6; owner answer Q-264): local only,
 // tagged @stripe, run by `bun run test:e2e:stripe` (playwright.stripe.config.ts) against the dev server on the Stripe
@@ -33,18 +38,7 @@ import { signInWithEmail } from "./helpers/sign-in";
 // 390 × 844 pays in Stripe's hosted Checkout with Stripe's test card, three times: approved (the CAD platform charge
 // captured, one transfer of the license price sourced from it), declined and expired (both canceled, nothing received).
 // The database checks read the dev database in a read-only session (Q-264's exception to Q-188); the dev clock is the
-// app's own script. Nothing secret is printed.
-
-const HANDLE = "p24creator1";
-const CREATOR_EMAIL = "p24-creator-1@example.com";
-
-/** Stripe's published test card (S1b), its expiry, CVC and a US ZIP. */
-const CARD = {
-  number: "4242424242424242",
-  expiry: "1234",
-  cvc: "123",
-  zip: "10001",
-};
+// app's own script (helpers/stripe-dev.ts). Nothing secret is printed.
 
 /** A license choice and the total its Request button shows. */
 type PricedChoice = LicenseChoice & { totalCents: number };
@@ -71,31 +65,7 @@ const ORGANIC_US = {
 const RUN = Date.now().toString(36);
 const licensee = (step: string) => `Stripe e2e ${RUN} ${step}`;
 
-function required(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`demo-stripe: ${name} is unset in .env.local`);
-  return value;
-}
-
-/** The CAD platform account's API (07 D95), on the SDK's pinned version (the driver's, unit-tested). */
-const stripe = () => new Stripe(required("STRIPE_SECRET_KEY_CAD"));
-
-/** Rows from the dev database in a read-only session (Q-264): the spec never writes there. */
-async function devRows<T extends object>(
-  sql: string,
-  params: unknown[],
-): Promise<T[]> {
-  const client = new Client({
-    connectionString: required("DATABASE_URL_UNPOOLED"),
-  });
-  await client.connect();
-  try {
-    await client.query("set session characteristics as transaction read only");
-    return (await client.query<T>(sql, params)).rows;
-  } finally {
-    await client.end();
-  }
-}
+const HANDLE = STRIPE_CREATOR.handle;
 
 type StoredRequest = {
   status: string;
@@ -124,26 +94,6 @@ async function paymentIntentOf(requestId: string) {
   return stripe().paymentIntents.retrieve(paymentIntentId);
 }
 
-const transfersOf = async (requestId: string) =>
-  (
-    await stripe().transfers.list({
-      transfer_group: `license-request:${requestId}`,
-      limit: 10,
-    })
-  ).data;
-
-/** The dev server is up, on the route P25 added: anything else stops here with what to start. */
-async function expectDevServer(page: Page) {
-  const response = await page.request
-    .post("/api/stripe/webhook/cad", { data: "{}" })
-    .catch(() => null);
-  if (response?.status() !== 400) {
-    throw new Error(
-      "demo-stripe: start the dev server with the Stripe driver (`dev-stripe`) and `stripe listen --project-name cliplease-cad --forward-to localhost:3000/api/stripe/webhook/cad` first",
-    );
-  }
-}
-
 /**
  * p24creator1's published video (the first one), else Demo post 01 published now: Demo linked first when it isn't.
  * Returns the link a buyer opens.
@@ -168,48 +118,9 @@ async function creatorVideo(page: Page): Promise<string> {
   return new URL(shareUrl).pathname;
 }
 
-/**
- * Checkout's payment form: hosted Checkout draws its card fields in a Stripe Elements frame, not in the page itself
- * (P25's run: `#payment-numberInput` and the rest), so the frame that holds them.
- */
-async function paymentForm(page: Page): Promise<Frame> {
-  const holds = async (frame: Frame) =>
-    (await frame
-      .locator("#payment-numberInput")
-      .count()
-      .catch(() => 0)) > 0;
-  let form: Frame | undefined;
-  await expect
-    .poll(
-      async () => {
-        for (const frame of page.frames()) {
-          if (await holds(frame)) form = frame;
-        }
-        return form !== undefined;
-      },
-      { timeout: 30_000 },
-    )
-    .toBe(true);
-  if (!form) throw new Error("demo-stripe: no payment form in Checkout");
-  return form;
-}
-
-/** Stripe's hosted Checkout, paid with the test card: lands on the buyer's /r with Stripe's session id. */
+/** Stripe's hosted Checkout, paid with the test card (S1b): lands on the buyer's /r with Stripe's session id. */
 async function payInCheckout(page: Page): Promise<string> {
-  await page.waitForURL(/^https:\/\/checkout\.stripe\.com\//, {
-    timeout: 30_000,
-  });
-  const form = await paymentForm(page);
-  const type = (id: string, text: string) =>
-    form.locator(id).pressSequentially(text, { delay: 20 });
-  await type("#payment-numberInput", CARD.number);
-  await type("#payment-expiryInput", CARD.expiry);
-  await type("#payment-cvcInput", CARD.cvc);
-  await form.locator("#payment-nameInput").fill("Sam Lee");
-  // The country first: the ZIP field shows for the United States.
-  await form.locator("#payment-countryInput").selectOption("US");
-  await type("#payment-postalCodeInput", CARD.zip);
-  await form.getByTestId("payment-form-submit-button").click();
+  await payInStripeCheckout(page, { card: TEST_CARDS.visa });
   await page.waitForURL(/\/r\/[0-9a-f-]{36}\?t=[^&]+&session_id=cs_test_/, {
     timeout: 60_000,
   });
@@ -271,7 +182,7 @@ test("@stripe the demo on Stripe test mode in CAD: approved, declined, expired (
 
   const path =
     await test.step("p24creator1 signs in and has a published video", async () => {
-      await signInWithEmail(page, CREATOR_EMAIL, "/dashboard");
+      await signInWithEmail(page, STRIPE_CREATOR.email, "/dashboard");
       return creatorVideo(page);
     });
 
@@ -366,12 +277,9 @@ test("@stripe the demo on Stripe test mode in CAD: approved, declined, expired (
     );
     const statusUrl = buyer.url();
     // The app's dev clock on the dev database (development only), then its cron call with CRON_SECRET.
-    const printed = execFileSync(
-      "bunx",
-      ["tsx", "scripts/dev-expire-request.ts", requestId],
-      { env: { ...process.env, NODE_ENV: "development" }, encoding: "utf8" },
-    );
-    expect(JSON.parse(printed.trim())).toMatchObject({ requestId });
+    expect(devClock("dev-expire-request.ts", [requestId])).toMatchObject({
+      requestId,
+    });
     await expectReleased(requestId);
     expect((await storedRequest(requestId)).status).toBe("expired");
     await buyer.goto(statusUrl);

@@ -36,11 +36,14 @@ export async function handleRenewalEvent(
 ): Promise<"processed" | "ignored"> {
   switch (e.type) {
     case "checkout.session.completed": {
-      const paymentIntentId =
-        e.paymentIntentId ??
-        (await retrieveCheckout(row.currency, e.sessionId)).paymentIntentId;
-      if (!paymentIntentId) return "ignored";
-      await paidBy(row, paymentIntentId);
+      // Re-read, never the event body (02 §8.1 step 3; P25d): the session Stripe holds now must be this row's, and its
+      // PaymentIntent, re-read in paidBy, must have succeeded. The PaymentIntent decides, not the session's status: the
+      // stateless fake reads a renewal session as open until the row is approved.
+      const session = await retrieveCheckout(row.currency, e.sessionId);
+      if (session.requestId !== row.id || !session.paymentIntentId) {
+        return "ignored";
+      }
+      await paidBy(row, session.paymentIntentId);
       return "processed";
     }
     case "payment_intent.succeeded":

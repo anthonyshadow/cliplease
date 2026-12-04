@@ -1,0 +1,249 @@
+{
+  "id": "pi_FIXTURE",
+  "object": "payment_intent",
+  "allowed_payment_method_types": ["card"],
+  "amount": 519750,
+  "amount_capturable": 0,
+  "amount_details": {
+    "shipping": {
+      "amount": 0,
+      "from_postal_code": null,
+      "to_postal_code": null
+    },
+    "tax": {
+      "total_tax_amount": 0
+    },
+    "tip": {}
+  },
+  "amount_received": 519750,
+  "application": null,
+  "application_fee_amount": null,
+  "automatic_payment_methods": null,
+  "canceled_at": null,
+  "cancellation_reason": null,
+  "capture_method": "automatic",
+  "confirmation_method": "automatic",
+  "created": 1796404246,
+  "currency": "cad",
+  "customer": "cus_FIXTURE",
+  "customer_account": "acct_FIXTURE",
+  "description": "ClipLease renewal spike-r7",
+  "excluded_payment_method_types": null,
+  "last_payment_error": null,
+  "latest_charge": {
+    "id": "ch_FIXTURE",
+    "object": "charge",
+    "amount": 519750,
+    "amount_captured": 519750,
+    "amount_refunded": 0,
+    "application": null,
+    "application_fee": null,
+    "application_fee_amount": null,
+    "balance_transaction": "txn_FIXTURE",
+    "billing_details": {
+      "address": {
+        "city": null,
+        "country": "CA",
+        "line1": null,
+        "line2": null,
+        "postal_code": null,
+        "state": null
+      },
+      "email": null,
+      "name": null,
+      "phone": null,
+      "tax_id": null
+    },
+    "calculated_statement_descriptor": "Stripe",
+    "captured": true,
+    "created": 1796404257,
+    "currency": "cad",
+    "customer": "cus_FIXTURE",
+    "description": "ClipLease renewal spike-r7",
+    "destination": null,
+    "dispute": null,
+    "disputed": false,
+    "failure_balance_transaction": null,
+    "failure_code": null,
+    "failure_message": null,
+    "fraud_details": {},
+    "livemode": false,
+    "metadata": {
+      "app_url": "spike",
+      "kind": "renewal_checkout",
+      "license_request_id": "spike-r7",
+      "renews_license_id": "spike-license"
+    },
+    "on_behalf_of": null,
+    "order": null,
+    "outcome": {
+      "advice_code": null,
+      "network_advice_code": null,
+      "network_decline_code": null,
+      "network_status": "approved_by_network",
+      "reason": null,
+      "risk_level": "normal",
+      "risk_score": 5,
+      "seller_message": "Payment complete.",
+      "type": "authorized"
+    },
+    "paid": true,
+    "payment_intent": "pi_FIXTURE",
+    "payment_method": "pm_FIXTURE_new",
+    "payment_method_details": {
+      "card": {
+        "amount_authorized": 519750,
+        "authorization_code": "899935",
+        "brand": "visa",
+        "checks": {
+          "address_line1_check": null,
+          "address_postal_code_check": null,
+          "cvc_check": "pass"
+        },
+        "country": "DE",
+        "electronic_commerce_indicator": "05",
+        "exp_month": 12,
+        "exp_year": 2034,
+        "extended_authorization": {
+          "status": "disabled"
+        },
+        "fingerprint": "fingerprint_FIXTURE",
+        "funding": "credit",
+        "incremental_authorization": {
+          "status": "unavailable"
+        },
+        "installments": null,
+        "last4": "3184",
+        "mandate": null,
+        "multicapture": {
+          "status": "unavailable"
+        },
+        "network": "visa",
+        "network_token": {
+          "used": false
+        },
+        "network_transaction_id": "network_transaction_id_FIXTURE",
+        "overcapture": {
+          "maximum_amount_capturable": 519750,
+          "status": "unavailable"
+        },
+        "regulated_status": "unregulated",
+        "three_d_secure": {
+          "authentication_flow": "challenge",
+          "electronic_commerce_indicator": "05",
+          "exemption_indicator": null,
+          "result": "authenticated",
+          "result_reason": null,
+          "transaction_id": "41e89cf9-c01c-40d5-b13e-612495e86752",
+          "version": "2.1.0"
+        },
+        "transaction_link_id": null,
+        "wallet": null
+      },
+      "type": "card"
+    },
+    "radar_options": {},
+    "receipt_email": null,
+    "receipt_number": null,
+    "refunded": false,
+    "review": null,
+    "shipping": null,
+    "source": null,
+    "source_transfer": null,
+    "statement_descriptor": null,
+    "statement_descriptor_suffix": null,
+    "status": "succeeded",
+    "transfer_data": null,
+    "transfer_group": "license-request:spike-r7"
+  },
+  "livemode": false,
+  "managed_payments": {
+    "enabled": false
+  },
+  "metadata": {
+    "app_url": "spike",
+    "kind": "renewal_checkout",
+    "license_request_id": "spike-r7",
+    "renews_license_id": "spike-license"
+  },
+  "next_action": null,
+  "on_behalf_of": null,
+  "payment_details": {
+    "customer_reference": null,
+    "order_reference": "cs_FIXTURE"
+  },
+  "payment_method": {
+    "id": "pm_FIXTURE_new",
+    "object": "payment_method",
+    "allow_redisplay": "limited",
+    "billing_details": {
+      "address": {
+        "city": null,
+        "country": "CA",
+        "line1": null,
+        "line2": null,
+        "postal_code": null,
+        "state": null
+      },
+      "email": null,
+      "name": null,
+      "phone": null,
+      "tax_id": null
+    },
+    "card": {
+      "brand": "visa",
+      "checks": {
+        "address_line1_check": null,
+        "address_postal_code_check": null,
+        "cvc_check": "pass"
+      },
+      "country": "DE",
+      "display_brand": "visa",
+      "exp_month": 12,
+      "exp_year": 2034,
+      "fingerprint": "fingerprint_FIXTURE",
+      "funding": "credit",
+      "generated_from": null,
+      "last4": "3184",
+      "networks": {
+        "available": ["visa"],
+        "preferred": null
+      },
+      "regulated_status": "unregulated",
+      "three_d_secure_usage": {
+        "supported": true
+      },
+      "wallet": null
+    },
+    "created": 1796404246,
+    "customer": "cus_FIXTURE",
+    "customer_account": "acct_FIXTURE",
+    "livemode": false,
+    "metadata": {},
+    "shared_payment_granted_token": null,
+    "type": "card"
+  },
+  "payment_method_configuration_details": null,
+  "payment_method_options": {
+    "card": {
+      "installments": null,
+      "mandate_options": null,
+      "network": null,
+      "request_three_d_secure": "automatic"
+    }
+  },
+  "payment_method_types": ["card"],
+  "payment_record": null,
+  "processing": null,
+  "receipt_email": null,
+  "review": null,
+  "setup_future_usage": "off_session",
+  "shared_payment_granted_token": null,
+  "shipping": null,
+  "source": null,
+  "statement_descriptor": null,
+  "statement_descriptor_suffix": null,
+  "status": "succeeded",
+  "transfer_data": null,
+  "transfer_group": "license-request:spike-r7"
+}

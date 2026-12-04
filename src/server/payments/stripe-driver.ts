@@ -27,12 +27,14 @@ import {
   buildCheckoutSessionParams,
   buildRefundParams,
   buildRenewalChargeParams,
+  buildRenewalCheckoutParams,
   buildReversalParams,
   classifyMoneyError,
   classifyRenewalChargeError,
   classifyStripeError,
   mapPayoutsStatus,
   newestGivenBack,
+  sessionEnded,
   toAuthorization,
   toCheckoutReading,
   toFoundTransfer,
@@ -43,8 +45,8 @@ import {
 } from "./stripe-mapping";
 
 // The Stripe driver (02 §5.8, 07 D74, D95, D139): one per currency's platform account, separate charges and transfers.
-// P24 built the Connect half, P25 the license checkout, P25b the revoke's refund and take-back, and P25c the saved card
-// and the off-session renewal charge; the renewal Checkout is P25d's.
+// P24 built the Connect half, P25 the license checkout, P25b the revoke's refund and take-back, P25c the saved card and
+// the off-session renewal charge, and P25d the renewal Checkout and the expiry of a stored session.
 
 /** Must equal Stripe.API_VERSION of the pinned stripe@23.0.0 (unit-tested). */
 export const STRIPE_API_VERSION = "2026-09-30.endive";
@@ -95,11 +97,6 @@ const FAKE_ACCOUNT_READING: PayoutsReading = {
   needsInfo: false,
 };
 
-/** A driver method a later prompt builds: it throws until then. */
-const arrivesIn = (what: string) => async (): Promise<never> => {
-  throw new Error(`Stripe ${what}`);
-};
-
 /** Runs a Stripe write; its failure is the money-call outcome classifyStripeError makes of it. */
 async function outcome(
   call: () => Promise<unknown>,
@@ -127,6 +124,15 @@ function moneyFailure(
     kind,
   });
   return { ok: false, kind, code };
+}
+
+/** A session Stripe didn't expire and still reads as open, or couldn't be read: transient, logged with its code only. */
+function expireFailed(sessionId: string, code: string): MoneyCallFailure {
+  logEvent("warn", "payments.checkout_expire_failed", {
+    sessionId,
+    stripeCode: code,
+  });
+  return { ok: false, kind: "transient", code };
 }
 
 /** A reconcile read that threw: Stripe's state is unknown, so the domain's next claim reconciles again. */
@@ -191,7 +197,6 @@ export function createStripeDriver({
     }
   }
 
-  const recovery = arrivesIn("renewal Checkout arrives in P25d");
   return {
     name: "stripe",
     currency,
@@ -450,7 +455,51 @@ export function createStripeDriver({
         .filter((pi) => pi.metadata.license_request_id === requestId)
         .map(toRenewalPayment);
     },
-    createRenewalCheckout: recovery,
-    expireCheckout: recovery,
+    async createRenewalCheckout({ idempotencyKey, ...i }) {
+      try {
+        // The domain's renewal-checkout:<id>:<attempt> key, passed through. The input carries no currency: the wrapper
+        // picked this driver by the plan's, and the lines are in this account's (owner answer Q-282).
+        const session = await client.checkout.sessions.create(
+          buildRenewalCheckoutParams(i, { currency, appUrl, now: new Date() }),
+          { idempotencyKey },
+        );
+        if (!session.url) {
+          throw new Error("stripe driver: a session with no URL");
+        }
+        return { sessionId: session.id, url: session.url };
+      } catch (error) {
+        // The domain releases its claim and shows "Couldn't start checkout. Try again." (P22e).
+        logEvent("warn", "payments.renewal_checkout_failed", {
+          requestId: i.requestId,
+          stripeCode: classifyStripeError(error).code,
+        });
+        throw error;
+      }
+    },
+    async expireCheckout(sessionId, idempotencyKey) {
+      let status: string | null;
+      let code: string;
+      try {
+        ({ status } = await client.checkout.sessions.expire(
+          sessionId,
+          {},
+          { idempotencyKey },
+        ));
+        code = `session_${status}`;
+      } catch (error) {
+        // Spike R8: Stripe refuses to expire a session that isn't open (400, no code), so the session is read back
+        // instead of the message: a completed one is adopted by the caller (the double-payment guard, 07 D120). If
+        // Stripe can't be read either, it is still unknown and the caller tries again later.
+        code = classifyStripeError(error).code;
+        status = await client.checkout.sessions.retrieve(sessionId).then(
+          (s) => s.status,
+          () => null,
+        );
+      }
+      const ended = sessionEnded(status);
+      return ended
+        ? { ok: true, status: ended }
+        : expireFailed(sessionId, code);
+    },
   };
 }

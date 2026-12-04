@@ -7,6 +7,7 @@ import { PRIMARY_WIDTH } from "@/components/ui/primary-width";
 import { useFormAction } from "@/components/ui/use-form-action";
 import { RENEWAL_COPY } from "@/lib/renewals/display";
 import type { ActionError } from "@/lib/result";
+import { cn } from "@/lib/utils";
 
 /** The page's payRenewalNow, bound to its license. */
 export type PayNowAction = (
@@ -18,7 +19,8 @@ export type PayNowAction = (
  * A renewal Checkout's form (Pay now, Renew now, Renew for): `children` (Renew's opt-in), then a form post of `action`,
  * which reads "Starting checkout…" while it runs and then goes to Checkout (a full navigation, never prefetched). A
  * refusal shows above the button in a Banner, announced again on each refusal (never red: 04 §9.37); "already paid" is
- * info. Full width below md, its own width from md (07 D149); its label wraps at 320; `note` under it.
+ * info. Full width below md, its own width from md (07 D149); its label, which carries the total, wraps at 320 and
+ * draws its figures tabular (P25d); `note` under it.
  */
 export function RenewalCheckoutForm({
   action,
@@ -48,7 +50,7 @@ export function RenewalCheckoutForm({
         wrap
         loading={pending}
         loadingLabel={RENEWAL_COPY.payNow.pending}
-        className={PRIMARY_WIDTH}
+        className={cn(PRIMARY_WIDTH, "tabular-nums")}
       >
         {label}
       </Button>

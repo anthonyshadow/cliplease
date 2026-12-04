@@ -1,0 +1,5 @@
+{
+  "message": "Only Checkout Sessions with a status in [\"open\"] can be expired. This Checkout Session has a status of `complete`.",
+  "type": "invalid_request_error",
+  "statusCode": 400
+}

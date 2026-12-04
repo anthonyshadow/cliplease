@@ -9,6 +9,7 @@ import {
   OFFLINE_STRIPE_KEY,
   OFFLINE_WEBHOOK_SECRET,
   offlineStripeDriver,
+  renewalCheckoutInput,
   type SeenStripeRequest,
   type StripeAnswer,
   signWebhook,
@@ -17,9 +18,10 @@ import {
   v2Account,
   withValues,
 } from "../../../tests/helpers/stripe-offline";
+import type { CreateRenewalCheckoutInput } from "./driver";
 import { STRIPE_API_VERSION, stripeClient } from "./stripe-driver";
 
-// The Stripe driver (P24's Connect half, P25's license checkout, P25b's refund and take-back; 02 §5.8, 07 D74, D86,
+// The Stripe driver (P24's Connect half, P25's license checkout, P25b's refund and take-back, P25c's and P25d's renewals; 02 §5.8, 07 D74, D86,
 // D93, D95, D96, D107, D139) through a real client that never leaves the process.
 
 const APP = "https://cliplease.test";
@@ -1276,12 +1278,262 @@ describe("detachPaymentMethod (07 D115, D125; spike R2)", () => {
   });
 });
 
-describe("what later prompts build", () => {
-  it("throws until P25d", async () => {
-    const { driver, seen } = driverAnswering(() => ({ json: {} }));
+/** A spike's saved error (Task 1) as Stripe answers it: its statusCode as the status, the rest as the body. */
+function savedError(name: string): StripeAnswer {
+  const { statusCode, ...error } = stripeFixture(name);
+  return {
+    status: Number(statusCode),
+    json: { error },
+    headers: { "stripe-should-retry": "false" },
+  };
+}
+
+describe("createRenewalCheckout (02 §5.8; 07 D120, D125; owner answer Q-282; spike R7, R9)", () => {
+  const recovery = (over: Partial<CreateRenewalCheckoutInput> = {}) =>
+    renewalCheckoutInput(APP, over);
+  const created = {
+    json: {
+      id: "cs_test_1",
+      object: "checkout.session",
+      url: "https://checkout.stripe.com/c/pay/cs_test_1",
+    },
+  };
+
+  it("sends one session for the saved Customer under the wrapper's key, in this account's currency, and returns its id and URL", async () => {
+    const { driver, seen } = driverAnswering(() => created);
+    await expect(driver.createRenewalCheckout(recovery())).resolves.toEqual({
+      sessionId: "cs_test_1",
+      url: "https://checkout.stripe.com/c/pay/cs_test_1",
+    });
+    expect(seen).toMatchObject([
+      { method: "POST", path: "/v1/checkout/sessions" },
+    ]);
+    expect(seen[0]?.headers.get("idempotency-key")).toBe(
+      "renewal-checkout:r1:2",
+    );
+    const sent = form(seen[0]);
+    expect(sent.get("customer")).toBe("cus_FIXTURE");
+    expect(sent.has("customer_email")).toBe(false);
+    expect(sent.get("adaptive_pricing[enabled]")).toBe("false");
+    expect(sent.get("line_items[0][price_data][currency]")).toBe("cad");
+    expect(sent.get("line_items[0][price_data][unit_amount]")).toBe("472500");
+    expect(sent.get("line_items[1][price_data][currency]")).toBe("cad");
+    expect(sent.get("line_items[1][price_data][unit_amount]")).toBe("47250");
+    expect(sent.get("payment_intent_data[capture_method]")).toBe("automatic");
+    expect(sent.get("payment_intent_data[setup_future_usage]")).toBe(
+      "off_session",
+    );
+    expect(sent.get("payment_intent_data[metadata][kind]")).toBe(
+      "renewal_checkout",
+    );
+    expect(sent.get("success_url")).toBe(
+      `${APP}/licenses/l1?session_id={CHECKOUT_SESSION_ID}`,
+    );
+  });
+
+  it("logs Stripe's code without the buyer and rethrows a refusal, a session with no URL or one outside the window", async () => {
+    for (const [answer, over, code] of [
+      [
+        stripeError(400, "invalid_request_error", "parameter_invalid_empty"),
+        {},
+        "parameter_invalid_empty",
+      ],
+      [{ json: { ...created.json, url: null } }, {}, "Error"],
+      [created, { expiresAt: new Date(Date.now() + 60_000) }, "RangeError"],
+    ] as const) {
+      const { driver } = driverAnswering(() => answer);
+      const logs = captureLogEvents("payments.renewal_checkout_failed");
+      await expect(
+        driver.createRenewalCheckout(recovery(over)),
+      ).rejects.toThrow();
+      const { events } = logs();
+      expect(events).toEqual([
+        expect.objectContaining({ requestId: "r1", stripeCode: code }),
+      ]);
+      expect(JSON.stringify(events)).not.toContain("buyer@example.com");
+    }
+  });
+});
+
+describe("expireCheckout (02 §5.8; 07 D120; spike R8)", () => {
+  const KEY = "checkout-expire:cs_1";
+  const session = (status: string): StripeAnswer => ({
+    json: { id: "cs_1", object: "checkout.session", status },
+  });
+  const expire = (answer: (r: SeenStripeRequest) => StripeAnswer) => {
+    const { driver, seen } = driverAnswering(answer);
+    return { result: driver.expireCheckout("cs_1", KEY), seen };
+  };
+  const keysOf = (seen: SeenStripeRequest[]) =>
+    seen
+      .filter((r) => r.method === "POST")
+      .map((r) => r.headers.get("idempotency-key"));
+  /** R8's refusal, then the session read back as `status`. */
+  const refusedThenReads = (status: string) =>
+    refusedThen(savedError("error-expire-complete-session"), {
+      "/v1/checkout/sessions/cs_1": session(status),
+    });
+
+  it("expires an open session under the wrapper's key", async () => {
+    const { result, seen } = expire(() => session("expired"));
+    await expect(result).resolves.toEqual({ ok: true, status: "expired" });
+    expect(seen).toMatchObject([
+      { method: "POST", path: "/v1/checkout/sessions/cs_1/expire" },
+    ]);
+    expect(keysOf(seen)).toEqual([KEY]);
+  });
+
+  it.each(["complete", "expired"] as const)(
+    "reads the session back after R8's refusal: %s is settled",
+    async (status) => {
+      const { result, seen } = expire(refusedThenReads(status));
+      await expect(result).resolves.toEqual({ ok: true, status });
+      expect(seen.map((r) => r.method)).toEqual(["POST", "GET"]);
+      expect(keysOf(seen)).toEqual([KEY]);
+    },
+  );
+
+  it("stays transient, logged by id and code, while the session still reads open", async () => {
+    const logs = captureLogEvents("payments.checkout_expire_failed");
+    const { result } = expire(refusedThenReads("open"));
+    await expect(result).resolves.toEqual({
+      ok: false,
+      kind: "transient",
+      code: "StripeInvalidRequestError",
+    });
+    expect(logs().events).toEqual([
+      {
+        event: "payments.checkout_expire_failed",
+        level: "warn",
+        sessionId: "cs_1",
+        stripeCode: "StripeInvalidRequestError",
+        ts: expect.any(String),
+      },
+    ]);
+  });
+
+  it("is transient when Stripe can't be reached at all, every retry under the same key", async () => {
+    const logs = captureLogEvents("payments.checkout_expire_failed");
+    const { result, seen } = expire(lostConnection);
+    await expect(result).resolves.toMatchObject({
+      ok: false,
+      kind: "transient",
+    });
+    logs();
+    expect(seen.some((r) => r.method === "GET")).toBe(true);
+    expect(new Set(keysOf(seen))).toEqual(new Set([KEY]));
+  });
+});
+
+describe("the recovery Checkout's session and payment (02 §5.8; spike R7, R8)", () => {
+  it("reads R7's completed session with its PaymentIntent and R8's expired one, neither with a URL or an expiry", async () => {
     await expect(
-      driver.expireCheckout("cs_1", "checkout-expire:cs_1"),
-    ).rejects.toThrow("Stripe renewal Checkout arrives in P25d");
-    expect(seen).toEqual([]);
+      driverAnswering(() => ({
+        json: stripeFixture("checkout-session-renewal-complete"),
+      })).driver.retrieveCheckout("cs_FIXTURE"),
+    ).resolves.toEqual({
+      sessionId: "cs_FIXTURE",
+      requestId: "spike-r7",
+      paymentIntentId: "pi_FIXTURE",
+      amountTotalCents: 519_750,
+      currency: "cad",
+      status: "complete",
+      url: null,
+      expiresAt: null,
+    });
+    await expect(
+      driverAnswering(() => ({
+        json: stripeFixture("checkout-session-expired"),
+      })).driver.retrieveCheckout("cs_FIXTURE_expired"),
+    ).resolves.toMatchObject({
+      status: "expired",
+      paymentIntentId: null,
+      expiresAt: null,
+    });
+  });
+
+  it("reads the recovery payment: paid now, captured automatically, the new card saved on the Customer", async () => {
+    await expect(
+      authorizationOf(stripeFixture("pi-renewal-checkout-succeeded")),
+    ).resolves.toMatchObject({
+      status: "succeeded",
+      captureMethod: "automatic",
+      setupFutureUsage: "off_session",
+      customerId: "cus_FIXTURE",
+      paymentMethodId: "pm_FIXTURE_new",
+      card: { brand: "visa", last4: "3184", expMonth: 12, expYear: 2034 },
+      captureBefore: null,
+    });
+  });
+});
+
+describe("chargeRenewal's declines as Stripe sent them (07 D120; spike R5, R6)", () => {
+  const charge = {
+    requestId: "r1",
+    renewsLicenseId: "l1",
+    customerId: "cus_FIXTURE",
+    paymentMethodId: "pm_FIXTURE_old",
+    amountCents: 519_750,
+    idempotencyKey: "renewal-charge:r1:1",
+  };
+
+  it("asks the buyer to authenticate after R5's 3184 refusal, with its PaymentIntent", async () => {
+    const { driver, seen } = driverAnswering(() =>
+      savedError("error-authentication-required"),
+    );
+    const logs = captureLogEvents("payments.renewal_charge_failed");
+    await expect(driver.chargeRenewal(charge)).resolves.toEqual({
+      ok: false,
+      kind: "needs_authentication",
+      code: "authentication_required",
+      declineCode: "authentication_required",
+      adviceCode: null,
+      paymentIntentId: "pi_FIXTURE_auth",
+    });
+    logs();
+    expect(seen).toHaveLength(1);
+  });
+
+  it("tries R6's generic decline again later", async () => {
+    const { driver } = driverAnswering(() =>
+      savedError("error-charge-customer-fail"),
+    );
+    const logs = captureLogEvents("payments.renewal_charge_failed");
+    await expect(driver.chargeRenewal(charge)).resolves.toEqual({
+      ok: false,
+      kind: "retry_later",
+      code: "card_declined",
+      declineCode: "generic_decline",
+      adviceCode: "try_again_later",
+      paymentIntentId: "pi_FIXTURE_fail",
+    });
+    logs();
+  });
+});
+
+describe("parseWebhook on a card update (07 D125; owner answer Q-278; spike R11)", () => {
+  const payload = JSON.stringify(
+    stripeFixture("evt-payment-method-automatically-updated"),
+  );
+
+  it("verifies the signature and reads the updated card with no app", async () => {
+    const { driver } = driverAnswering(() => ({ json: {} }));
+    await expect(
+      driver.parseWebhook(payload, await signWebhook(payload)),
+    ).resolves.toMatchObject({
+      type: "payment_method.automatically_updated",
+      appUrl: null,
+      paymentMethodId: "pm_FIXTURE_new",
+      customerId: "cus_FIXTURE",
+      previousBrand: "visa",
+      card: { brand: "mastercard", last4: "4444" },
+    });
+  });
+
+  it("rejects the same body signed with another account's secret", async () => {
+    const { driver } = driverAnswering(() => ({ json: {} }));
+    await expect(
+      driver.parseWebhook(payload, await signWebhook(payload, "whsec_other")),
+    ).rejects.toThrow();
   });
 });

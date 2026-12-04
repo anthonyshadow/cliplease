@@ -20,14 +20,18 @@ export type CardUpdateEvent = Extract<
  * Applies card update `e` to the plan that charges its payment method now (renewal_plan_payment_method_idx), read
  * under the plan lock: the brand, last 4 and expiry, audited `renewal_plan.card_updated`. A brand change (Stripe's
  * previous brand differs) also sets card_reconfirm_required_at, so the next charge slot asks the buyer to confirm (07
- * D120), audited `renewal_plan.card_reconfirm_required` (an admin flag). No plan, or the plan of another platform
- * account → `ignored`. Audit data holds the plan and brands only, never a card number or an email.
+ * D120), audited `renewal_plan.card_reconfirm_required` (an admin flag). No plan → `ignored`; the plan of another
+ * platform account → `currency_mismatch` (the webhook audits it, owner answer Q-278). Audit data holds the plan and
+ * brands only, never a card number or an email.
  */
 export async function applyPaymentMethodUpdate(
   e: CardUpdateEvent,
   platformCurrency: Currency,
   a: Actor,
-): Promise<{ outcome: "processed" | "ignored"; planId: string | null }> {
+): Promise<
+  | { outcome: "ignored" }
+  | { outcome: "processed" | "currency_mismatch"; planId: string }
+> {
   const brandChanged =
     e.previousBrand !== null && e.previousBrand !== e.card.brand;
   return db.transaction(async (tx) => {
@@ -37,8 +41,9 @@ export async function applyPaymentMethodUpdate(
       .from(renewalPlan)
       .where(eq(renewalPlan.stripePaymentMethodId, e.paymentMethodId))
       .for("update");
-    if (!plan || plan.currency !== platformCurrency) {
-      return { outcome: "ignored", planId: plan?.id ?? null };
+    if (!plan) return { outcome: "ignored" };
+    if (plan.currency !== platformCurrency) {
+      return { outcome: "currency_mismatch", planId: plan.id };
     }
     await updatePlanCard(tx, plan.id, {
       card: { paymentMethodId: e.paymentMethodId, ...e.card },

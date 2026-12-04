@@ -2,22 +2,26 @@ import Stripe from "stripe";
 import { describe, expect, it } from "vitest";
 import {
   checkoutInput,
+  renewalCheckoutInput,
   stripeFixture,
+  withValues,
 } from "../../../tests/helpers/stripe-offline";
 import {
   buildCheckoutSessionParams,
   buildRefundParams,
   buildRenewalChargeParams,
+  buildRenewalCheckoutParams,
   buildReversalParams,
   classifyCardError,
   classifyMoneyError,
   classifyRenewalChargeError,
   classifyStripeError,
   newestGivenBack,
+  toPaymentMethodUpdatedEvent,
   toRefundResult,
 } from "./stripe-mapping";
 
-// The pure maps the Stripe driver sends and reads (P25, P25b, P25c; 02 §5.8; 07 D25, D74, D86, D94, D95, D120, D125).
+// The pure maps the Stripe driver sends and reads (P25, P25b, P25c, P25d; 02 §5.8; 07 D25, D74, D86, D94, D95, D120, D125).
 
 const APP = "https://cliplease.test";
 const ID = "6f4c8d7e-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
@@ -198,6 +202,151 @@ describe("buildCheckoutSessionParams with the auto-renewal opt-in (02 §5.8; 07 
     );
     expect(optedIn({ renewalConsentLine: "x".repeat(1_200) })).toMatchObject({
       custom_text: { submit: { message: "x".repeat(1_200) } },
+    });
+  });
+});
+
+describe("buildRenewalCheckoutParams (02 §5.8; 07 D120, D125; spike R7, R9)", () => {
+  const NOW = new Date("2027-11-20T12:00:00Z");
+  const MINUTE = 60_000;
+  const ctx = { currency: "cad" as const, appUrl: APP, now: NOW };
+  const RETURN = `${APP}/licenses/l1`;
+  const recovery = (
+    over: Partial<Parameters<typeof buildRenewalCheckoutParams>[0]> = {},
+  ) =>
+    buildRenewalCheckoutParams(
+      renewalCheckoutInput(APP, {
+        expiresAt: new Date(NOW.getTime() + 24 * 60 * MINUTE),
+        ...over,
+      }),
+      ctx,
+    );
+  const metadata = { license_request_id: "r1", app_url: APP };
+
+  it("charges the saved Customer now, in the plan's currency, saving the new card, with no destination or fee", () => {
+    const params = recovery();
+    expect(params).toEqual({
+      mode: "payment",
+      allowed_payment_method_types: ["card"],
+      client_reference_id: "r1",
+      customer: "cus_FIXTURE",
+      adaptive_pricing: { enabled: false },
+      line_items: [
+        {
+          quantity: 1,
+          price_data: {
+            currency: "cad",
+            unit_amount: 472_500,
+            product_data: { name: "Renewal · Exclusive license · First snow" },
+          },
+        },
+        {
+          quantity: 1,
+          price_data: {
+            currency: "cad",
+            unit_amount: 47_250,
+            product_data: { name: "ClipLease service fee" },
+          },
+        },
+      ],
+      payment_intent_data: {
+        capture_method: "automatic",
+        transfer_group: "license-request:r1",
+        description: "ClipLease renewal r1",
+        metadata: {
+          ...metadata,
+          renews_license_id: "l1",
+          kind: "renewal_checkout",
+        },
+        setup_future_usage: "off_session",
+      },
+      metadata,
+      expires_at: NOW.getTime() / 1000 + 24 * 60 * 60,
+      success_url: `${RETURN}?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${RETURN}?checkout=canceled`,
+      branding_settings: expect.objectContaining({ display_name: "ClipLease" }),
+    });
+    expectNoKeys(params, [
+      "customer_email",
+      "customer_creation",
+      "payment_method_types",
+      "transfer_data",
+      "application_fee_amount",
+      "on_behalf_of",
+    ]);
+    expect(params.success_url?.split("{CHECKOUT_SESSION_ID}")).toHaveLength(2);
+  });
+
+  it("saves nothing when auto-renewal is off", () => {
+    const params = recovery({ saveCard: false });
+    expect(params.customer).toBe("cus_FIXTURE");
+    expectNoKeys(params, ["setup_future_usage", "customer_creation"]);
+  });
+
+  it("without a Customer, pre-fills the email and creates one only to save the card (R9: never both)", () => {
+    const saving = recovery({ customerId: null });
+    expect(saving).toMatchObject({
+      customer_email: "buyer@example.com",
+      customer_creation: "always",
+      payment_intent_data: { setup_future_usage: "off_session" },
+    });
+    expectNoKeys(saving, ["customer"]);
+    const once = recovery({ customerId: null, saveCard: false });
+    expect(once.customer_email).toBe("buyer@example.com");
+    expectNoKeys(once, ["customer", "customer_creation", "setup_future_usage"]);
+  });
+
+  it("refuses a session that would close sooner than 30 minutes or later than 24 hours from now", () => {
+    const at = (minutes: number) =>
+      recovery({ expiresAt: new Date(NOW.getTime() + minutes * MINUTE) });
+    expect(() => at(29)).toThrow(new RangeError("renewal_checkout_window"));
+    expect(() => at(24 * 60 + 1)).toThrow(RangeError);
+    expect(at(30).expires_at).toBe(NOW.getTime() / 1000 + 30 * 60);
+    expect(at(24 * 60).expires_at).toBe(NOW.getTime() / 1000 + 24 * 60 * 60);
+    expect(
+      recovery({ expiresAt: new Date(NOW.getTime() + 45 * MINUTE + 999) })
+        .expires_at,
+    ).toBe(NOW.getTime() / 1000 + 45 * 60);
+  });
+});
+
+describe("toPaymentMethodUpdatedEvent (07 D125; owner answer Q-278; spike R11)", () => {
+  const r11 = () => stripeFixture("evt-payment-method-automatically-updated");
+  const toEvent = (fixture: Record<string, unknown>) =>
+    toPaymentMethodUpdatedEvent(
+      fixture as unknown as Stripe.PaymentMethodAutomaticallyUpdatedEvent,
+    );
+
+  it("reads the updated card, its Customer and the brand it had, with no app", () => {
+    expect(toEvent(r11())).toEqual({
+      id: "evt_constructed_r11",
+      livemode: false,
+      appUrl: null,
+      type: "payment_method.automatically_updated",
+      paymentMethodId: "pm_FIXTURE_new",
+      customerId: "cus_FIXTURE",
+      card: { brand: "mastercard", last4: "4444", expMonth: 12, expYear: 2031 },
+      previousBrand: "visa",
+    });
+  });
+
+  it("has no previous brand when only the expiry or number changed", () => {
+    expect(
+      toEvent(
+        withValues(r11(), {
+          "data.previous_attributes.card": { exp_year: 2029 },
+        }),
+      ),
+    ).toMatchObject({ previousBrand: null, card: { brand: "mastercard" } });
+  });
+
+  it("ignores a payment method that isn't a card", () => {
+    expect(toEvent(withValues(r11(), { "data.object.card": null }))).toEqual({
+      id: "evt_constructed_r11",
+      livemode: false,
+      appUrl: null,
+      type: "ignored",
+      stripeType: "payment_method.automatically_updated",
     });
   });
 });
