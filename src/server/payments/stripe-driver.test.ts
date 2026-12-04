@@ -1,9 +1,11 @@
 import Stripe from "stripe";
 import { describe, expect, it } from "vitest";
 import { captureLogEvents } from "../../../tests/helpers/logs";
+import { SECOND_DETACH } from "../../../tests/helpers/stripe-account";
 import {
   checkoutInput,
   list,
+  lostConnection,
   OFFLINE_STRIPE_KEY,
   OFFLINE_WEBHOOK_SECRET,
   offlineStripeDriver,
@@ -287,6 +289,19 @@ describe("enableNegativeBalanceDebits (07 D139; owner answer Q-259)", () => {
 
 const ID = "6f4c8d7e-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
 const piFixture = () => stripeFixture("pi-requires-capture");
+/** Walk 7c's off-session renewal PaymentIntent as the create returned it (`latest_charge` expanded). */
+const renewalPi = () => stripeFixture("pi-renewal-succeeded");
+
+/** getAuthorization on `pi`, after checking it asked for the charge's refunds and the payment method (AD-186, 07 D125). */
+async function authorizationOf(pi: Record<string, unknown>) {
+  const { driver, seen } = driverAnswering(() => ({ json: pi }));
+  const auth = await driver.getAuthorization("pi_FIXTURE");
+  expect([
+    seen[0]?.query.get("expand[0]"),
+    seen[0]?.query.get("expand[1]"),
+  ]).toEqual(["latest_charge.refunds", "payment_method"]);
+  return auth;
+}
 const form = (r: SeenStripeRequest | undefined) => new URLSearchParams(r?.body);
 
 describe("createCheckout (02 §5.8; 07 D74, D95)", () => {
@@ -320,17 +335,40 @@ describe("createCheckout (02 §5.8; 07 D74, D95)", () => {
     );
   });
 
-  it("refuses another currency's checkout and an auto-renewal one before any request", async () => {
+  it("refuses another currency's checkout before any request", async () => {
     const { driver, seen } = driverAnswering(() => ({ json: {} }));
     await expect(
       driver.createCheckout(input({ currency: "usd" })),
     ).rejects.toThrow("a usd checkout on the cad account");
-    await expect(
-      driver.createCheckout(
-        input({ saveCardForRenewal: true, renewalConsentLine: "Renews…" }),
-      ),
-    ).rejects.toThrow("auto-renewal arrives in P25c");
     expect(seen).toEqual([]);
+  });
+
+  it("sends the auto-renewal opt-in's fields under the same key (07 D114, D125)", async () => {
+    const { driver, seen } = driverAnswering(() => ({
+      json: {
+        id: "cs_test_1",
+        object: "checkout.session",
+        url: "https://checkout.stripe.com/c/pay/cs_test_1",
+      },
+    }));
+    await driver.createCheckout(
+      input({ saveCardForRenewal: true, renewalConsentLine: "Renews…" }),
+    );
+    expect(seen[0]?.headers.get("idempotency-key")).toBe(
+      `checkout-session:${ID}`,
+    );
+    const sent = form(seen[0]);
+    expect(sent.get("customer_creation")).toBe("always");
+    expect(sent.get("customer_email")).toBe("buyer@example.com");
+    expect(sent.has("customer")).toBe(false);
+    expect(sent.get("payment_intent_data[setup_future_usage]")).toBe(
+      "off_session",
+    );
+    expect(sent.get("payment_intent_data[metadata][auto_renew]")).toBe("1");
+    expect(
+      sent.get("consent_collection[payment_method_reuse_agreement][position]"),
+    ).toBe("auto");
+    expect(sent.get("custom_text[submit][message]")).toBe("Renews…");
   });
 });
 
@@ -381,13 +419,6 @@ describe("retrieveCheckout (02 §5.8, §8.3)", () => {
 });
 
 describe("getAuthorization (07 D74, D76; spike S3)", () => {
-  const authorizationOf = async (pi: Record<string, unknown>) => {
-    const { driver, seen } = driverAnswering(() => ({ json: pi }));
-    const auth = await driver.getAuthorization("pi_FIXTURE");
-    expect(seen[0]?.query.get("expand[0]")).toBe("latest_charge.refunds");
-    return auth;
-  };
-
   it("maps the spike's held PaymentIntent: CAD, the hold's deadline, Radar's level, a platform charge", async () => {
     await expect(authorizationOf(piFixture())).resolves.toEqual({
       paymentIntentId: "pi_FIXTURE",
@@ -408,7 +439,7 @@ describe("getAuthorization (07 D74, D76; spike S3)", () => {
       captureBefore: new Date(1_796_924_993_000),
       requestId: "spike-1",
       customerId: null,
-      paymentMethodId: "pm_FIXTURE",
+      paymentMethodId: null,
       setupFutureUsage: null,
       card: null,
     });
@@ -957,12 +988,297 @@ describe("parseWebhook (02 §8.1; 07 D96, D107)", () => {
   });
 });
 
-describe("what later prompts build", () => {
-  it("throws until P25c and P25d", async () => {
-    const { driver, seen } = driverAnswering(() => ({ json: {} }));
+describe("getAuthorization's saved card (07 D115, D125; owner answer Q-273; spike R1, walk 7c)", () => {
+  const savedCardPi = () => stripeFixture("pi-saved-card-requires-capture");
+  const VISA = { brand: "visa", last4: "4242", expMonth: 12, expYear: 2034 };
+
+  it("reads an opted-in hold's Customer, card and off-session use", async () => {
+    await expect(authorizationOf(savedCardPi())).resolves.toMatchObject({
+      status: "requires_capture",
+      captureMethod: "manual",
+      customerId: "cus_FIXTURE",
+      paymentMethodId: "pm_FIXTURE",
+      setupFutureUsage: "off_session",
+      card: VISA,
+    });
+  });
+
+  it("reads no saved card on P24's hold that didn't opt in", async () => {
+    await expect(authorizationOf(piFixture())).resolves.toMatchObject({
+      customerId: null,
+      paymentMethodId: null,
+      setupFutureUsage: null,
+      card: null,
+    });
+  });
+
+  it("reads the off-session renewal: paid, captured automatically, grouped for its transfer, its card unexpanded", async () => {
+    await expect(authorizationOf(renewalPi())).resolves.toMatchObject({
+      status: "succeeded",
+      captureMethod: "automatic",
+      chargeId: "ch_FIXTURE",
+      transferGroup: "license-request:walk-7c",
+      customerId: "cus_FIXTURE",
+      paymentMethodId: "pm_FIXTURE",
+      card: null,
+    });
+  });
+
+  it("reads an expanded Customer by its id, and a bare payment method id with no card", async () => {
     await expect(
-      driver.detachPaymentMethod("pm_1", "pm-detach:pm_1"),
-    ).rejects.toThrow("Stripe renewal charges arrive in P25c");
+      authorizationOf(
+        withValues(savedCardPi(), {
+          customer: { id: "cus_FIXTURE", object: "customer" },
+        }),
+      ),
+    ).resolves.toMatchObject({ customerId: "cus_FIXTURE", card: VISA });
+    await expect(
+      authorizationOf(
+        withValues(savedCardPi(), { payment_method: "pm_FIXTURE" }),
+      ),
+    ).resolves.toMatchObject({ paymentMethodId: "pm_FIXTURE", card: null });
+  });
+
+  it("counts a card as saved only on a Customer: a drifted session's off-session use still shows", async () => {
+    await expect(
+      authorizationOf(withValues(savedCardPi(), { customer: null })),
+    ).resolves.toMatchObject({
+      customerId: null,
+      paymentMethodId: null,
+      card: null,
+      setupFutureUsage: "off_session",
+    });
+  });
+});
+
+describe("chargeRenewal (02 §5.8; 07 D120, D125; walk 7c)", () => {
+  const charge = {
+    requestId: "r1",
+    renewsLicenseId: "l1",
+    customerId: "cus_FIXTURE",
+    paymentMethodId: "pm_FIXTURE",
+    amountCents: 519_750,
+    idempotencyKey: "renewal-charge:r1:2",
+  };
+
+  it("sends one off-session, confirmed, automatically captured CAD charge under the wrapper's key", async () => {
+    const { driver, seen } = driverAnswering(() => ({ json: renewalPi() }));
+    await expect(driver.chargeRenewal(charge)).resolves.toEqual({
+      ok: true,
+      paymentIntentId: "pi_FIXTURE",
+      chargeId: "ch_FIXTURE",
+    });
+    expect(seen).toMatchObject([
+      { method: "POST", path: "/v1/payment_intents" },
+    ]);
+    expect(seen[0]?.headers.get("idempotency-key")).toBe("renewal-charge:r1:2");
+    expect(Object.fromEntries(form(seen[0]))).toEqual({
+      amount: "519750",
+      currency: "cad",
+      customer: "cus_FIXTURE",
+      payment_method: "pm_FIXTURE",
+      off_session: "true",
+      confirm: "true",
+      capture_method: "automatic",
+      "allowed_payment_method_types[0]": "card",
+      transfer_group: "license-request:r1",
+      description: "ClipLease renewal r1",
+      "metadata[license_request_id]": "r1",
+      "metadata[renews_license_id]": "l1",
+      "metadata[kind]": "auto_renewal",
+      "metadata[app_url]": APP,
+      "expand[0]": "latest_charge",
+    });
+  });
+
+  it("answers a PaymentIntent Stripe is still processing as transient with its id (Q-272)", async () => {
+    const { driver } = driverAnswering(() => ({
+      json: withValues(renewalPi(), { status: "processing" }),
+    }));
+    await expect(driver.chargeRenewal(charge)).resolves.toEqual({
+      ok: false,
+      kind: "transient",
+      code: "status_processing",
+      declineCode: null,
+      adviceCode: null,
+      paymentIntentId: "pi_FIXTURE",
+    });
+  });
+
+  it("classes a decline from Stripe's error body, with its codes and PaymentIntent, and logs no message", async () => {
+    const declined = withValues(renewalPi(), {
+      id: "pi_declined",
+      status: "requires_payment_method",
+    });
+    const { driver, seen } = driverAnswering(() =>
+      stripeError(402, "card_error", "card_declined", {
+        decline_code: "insufficient_funds",
+        advice_code: "try_again_later",
+        payment_intent: declined,
+      }),
+    );
+    const logs = captureLogEvents("payments.renewal_charge_failed");
+    await expect(driver.chargeRenewal(charge)).resolves.toEqual({
+      ok: false,
+      kind: "retry_later",
+      code: "card_declined",
+      declineCode: "insufficient_funds",
+      adviceCode: "try_again_later",
+      paymentIntentId: "pi_declined",
+    });
+    expect(seen).toHaveLength(1);
+    expect(logs().events).toEqual([
+      expect.objectContaining({
+        requestId: "r1",
+        kind: "retry_later",
+        stripeCode: "card_declined",
+        declineCode: "insufficient_funds",
+      }),
+    ]);
+  });
+
+  it("needs a new card after an invalid request, and is transient after a 5xx or a rate limit, in one request each", async () => {
+    for (const [answer, kind] of [
+      [
+        stripeError(400, "invalid_request_error", "resource_missing"),
+        "needs_new_card",
+      ],
+      [stripeError(500, "api_error"), "transient"],
+      [stripeError(429, "rate_limit_error", "rate_limit"), "transient"],
+    ] as const) {
+      const { driver, seen } = driverAnswering(() => answer);
+      const logs = captureLogEvents("payments.renewal_charge_failed");
+      await expect(driver.chargeRenewal(charge)).resolves.toMatchObject({
+        ok: false,
+        kind,
+      });
+      logs();
+      expect(seen).toHaveLength(1);
+    }
+  });
+});
+
+describe("findRenewalPayments (02 §5.8; 07 D120; spike R12)", () => {
+  const FIND = { customerId: "cus_FIXTURE", requestId: "walk-7c" };
+  const page = list(
+    [
+      withValues(renewalPi(), {
+        id: "pi_paid",
+        latest_charge: { id: "ch_paid", object: "charge" },
+      }),
+      withValues(renewalPi(), {
+        id: "pi_declined",
+        status: "requires_payment_method",
+        latest_charge: null,
+      }),
+      stripeFixture("pi-saved-card-requires-capture"),
+    ],
+    "/v1/payment_intents",
+  );
+
+  it("lists the chain Customer's PaymentIntents (never search) and keeps the renewal row's, newest first", async () => {
+    const { driver, seen } = driverAnswering(() => page);
+    await expect(driver.findRenewalPayments(FIND)).resolves.toEqual([
+      {
+        paymentIntentId: "pi_paid",
+        status: "succeeded",
+        amountCents: 519_750,
+        currency: "cad",
+        chargeId: "ch_paid",
+      },
+      {
+        paymentIntentId: "pi_declined",
+        status: "requires_payment_method",
+        amountCents: 519_750,
+        currency: "cad",
+        chargeId: null,
+      },
+    ]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.method).toBe("GET");
+    expect(seen[0]?.path).toBe("/v1/payment_intents");
+    expect(Object.fromEntries(seen[0]?.query ?? [])).toEqual({
+      customer: "cus_FIXTURE",
+      limit: "20",
+    });
+  });
+
+  it("reads a string latest_charge as the charge id, and throws when Stripe can't be asked", async () => {
+    await expect(
+      driverAnswering(() =>
+        list([renewalPi()], "/v1/payment_intents"),
+      ).driver.findRenewalPayments(FIND),
+    ).resolves.toMatchObject([{ chargeId: "ch_FIXTURE" }]);
+    await expect(
+      driverAnswering(() =>
+        stripeError(500, "api_error"),
+      ).driver.findRenewalPayments(FIND),
+    ).rejects.toThrow();
+  });
+});
+
+describe("detachPaymentMethod (07 D115, D125; spike R2)", () => {
+  const detach = (answer: StripeAnswer | (() => StripeAnswer)) => {
+    const { driver, seen } = driverAnswering(
+      typeof answer === "function" ? answer : () => answer,
+    );
+    return {
+      seen,
+      outcome: driver.detachPaymentMethod("pm_FIXTURE", "pm-detach:pm_FIXTURE"),
+    };
+  };
+
+  it("detaches under the key it is given", async () => {
+    const { seen, outcome } = detach({
+      json: withValues(stripeFixture("payment-method-card"), {
+        customer: null,
+      }),
+    });
+    await expect(outcome).resolves.toEqual({ ok: true });
+    expect(seen).toMatchObject([
+      { method: "POST", path: "/v1/payment_methods/pm_FIXTURE/detach" },
+    ]);
+    expect(seen[0]?.headers.get("idempotency-key")).toBe(
+      "pm-detach:pm_FIXTURE",
+    );
+  });
+
+  it("calls every invalid request ok: R2's code-less refusal, resource_missing, any other (research §1.2)", async () => {
+    for (const answer of [
+      SECOND_DETACH,
+      stripeError(404, "invalid_request_error", "resource_missing"),
+      stripeError(400, "invalid_request_error", "parameter_invalid_empty"),
+    ]) {
+      await expect(detach(answer).outcome).resolves.toEqual({ ok: true });
+    }
+  });
+
+  it("answers a permission refusal as permanent, a 5xx or a lost connection as transient, logging the kind and code only, never throwing", async () => {
+    for (const [answer, kind, code] of [
+      [
+        stripeError(403, "invalid_request_error", "secret_key_required"),
+        "permanent",
+        "secret_key_required",
+      ],
+      [stripeError(500, "api_error"), "transient", "StripeAPIError"],
+      [lostConnection, "transient", "StripeConnectionError"],
+    ] as const) {
+      const logs = captureLogEvents("payments.pm_detach_failed");
+      await expect(detach(answer).outcome).resolves.toEqual({
+        ok: false,
+        kind,
+        code,
+      });
+      expect(logs().events).toEqual([
+        expect.objectContaining({ kind, stripeCode: code }),
+      ]);
+    }
+  });
+});
+
+describe("what later prompts build", () => {
+  it("throws until P25d", async () => {
+    const { driver, seen } = driverAnswering(() => ({ json: {} }));
     await expect(
       driver.expireCheckout("cs_1", "checkout-expire:cs_1"),
     ).rejects.toThrow("Stripe renewal Checkout arrives in P25d");

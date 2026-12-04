@@ -1,9 +1,11 @@
-import type { LicenseRequest } from "../../src/db/schema/types";
+import type { LicenseRequest, RenewalPlan } from "../../src/db/schema/types";
 import { DAY_MS } from "../../src/lib/time";
 import { env } from "../../src/server/env";
+import { STRIPE_NETWORK_RETRIES } from "../../src/server/payments/stripe-driver";
 import { randomHex } from "./factories";
 import {
   list,
+  lostConnection,
   offlineStripeDriver,
   type SeenStripeRequest,
   type StripeAnswer,
@@ -12,11 +14,14 @@ import {
   v2Account,
   withValues,
 } from "./stripe-offline";
+import { txDepth } from "./tx-depth";
 
-// A small model of the CAD platform account for [int] tests on the Stripe driver (P25, P25b): its PaymentIntents,
-// sessions, transfers, refunds and reversals by id, answered in process by an offline client. Capture and cancel move a
-// PaymentIntent, a transfer joins its group's list, a refund gives the payment back in full and a reversal takes the
-// transfer back in full; a second of either is refused as Stripe refuses it (spike S6).
+// A small model of the CAD platform account for [int] tests on the Stripe driver (P25, P25b, P25c): its PaymentIntents,
+// sessions, transfers, refunds, reversals and saved cards by id, answered in process by an offline client. Capture and
+// cancel move a PaymentIntent, a transfer joins its group's list, a refund gives the payment back in full and a reversal
+// takes the transfer back in full; a second of either is refused as Stripe refuses it (spike S6). A session is created
+// open; an off-session renewal charge succeeds at once on the Customer's card (spike R3); a card detached twice is
+// refused as spike R2 recorded.
 
 export type Json = Record<string, unknown>;
 
@@ -30,6 +35,8 @@ export type StripeAccount = {
   /** Each transfer's reversals by transfer id, newest first. */
   reversals: Map<string, Json[]>;
   seen: SeenStripeRequest[];
+  /** The routes the driver called inside a db.transaction (tx-depth.ts; none unless trackTransactions runs). */
+  inTransaction: string[];
   unhandled: string[];
   /** The driver's POSTs to a path ending in `suffix`, in order: their idempotency key and form. */
   posts(suffix: string): { key: string | null; form: Record<string, string> }[];
@@ -38,6 +45,13 @@ export type StripeAccount = {
    * just before the model answers it (a change made outside the app, as the Dashboard would, landing first).
    */
   next(route: string, answer: StripeAnswer | (() => void)): void;
+  /**
+   * The next request to `route` is carried out by the model, but the driver gets `answer` (Stripe acted, the reply was
+   * lost); a function's answer is its return, and a throw is a lost connection, which the SDK retries under the same key.
+   */
+  actedThen(route: string, answer: StripeAnswer | (() => StripeAnswer)): void;
+  /** Every try the SDK makes at the next request to `route` loses its connection; with `acted`, Stripe acted first. */
+  connectionLost(route: string, o?: { acted?: boolean }): void;
   /** A full refund made outside the app (the Dashboard's): no metadata. */
   refundOutside(paymentIntentId: string): void;
   /** A full reversal made outside the app (the Dashboard's): no metadata. */
@@ -45,7 +59,7 @@ export type StripeAccount = {
 };
 
 /** `node[key]` when node is an object. */
-const at = (node: unknown, key: string): unknown =>
+export const at = (node: unknown, key: string): unknown =>
   typeof node === "object" && node !== null
     ? Reflect.get(node, key)
     : undefined;
@@ -60,21 +74,33 @@ function metadataOf(form: URLSearchParams): Record<string, string> {
   return metadata;
 }
 
+/** An expandable field as Stripe returns it unexpanded: the object's id, or the id itself. */
+const collapsed = (value: unknown): unknown => at(value, "id") ?? value ?? null;
+
 /**
- * A PaymentIntent as a read returns it: `latest_charge` an id unless expanded, and the charge's refunds only when
- * `latest_charge.refunds` is (Stripe lists them only on request since API 2022-11).
+ * A PaymentIntent as a read returns it: `latest_charge` and `payment_method` ids unless expanded, and the charge's
+ * refunds only when `latest_charge.refunds` is (Stripe lists them only on request since API 2022-11).
  */
 function asRead(pi: Json, query: URLSearchParams): Json {
   const expand = [...query]
     .filter(([key]) => key.startsWith("expand["))
     .map(([, value]) => value);
-  if (!expand.some((path) => path.split(".")[0] === "latest_charge")) {
-    return { ...pi, latest_charge: at(pi.latest_charge, "id") ?? null };
-  }
-  return expand.includes("latest_charge.refunds") || !at(pi, "latest_charge")
+  const read = expand.includes("payment_method")
     ? pi
-    : withValues(pi, { "latest_charge.refunds": undefined });
+    : { ...pi, payment_method: collapsed(pi.payment_method) };
+  if (!expand.some((path) => path.split(".")[0] === "latest_charge")) {
+    return { ...read, latest_charge: collapsed(read.latest_charge) };
+  }
+  return expand.includes("latest_charge.refunds") || !at(read, "latest_charge")
+    ? read
+    : withValues(read, { "latest_charge.refunds": undefined });
 }
+
+/** Spike R2: a second detach of the same card under another key, a 400 with no code (07 D115: the driver calls it done). */
+export const SECOND_DETACH: StripeAnswer = stripeError(
+  400,
+  "invalid_request_error",
+);
 
 /** The account, and the CAD Stripe driver whose calls it answers (for the app at APP_URL). */
 export function stripeAccount() {
@@ -84,7 +110,12 @@ export function stripeAccount() {
   const refunds: Json[] = [];
   const reversals = new Map<string, Json[]>();
   const unhandled: string[] = [];
+  const detached = new Set<string>();
+  const inTransaction: string[] = [];
   const planned = new Map<string, (StripeAnswer | (() => void))[]>();
+  const afterwards = new Map<string, (StripeAnswer | (() => StripeAnswer))[]>();
+  /** Each off-session charge's answer by idempotency key: a retry under the same key replays it, as Stripe does. */
+  const charges = new Map<string, StripeAnswer>();
   const missing = () =>
     stripeError(404, "invalid_request_error", "resource_missing");
 
@@ -150,12 +181,113 @@ export function stripeAccount() {
     return { json: made };
   }
 
+  /** A session as Stripe creates it: open, at its URL, for the form's line items. */
+  function openSession(form: URLSearchParams): StripeAnswer {
+    const sessionId = `cs_int_${randomHex(8)}`;
+    let total = 0;
+    for (const [key, value] of form) {
+      if (/^line_items\[\d+\]\[price_data\]\[unit_amount\]$/.test(key)) {
+        total += Number(value);
+      }
+    }
+    const session = {
+      id: sessionId,
+      object: "checkout.session",
+      client_reference_id: form.get("client_reference_id"),
+      payment_intent: null,
+      amount_total: total,
+      currency: form.get("line_items[0][price_data][currency]"),
+      status: "open",
+      url: `https://checkout.stripe.com/c/pay/${sessionId}`,
+      expires_at: Number(form.get("expires_at")),
+      metadata: metadataOf(form),
+    };
+    sessions.set(sessionId, session);
+    return { json: session };
+  }
+
+  /** An off-session renewal charge (spike R3's shape): succeeded at once on the Customer's saved card. */
+  function chargeSavedCard(form: URLSearchParams): StripeAnswer {
+    const paymentIntentId = `pi_int_${randomHex(8)}`;
+    const amount = Number(form.get("amount"));
+    const made = withValues(stripeFixture("pi-renewal-succeeded"), {
+      id: paymentIntentId,
+      amount,
+      amount_received: amount,
+      currency: form.get("currency"),
+      customer: form.get("customer"),
+      payment_method: withValues(stripeFixture("payment-method-card"), {
+        id: form.get("payment_method"),
+        customer: form.get("customer"),
+      }),
+      transfer_group: form.get("transfer_group"),
+      metadata: metadataOf(form),
+      "latest_charge.id": `ch_int_${randomHex(8)}`,
+      "latest_charge.amount": amount,
+      "latest_charge.amount_captured": amount,
+      "latest_charge.payment_intent": paymentIntentId,
+      "latest_charge.created": seconds(Date.now()),
+    });
+    paymentIntents.set(paymentIntentId, made);
+    return { json: asRead(made, form) };
+  }
+
+  /** Detaches a saved card from its Customer; a second detach is refused as spike R2 recorded. */
+  function detach(paymentMethodId: string): StripeAnswer {
+    if (detached.has(paymentMethodId)) return SECOND_DETACH;
+    detached.add(paymentMethodId);
+    return {
+      json: withValues(stripeFixture("payment-method-card"), {
+        id: paymentMethodId,
+        customer: null,
+      }),
+    };
+  }
+
+  /** The Customer's PaymentIntents, newest first, as `paymentIntents.list({ customer, limit })` pages them. */
+  function customerPayments(query: URLSearchParams): StripeAnswer {
+    const customer = query.get("customer");
+    const own = [...paymentIntents.values()]
+      .filter((pi) => pi.customer === customer)
+      .reverse()
+      .slice(0, Number(query.get("limit") ?? 10))
+      .map((pi) => asRead(pi, query));
+    return list(own, "/v1/payment_intents");
+  }
+
   const { driver, seen } = offlineStripeDriver((r) => {
-    const next = planned.get(`${r.method} ${r.path}`)?.shift();
+    const route = `${r.method} ${r.path}`;
+    if (txDepth() > 0) inTransaction.push(route);
+    const next = planned.get(route)?.shift();
     if (typeof next === "function") next();
     else if (next) return next;
+    const answer = model(r);
+    const lost = afterwards.get(route)?.shift();
+    return (typeof lost === "function" ? lost() : lost) ?? answer;
+  }, env.APP_URL);
+
+  /** What the account does with request `r`, and its answer. */
+  function model(r: SeenStripeRequest): StripeAnswer {
     const [, version, kind, id, verb] = r.path.split("/");
     const form = new URLSearchParams(r.body);
+    if (version === "v1" && kind === "payment_intents" && !id) {
+      if (r.method === "GET") return customerPayments(r.query);
+      const key = r.headers.get("idempotency-key") ?? "";
+      const made = charges.get(key) ?? chargeSavedCard(form);
+      charges.set(key, made);
+      return made;
+    }
+    if (
+      version === "v1" &&
+      kind === "payment_methods" &&
+      id &&
+      verb === "detach"
+    ) {
+      return detach(id);
+    }
+    if (r.path === "/v1/checkout/sessions" && r.method === "POST") {
+      return openSession(form);
+    }
     if (version === "v1" && kind === "payment_intents" && id) {
       const pi = paymentIntents.get(id);
       if (!pi) return missing();
@@ -236,7 +368,7 @@ export function stripeAccount() {
     }
     unhandled.push(`${r.method} ${r.path}`);
     return stripeError(400, "invalid_request_error", "offline_unhandled");
-  }, env.APP_URL);
+  }
 
   const account: StripeAccount = {
     paymentIntents,
@@ -245,6 +377,7 @@ export function stripeAccount() {
     refunds,
     reversals,
     seen,
+    inTransaction,
     unhandled,
     posts(suffix) {
       return seen
@@ -255,7 +388,15 @@ export function stripeAccount() {
         }));
     },
     next(route, answer) {
-      planned.set(route, [...(planned.get(route) ?? []), answer]);
+      queue(planned, route).push(answer);
+    },
+    actedThen(route, answer) {
+      queue(afterwards, route).push(answer);
+    },
+    connectionLost(route, { acted = false } = {}) {
+      for (let i = 0; i <= STRIPE_NETWORK_RETRIES; i += 1) {
+        queue(acted ? afterwards : planned, route).push(lostConnection);
+      }
     },
     refundOutside(paymentIntentId) {
       giveBack(paymentIntentId, {});
@@ -267,6 +408,15 @@ export function stripeAccount() {
   return { driver, account };
 }
 
+/** `route`'s queue in `queues`, made empty the first time. */
+function queue<T>(queues: Map<string, T[]>, route: string): T[] {
+  const found = queues.get(route);
+  if (found) return found;
+  const made: T[] = [];
+  queues.set(route, made);
+  return made;
+}
+
 export const piId = (row: LicenseRequest) => `pi_int_${row.id}`;
 export const chargeId = (row: LicenseRequest) => `ch_int_${row.id}`;
 export const seconds = (ms: number) => Math.floor(ms / 1000);
@@ -275,8 +425,54 @@ export const seconds = (ms: number) => Math.floor(ms / 1000);
  * The request's PaymentIntent as checkout leaves it (spike S3's shape, `latest_charge` expanded): held for the total in
  * the request's currency, grouped for the transfer, authorized now with a 7-day hold; `edits` by path change it.
  */
-export function holdFor(row: LicenseRequest, edits: Json = {}): Json {
-  return withValues(stripeFixture("pi-requires-capture"), {
+export const holdFor = (row: LicenseRequest, edits: Json = {}): Json =>
+  heldPayment("pi-requires-capture", row, edits);
+
+/**
+ * An opted-in request's PaymentIntent as checkout leaves it (spike R1's shape, `latest_charge` and `payment_method`
+ * expanded): holdFor's hold, plus the Customer `cus_FIXTURE` and its saved Visa `pm_FIXTURE` ending 4242, 12/2034,
+ * saved for off-session use.
+ */
+export const savedCardHoldFor = (row: LicenseRequest, edits: Json = {}): Json =>
+  heldPayment("pi-saved-card-requires-capture", row, {
+    metadata: {
+      license_request_id: row.id,
+      app_url: env.APP_URL,
+      auto_renew: "1",
+    },
+    ...edits,
+  });
+
+/** Spike R1's saved card as the plan stores it (savedCardHoldFor's Customer and card). */
+export const FIXTURE_CARD = {
+  stripeCustomerId: "cus_FIXTURE",
+  stripePaymentMethodId: "pm_FIXTURE",
+  cardBrand: "visa",
+  cardLast4: "4242",
+  cardExpMonth: 12,
+  cardExpYear: 2034,
+} as const satisfies Partial<RenewalPlan>;
+
+/** The creator's transfer the driver sends for request `requestId`, from its charge, as `posts("/v1/transfers")` lists it. */
+export const transferPost = (t: {
+  requestId: string;
+  amountCents: number;
+  destination: string | null;
+  sourceCharge: unknown;
+}) => ({
+  key: `transfer:${t.requestId}:1`,
+  form: {
+    amount: String(t.amountCents),
+    currency: "cad",
+    destination: t.destination,
+    source_transaction: t.sourceCharge,
+    transfer_group: `license-request:${t.requestId}`,
+    "metadata[license_request_id]": t.requestId,
+  },
+});
+
+function heldPayment(fixture: string, row: LicenseRequest, edits: Json): Json {
+  return withValues(stripeFixture(fixture), {
     id: piId(row),
     status: "requires_capture",
     amount: row.amountTotalCents,

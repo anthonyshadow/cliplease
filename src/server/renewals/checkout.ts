@@ -165,7 +165,8 @@ export async function startRenewalCheckout(
 
 /**
  * Pay now (T20 recovery; 07 D120, D136): the automatic row in payment_needed. A payment Stripe already has is adopted
- * (owner answer Q-233: never paid twice) → `already_paid`; not payment_needed, or under 30 minutes to its deadline →
+ * (owner answer Q-233: never paid twice) → `already_paid`, and one still processing → `retry` (Q-272: no Checkout beside
+ * it); not payment_needed, or under 30 minutes to its deadline →
  * `renewal_closed`; then the Checkout, saving the card while auto-renewal is on.
  */
 async function payNow(

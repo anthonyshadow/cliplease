@@ -3,11 +3,7 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startCheckout } from "../../src/app/(public)/u/[handle]/[slug]/actions";
 import { db } from "../../src/db/client";
-import {
-  licenseRequest,
-  renewalConsent,
-  renewalPlan,
-} from "../../src/db/schema";
+import { licenseRequest, renewalConsent } from "../../src/db/schema";
 import type { LicenseRequest, Video } from "../../src/db/schema/types";
 import { REQUEST_EMAIL_COPY } from "../../src/emails/request-copy";
 import { computeEndsAt } from "../../src/lib/licensing/ends-at";
@@ -16,11 +12,9 @@ import { buildRenewalConsentLine } from "../../src/lib/renewals/opt-in";
 import { estimateRenewalDate } from "../../src/lib/renewals/reservation";
 import { MINUTE_MS } from "../../src/lib/time";
 import { LAZY, WEBHOOK } from "../../src/server/auth/actor";
-import type { SessionUser } from "../../src/server/auth/session";
 import { appHost, env } from "../../src/server/env";
 import { approveLicenseRequest } from "../../src/server/licensing/approve";
 import {
-  type CheckoutContext,
   createLicenseRequest,
   declineLicenseRequest,
   expireLicenseRequest,
@@ -45,7 +39,6 @@ import { expectDbError, PG_ERROR } from "../helpers/db";
 import {
   insertLicense,
   insertLicenseRequest,
-  insertUser,
   newAdmin,
   randomHex,
   requestRow,
@@ -59,10 +52,16 @@ import {
   checkoutInput,
   EXCLUSIVE,
   offeringVideo,
+  optedIn,
   REQUEST_CTX,
   requested,
+  signedInBuyer,
 } from "../helpers/request-flow";
-import { onlyLicense } from "../helpers/request-outcomes";
+import {
+  consentsOf,
+  onlyLicense,
+  planStartedBy,
+} from "../helpers/request-outcomes";
 import type { ScriptedPayments } from "../helpers/scripted-payments";
 import {
   finishScriptedTest,
@@ -97,8 +96,6 @@ afterEach(finishScriptedTest);
 
 type Owner = Awaited<ReturnType<typeof offeringVideo>>;
 
-/** The exclusive totals at ×3.00 on the CA$150 rate card (P22b's worked plans). */
-const EXCLUSIVE_TOTAL = { d30: 259875, m6: 389813, y1: 519750 } as const;
 const SHOWN = {
   shownLicensePriceCents: 472_500,
   shownPlatformFeeCents: 47_250,
@@ -107,65 +104,17 @@ const SHOWN = {
 const APP_HOST = appHost();
 const DOESNT_RENEW = REQUEST_EMAIL_COPY.doesntRenewAutomatically;
 
-/** A buyer's account and the checkout context of their signed-in browser (the action reads it, 04 §9.36). */
-async function signedInBuyer(email = `buyer-${randomHex(4)}@example.com`) {
-  const row = await insertUser({ email: email.toLowerCase() });
-  const sessionUser: SessionUser = {
-    id: row.id,
-    email: row.email,
-    name: row.name,
-    role: "creator",
-  };
-  const ctx: CheckoutContext = { ...REQUEST_CTX, sessionUser };
-  return { email, userId: row.id, ctx };
-}
-
-/** T1 with the box ticked and the email confirmed: Exclusive at `termKey` (1 year by default). */
-async function optedIn(
-  owner: Owner,
-  { termKey = "y1" }: { termKey?: keyof typeof EXCLUSIVE_TOTAL } = {},
-) {
-  const buyer = await signedInBuyer();
-  const row = await requested(
-    owner.live.id,
-    {
-      ...EXCLUSIVE,
-      termKey,
-      expectedTotalCents: EXCLUSIVE_TOTAL[termKey],
-      autoRenew: true,
-      buyerEmail: buyer.email,
-    },
-    buyer.ctx,
-  );
-  return { row, buyer };
-}
-
 /** optedIn, then T2 as the webhook brings it: the request waits with its card saved. */
 async function waitingOptedIn(owner: Owner) {
   const { row, buyer } = await optedIn(owner);
   return { row: await authorize(row.id), buyer };
 }
 
-const consentsOf = (requestId: string) =>
-  db
-    .select()
-    .from(renewalConsent)
-    .where(eq(renewalConsent.licenseRequestId, requestId));
-
 const consentsBy = (userId: string) =>
   db.select().from(renewalConsent).where(eq(renewalConsent.userId, userId));
 
 const requestsOn = (videoId: string) =>
   db.select().from(licenseRequest).where(eq(licenseRequest.videoId, videoId));
-
-const planStartedBy = async (requestId: string) => {
-  const plans = await db
-    .select()
-    .from(renewalPlan)
-    .where(eq(renewalPlan.firstLicenseRequestId, requestId));
-  expect(plans).toHaveLength(1);
-  return plans[0] as (typeof plans)[number];
-};
 
 /** The detach the card's request gets: once, under its own key, after its ending committed. */
 const detachOf = (requestId: string, status: LicenseRequest["status"]) => ({

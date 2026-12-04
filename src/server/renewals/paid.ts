@@ -60,6 +60,9 @@ export type RenewalPaidOutcome =
   /** The row still waits, but `opts.fence`'s claim is gone: another path holds it. */
   | "unclaimed";
 
+/** What the reconcile found (owner answer Q-272): a payment recorded with its outcome, or one Stripe still processes. */
+export type ReconcileOutcome = RenewalPaidOutcome | "processing";
+
 type PaidRow = NonNullable<Awaited<ReturnType<typeof paidFacts>>>;
 
 /** The row, its chain's Customer and card, and the renewed term's end. */
@@ -456,18 +459,21 @@ export async function adoptRenewalPayment(
 
 /**
  * The reconcile (07 D120): the row's succeeded payments on its Customer, the earliest recorded (with `opts.fence`) and
- * any other flagged as a second payment (02 §8.6); null when Stripe has none or the plan no Customer. Throws when Stripe
- * can't be asked: the caller decides what that means for its step.
+ * any other flagged as a second payment (02 §8.6); with none succeeded, `processing` while Stripe still processes one
+ * (owner answer Q-272: no second payment beside it); null when Stripe has neither or the plan no Customer. Throws when
+ * Stripe can't be asked: the caller decides what that means for its step.
  */
 export async function reconcileRenewalPayments(
   row: RenewalRef & { customerId: string | null },
   a: Actor,
   opts: { fence?: RenewalFence; ctx?: RenewalRunContext } = {},
-): Promise<RenewalPaidOutcome | null> {
+): Promise<ReconcileOutcome | null> {
   if (!row.customerId) return null;
   const found = await findRenewalPayments(row.currency, row.customerId, row.id);
   const [first, ...more] = found.filter((p) => p.status === "succeeded");
-  if (!first) return null;
+  if (!first) {
+    return found.some((p) => p.status === "processing") ? "processing" : null;
+  }
   const outcome = await adoptRenewalPayment(
     row,
     first.paymentIntentId,

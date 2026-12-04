@@ -22,7 +22,7 @@
       }
     }
   },
-  "contact_email": "creator@example.com",
+  "contact_email": "FIXTURE",
   "contact_phone": null,
   "created": "2026-12-03T17:26:13.000Z",
   "dashboard": "express",
@@ -101,7 +101,7 @@
         "secondary_verification": null,
         "visa": null
       },
-      "email": "creator@example.com",
+      "email": "FIXTURE",
       "given_name": "Spike",
       "id_numbers": [],
       "legal_gender": null,

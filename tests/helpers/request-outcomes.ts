@@ -1,7 +1,8 @@
 // What a waiting request's ending left, for [int] tests (P19; P19b, P19c and P19g reuse them): its licenses, the
 // transitions that ended it, its outcome emails, its Stripe events and (P19b) its money movements. P19c adds its
 // auto-approve fallbacks and every email it has (templates or keys, the authorization's two included). The renewal
-// suites (P22e, P22f) read emails by key prefix and an entity's audit actions.
+// suites (P22e, P22f) read emails by key prefix and an entity's audit actions; the opt-in suites (P22c, P25c) a
+// request's renewal consents and the plan it started.
 import { and, asc, eq, like } from "drizzle-orm";
 import { expect } from "vitest";
 import { db } from "../../src/db/client";
@@ -10,6 +11,8 @@ import {
   emailLog,
   license,
   moneyMovement,
+  renewalConsent,
+  renewalPlan,
   stripeEvent,
 } from "../../src/db/schema";
 import type { License, MoneyMovement } from "../../src/db/schema/types";
@@ -115,4 +118,21 @@ export async function auditActionsOn(entityId: string): Promise<string[]> {
     .where(eq(auditEvent.entityId, entityId))
     .orderBy(auditEvent.createdAt, auditEvent.id);
   return rows.map((r) => r.action);
+}
+
+/** The renewal consents recorded for request `requestId`. */
+export const consentsOf = (requestId: string) =>
+  db
+    .select()
+    .from(renewalConsent)
+    .where(eq(renewalConsent.licenseRequestId, requestId));
+
+/** The one renewal plan request `requestId` started (T5). */
+export async function planStartedBy(requestId: string) {
+  const plans = await db
+    .select()
+    .from(renewalPlan)
+    .where(eq(renewalPlan.firstLicenseRequestId, requestId));
+  expect(plans).toHaveLength(1);
+  return plans[0] as (typeof plans)[number];
 }

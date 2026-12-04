@@ -7,17 +7,26 @@ import {
 import {
   buildCheckoutSessionParams,
   buildRefundParams,
+  buildRenewalChargeParams,
   buildReversalParams,
+  classifyCardError,
   classifyMoneyError,
+  classifyRenewalChargeError,
   classifyStripeError,
   newestGivenBack,
   toRefundResult,
 } from "./stripe-mapping";
 
-// The pure maps the Stripe driver sends and reads (P25, P25b; 02 §5.8; 07 D25, D74, D86, D94, D95).
+// The pure maps the Stripe driver sends and reads (P25, P25b, P25c; 02 §5.8; 07 D25, D74, D86, D94, D95, D120, D125).
 
 const APP = "https://cliplease.test";
 const ID = "6f4c8d7e-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
+
+/** None of `keys` appears anywhere in the params Stripe would get. */
+function expectNoKeys(params: object, keys: readonly string[]) {
+  const sent = JSON.stringify(params);
+  for (const key of keys) expect(sent).not.toContain(`"${key}"`);
+}
 
 const input = (over: Parameters<typeof checkoutInput>[1] = {}) =>
   checkoutInput(ID, over);
@@ -46,16 +55,13 @@ describe("buildCheckoutSessionParams (02 §5.8; 07 D74, D94, D95)", () => {
         font_family: "default",
       },
     });
-    const sent = JSON.stringify(params);
-    for (const never of [
+    expectNoKeys(params, [
       "payment_method_types",
       "transfer_data",
       "application_fee_amount",
       "on_behalf_of",
       "adaptive_pricing",
-    ]) {
-      expect(sent).not.toContain(`"${never}"`);
-    }
+    ]);
   });
 
   it.each(["cad", "usd"] as const)(
@@ -104,6 +110,273 @@ describe("buildCheckoutSessionParams (02 §5.8; 07 D74, D94, D95)", () => {
     expect(params.cancel_url).toBe(
       `${APP}/r/${ID}?t=tok_AbC-123_xyz&checkout=canceled`,
     );
+  });
+});
+
+describe("buildCheckoutSessionParams with the auto-renewal opt-in (02 §5.8; 07 D114, D125)", () => {
+  const CONSENT =
+    "Auto-renewal is on: CA$5,197.50 every year from 20 Nov 2027. Turn it off any time at cliplease.test/licenses.";
+  const optedIn = (over: Parameters<typeof checkoutInput>[1] = {}) =>
+    buildCheckoutSessionParams(
+      input({
+        licenseLabel:
+          "Exclusive license · Paid social ads · 1 year · Worldwide",
+        licensePriceCents: 472_500,
+        platformFeeCents: 47_250,
+        saveCardForRenewal: true,
+        renewalConsentLine: CONSENT,
+        ...over,
+      }),
+      APP,
+    );
+
+  it("adds exactly the five opt-in fields, keeps the email and the manual capture, and never sends a Customer", () => {
+    const params = optedIn();
+    expect(params).toMatchObject({
+      customer_email: "buyer@example.com",
+      customer_creation: "always",
+      consent_collection: {
+        payment_method_reuse_agreement: { position: "auto" },
+      },
+      custom_text: { submit: { message: CONSENT } },
+      payment_intent_data: {
+        capture_method: "manual",
+        setup_future_usage: "off_session",
+        transfer_group: `license-request:${ID}`,
+      },
+    });
+    expect(params).not.toHaveProperty("customer");
+    expect(params.payment_intent_data?.metadata).toEqual({
+      license_request_id: ID,
+      app_url: APP,
+      auto_renew: "1",
+    });
+    expect(params.metadata).toEqual({ license_request_id: ID, app_url: APP });
+    expectNoKeys(params, [
+      "payment_method_types",
+      "setup_credential_usage",
+      "stored_credential_usage",
+      "adaptive_pricing",
+    ]);
+  });
+
+  it("prices the worked example's two CAD lines at CA$5,197.50", () => {
+    const lines = optedIn().line_items ?? [];
+    expect(
+      lines.map((l) => [
+        l.price_data?.product_data?.name,
+        l.price_data?.unit_amount,
+      ]),
+    ).toEqual([
+      ["Exclusive license · Paid social ads · 1 year · Worldwide", 472_500],
+      ["ClipLease service fee", 47_250],
+    ]);
+    expect(
+      lines.reduce((sum, l) => sum + (l.price_data?.unit_amount ?? 0), 0),
+    ).toBe(519_750);
+  });
+
+  it("sends none of them without the opt-in", () => {
+    expectNoKeys(buildCheckoutSessionParams(input(), APP), [
+      "customer_creation",
+      "setup_future_usage",
+      "consent_collection",
+      "custom_text",
+      "auto_renew",
+    ]);
+  });
+
+  it("throws when the opt-in and the consent line disagree, or the line is over Stripe's 1,200 characters", () => {
+    expect(() => optedIn({ renewalConsentLine: null })).toThrow(
+      "saveCardForRenewal needs a renewal consent line",
+    );
+    expect(() =>
+      buildCheckoutSessionParams(input({ renewalConsentLine: CONSENT }), APP),
+    ).toThrow("saveCardForRenewal needs a renewal consent line");
+    expect(() => optedIn({ renewalConsentLine: "x".repeat(1_201) })).toThrow(
+      "over 1200 characters",
+    );
+    expect(optedIn({ renewalConsentLine: "x".repeat(1_200) })).toMatchObject({
+      custom_text: { submit: { message: "x".repeat(1_200) } },
+    });
+  });
+});
+
+describe("buildRenewalChargeParams (02 §5.8; 07 D120, D125)", () => {
+  const charge = {
+    requestId: "r1",
+    renewsLicenseId: "l1",
+    customerId: "cus_FIXTURE",
+    paymentMethodId: "pm_FIXTURE",
+    amountCents: 519_750,
+  };
+
+  it("is an off-session, confirmed, automatically captured card charge of the locked amount, grouped for the transfer", () => {
+    expect(buildRenewalChargeParams(charge, "cad", APP)).toEqual({
+      amount: 519_750,
+      currency: "cad",
+      customer: "cus_FIXTURE",
+      payment_method: "pm_FIXTURE",
+      off_session: true,
+      confirm: true,
+      capture_method: "automatic",
+      allowed_payment_method_types: ["card"],
+      transfer_group: "license-request:r1",
+      description: "ClipLease renewal r1",
+      metadata: {
+        license_request_id: "r1",
+        renews_license_id: "l1",
+        kind: "auto_renewal",
+        app_url: APP,
+      },
+      expand: ["latest_charge"],
+    });
+  });
+
+  it("sends no destination, fee, on-behalf-of account, setup or card-on-file option", () => {
+    expectNoKeys(buildRenewalChargeParams(charge, "cad", APP), [
+      "transfer_data",
+      "application_fee_amount",
+      "on_behalf_of",
+      "setup_future_usage",
+      "payment_method_types",
+      "statement_descriptor_suffix",
+      "setup_credential_usage",
+      "stored_credential_usage",
+    ]);
+  });
+});
+
+describe("classifyCardError (07 D120; research stripe-renewals §2.3, §2.4)", () => {
+  const cardError = (fields: {
+    code?: string;
+    decline_code?: string;
+    advice_code?: string;
+  }) =>
+    new Stripe.errors.StripeCardError({
+      message: "offline",
+      statusCode: 402,
+      ...fields,
+    });
+
+  it("asks for authentication when the code or the decline code says so: never retried off-session", () => {
+    for (const fields of [
+      { code: "authentication_required" },
+      { code: "card_declined", decline_code: "authentication_required" },
+    ]) {
+      expect(classifyCardError(cardError(fields)).kind).toBe(
+        "needs_authentication",
+      );
+    }
+  });
+
+  it.each([
+    [{ code: "expired_card" }],
+    [{ code: "card_declined", decline_code: "lost_card" }],
+    [{ code: "card_declined", decline_code: "stolen_card" }],
+    [{ code: "card_declined", decline_code: "fraudulent" }],
+    [{ code: "card_declined", decline_code: "revocation_of_authorization" }],
+    [{ code: "card_declined", decline_code: "stop_payment_order" }],
+    [
+      {
+        code: "card_declined",
+        decline_code: "generic_decline",
+        advice_code: "do_not_try_again",
+      },
+    ],
+  ])("needs a new card for %o", (fields) => {
+    expect(classifyCardError(cardError(fields)).kind).toBe("needs_new_card");
+  });
+
+  it.each([
+    "insufficient_funds",
+    "generic_decline",
+    "do_not_honor",
+    "try_again_later",
+    "processing_error",
+    "issuer_not_available",
+    "a_code_nobody_listed",
+  ])("tries %s again later", (declineCode) => {
+    expect(
+      classifyCardError(
+        cardError({ code: "card_declined", decline_code: declineCode }),
+      ).kind,
+    ).toBe("retry_later");
+  });
+
+  it("carries Stripe's codes (the declined PaymentIntent's id: the driver's test, from Stripe's error body)", () => {
+    expect(
+      classifyCardError(
+        cardError({
+          code: "card_declined",
+          decline_code: "insufficient_funds",
+          advice_code: "try_again_later",
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      kind: "retry_later",
+      code: "card_declined",
+      declineCode: "insufficient_funds",
+      adviceCode: "try_again_later",
+      paymentIntentId: null,
+    });
+    expect(classifyCardError(cardError({}))).toMatchObject({
+      code: "card_declined",
+      declineCode: null,
+      adviceCode: null,
+    });
+  });
+});
+
+describe("classifyRenewalChargeError (07 D120; research §2.4)", () => {
+  const raw = { message: "offline" };
+
+  it("needs a new card after an invalid request (a detached card, a deleted Customer)", () => {
+    expect(
+      classifyRenewalChargeError(
+        new Stripe.errors.StripeInvalidRequestError({
+          ...raw,
+          statusCode: 400,
+          code: "resource_missing",
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      kind: "needs_new_card",
+      code: "resource_missing",
+      declineCode: null,
+      adviceCode: null,
+      paymentIntentId: null,
+    });
+  });
+
+  it("calls a lost connection, a 5xx, a rate limit or a non-Stripe error transient: the next claim reconciles", () => {
+    for (const [error, code] of [
+      [new Stripe.errors.StripeConnectionError(raw), "StripeConnectionError"],
+      [
+        new Stripe.errors.StripeAPIError({ ...raw, statusCode: 500 }),
+        "StripeAPIError",
+      ],
+      [
+        new Stripe.errors.StripeRateLimitError({
+          ...raw,
+          statusCode: 429,
+          code: "rate_limit",
+        }),
+        "rate_limit",
+      ],
+      [new TypeError("boom"), "TypeError"],
+    ] as const) {
+      expect(classifyRenewalChargeError(error)).toEqual({
+        ok: false,
+        kind: "transient",
+        code,
+        declineCode: null,
+        adviceCode: null,
+        paymentIntentId: null,
+      });
+    }
   });
 });
 

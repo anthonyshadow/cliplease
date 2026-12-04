@@ -7,19 +7,13 @@ import {
   creatorProfile,
   emailLog,
   license,
-  licenseRequest,
   renewalPlan,
   renewalPriceProposal,
   video,
 } from "../../src/db/schema";
-import type {
-  License,
-  LicenseRequest,
-  RenewalPlan,
-} from "../../src/db/schema/types";
+import type { License } from "../../src/db/schema/types";
 import { LicenseSnapshotV1Schema } from "../../src/lib/licensing/snapshot";
 import { isPaymentNeeded } from "../../src/lib/renewals/charge-rules";
-import { renewalChargeSlot } from "../../src/lib/renewals/schedule";
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "../../src/lib/time";
 import { RENEWALS, toBuyerActor, WEBHOOK } from "../../src/server/auth/actor";
 import { getAuthorization } from "../../src/server/payments";
@@ -40,18 +34,22 @@ import {
 } from "../../src/server/renewals/checkout";
 import { claimRenewalAction } from "../../src/server/renewals/claim";
 import { runRenewalCron } from "../../src/server/renewals/cron";
-import { openDueRenewals } from "../../src/server/renewals/lock";
 import { markRenewalPaid } from "../../src/server/renewals/paid";
 import { flushAfter } from "../helpers/after";
-import { approvingCreatorWithVideo } from "../helpers/approval-fixtures";
 import { resetDb } from "../helpers/db";
 import {
-  insertRenewalChain,
+  type Due,
+  dueChain,
+  dueNow,
+  payNowEmailKeys,
+  setRow,
+  TERM_MS,
+} from "../helpers/due-renewal";
+import {
   insertRenewalConsent,
   insertRenewalPriceProposal,
   planRow,
   requestRow,
-  saveFakeCard,
 } from "../helpers/factories";
 import { AFTER_FAILED, recordStderr } from "../helpers/logs";
 import { piEvent } from "../helpers/pi-events";
@@ -99,77 +97,6 @@ afterEach(async () => {
   expect(inside).toEqual([]);
 });
 
-type TermKey = "d30" | "y1";
-const TERM_MS: Record<TermKey, number> = { y1: 365 * DAY_MS, d30: 30 * DAY_MS };
-
-type Due = {
-  request: LicenseRequest;
-  license: License;
-  plan: RenewalPlan;
-  /** The open auto_renewal row, as P22d's lock wrote it. */
-  row: LicenseRequest;
-};
-
-/**
- * A chain whose current term ends `endsIn` from now (3 h: the charge is due and the cutoff 2.5 h away), with
- * auto-renewal on, the fake's saved card and its consent; its open auto_renewal row from P22d's real lock (a real
- * buyer key, the locked price); and, unless `reminder` is false, a sent d7 reminder 8 days before the charge slot so
- * the notice guard passes (07 D135).
- */
-async function dueChain(
-  o: { endsIn?: number; termKey?: TermKey; reminder?: boolean } = {},
-): Promise<Due> {
-  const termKey = o.termKey ?? "y1";
-  const endsAt = new Date(Date.now() + (o.endsIn ?? 3 * HOUR_MS));
-  const startsAt = new Date(endsAt.getTime() - TERM_MS[termKey]);
-  const { live } = await approvingCreatorWithVideo();
-  const c = await insertRenewalChain(
-    live,
-    { termKey, startsAt, endsAt },
-    { autoRenew: true },
-  );
-  await saveFakeCard(c);
-  await insertRenewalConsent({
-    renewalPlanId: c.plan.id,
-    licenseRequestId: c.request.id,
-  });
-  await openDueRenewals({ limit: 1, planId: c.plan.id });
-  const row = await renewalRowOf(c.license.id);
-  if (o.reminder ?? true) {
-    const slot = renewalChargeSlot(endsAt);
-    await sentReminder(c.license.id, new Date(slot.getTime() - 8 * DAY_MS));
-  }
-  return { ...c, plan: await planRow(c.plan.id), row };
-}
-
-/** Term `licenseId`'s one renewal row. */
-async function renewalRowOf(licenseId: string): Promise<LicenseRequest> {
-  const rows = await db
-    .select()
-    .from(licenseRequest)
-    .where(eq(licenseRequest.renewsLicenseId, licenseId));
-  expect(rows).toHaveLength(1);
-  const [row] = rows;
-  if (!row) throw new Error("no renewal row");
-  return row;
-}
-
-/** A sent renewal-reminder for term `licenseId` at `sentAt` (what the notice guard reads). */
-async function sentReminder(licenseId: string, sentAt: Date): Promise<void> {
-  await db.insert(emailLog).values({
-    template: "renewal-reminder",
-    recipientHash: randomBytes(32).toString("hex"),
-    subject: "Renewal reminder",
-    entityType: "license",
-    entityId: licenseId,
-    idempotencyKey: `renewal-reminder/${licenseId}/test-${randomUUID()}`,
-    provider: "console",
-    status: "sent",
-    sentAt,
-    createdAt: sentAt,
-  });
-}
-
 /** The term a renewal row issued, or undefined. */
 const issuedBy = async (requestId: string): Promise<License | undefined> =>
   (await licensesOf(requestId))[0];
@@ -180,12 +107,6 @@ const chargeKeys = () =>
 /** The fake's buyer: the chain's email as a signed-in buyer. */
 const buyerOf = (d: Due) =>
   toBuyerActor({ id: `user-${d.request.id}`, email: d.request.buyerEmail });
-
-/** Sets a renewal row's columns directly (a state a test starts from). */
-const setRow = (
-  id: string,
-  patch: Partial<typeof licenseRequest.$inferInsert>,
-) => db.update(licenseRequest).set(patch).where(eq(licenseRequest.id, id));
 
 describe("the off-session charge, paid (J13.10; 03 T16, T17; 07 D116, D134)", () => {
   it("charges the row's amount once with key :1, approves it at the payment, and issues the next term from the old end", async () => {
@@ -331,16 +252,16 @@ describe("a soft decline (J13.12; 07 D136)", () => {
     expect(Math.abs(next - (Date.now() + 60 * MINUTE_MS))).toBeLessThan(
       MINUTE_MS,
     );
-    expect(
-      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
-    ).toEqual([`renewal-payment-failed/${d.row.id}/1`]);
+    expect(await payNowEmailKeys(d.row.id)).toEqual([
+      `renewal-payment-failed/${d.row.id}/1`,
+    ]);
     // The next try once its hour came.
-    await setRow(d.row.id, { renewalNextAttemptAt: new Date(Date.now() - 1) });
+    await dueNow(d.row.id);
     expect(await attemptRenewalCharge(d.row.id)).toBe("retry_later");
     expect((await requestRow(d.row.id)).renewalNextAttemptAt).toBeNull();
-    expect(
-      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
-    ).toEqual([`renewal-payment-failed/${d.row.id}/1`]);
+    expect(await payNowEmailKeys(d.row.id)).toEqual([
+      `renewal-payment-failed/${d.row.id}/1`,
+    ]);
     expect(chargeKeys()).toEqual([
       `renewal-charge:${d.row.id}:1`,
       `renewal-charge:${d.row.id}:2`,
@@ -361,7 +282,7 @@ describe("a soft decline (J13.12; 07 D136)", () => {
     const d = await dueChain();
     scripted.renewalCharges({ kind: "retry_later" }, "ok");
     await attemptRenewalCharge(d.row.id);
-    await setRow(d.row.id, { renewalNextAttemptAt: new Date(Date.now() - 1) });
+    await dueNow(d.row.id);
     expect(await attemptRenewalCharge(d.row.id)).toBe("paid");
     await flushAfter();
     expect(
@@ -381,9 +302,9 @@ describe("the buyer is needed, and Pay now (J13.12, J13.13; 03 T20; 07 D120)", (
     const waiting = await requestRow(d.row.id);
     expect(waiting.renewalBuyerActionAt).not.toBeNull();
     expect(waiting.renewalLastDeclineCode).toBe("authentication_required");
-    expect(
-      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
-    ).toEqual([`renewal-payment-failed/${d.row.id}/1`]);
+    expect(await payNowEmailKeys(d.row.id)).toEqual([
+      `renewal-payment-failed/${d.row.id}/1`,
+    ]);
     expect(await attemptDueRenewalCharges({ limit: 10 })).toEqual({
       charged: 0,
       chargeFailures: 0,
@@ -612,9 +533,9 @@ describe("the guards (03 T17; 07 D135, D136)", () => {
     expect(
       await emailKeysStartingWith(`renewal-reminder/${d.license.id}/d7`),
     ).toEqual([`renewal-reminder/${d.license.id}/d7`]);
-    expect(
-      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
-    ).toEqual([`renewal-payment-failed/${d.row.id}/0`]);
+    expect(await payNowEmailKeys(d.row.id)).toEqual([
+      `renewal-payment-failed/${d.row.id}/0`,
+    ]);
 
     const accepted = await dueChain({ reminder: false });
     await insertRenewalConsent({
@@ -703,7 +624,7 @@ describe("transient errors and a charge that succeeded but threw (07 D120)", () 
     scripted.renewalCharges("transient");
     expect(await attemptRenewalCharge(d.row.id)).toBe("skipped");
     expect((await requestRow(d.row.id)).paymentAction).toBeNull();
-    await setRow(d.row.id, { renewalNextAttemptAt: new Date(Date.now() - 1) });
+    await dueNow(d.row.id);
     expect(await attemptRenewalCharge(d.row.id)).toBe("paid");
     await flushAfter();
     expect(chargeKeys()).toEqual([
@@ -733,9 +654,9 @@ describe("transient errors and a charge that succeeded but threw (07 D120)", () 
     const row = await requestRow(d.row.id);
     expect(row.renewalLastDeclineCode).toBe("transient_error");
     expect(isPaymentNeeded(row)).toBe(true);
-    expect(
-      await emailKeysStartingWith(`renewal-payment-failed/${d.row.id}/`),
-    ).toEqual([`renewal-payment-failed/${d.row.id}/1`]);
+    expect(await payNowEmailKeys(d.row.id)).toEqual([
+      `renewal-payment-failed/${d.row.id}/1`,
+    ]);
   });
 });
 
@@ -859,7 +780,7 @@ describe("the double-payment guard and second payments (J13.13; 02 §8.6)", () =
     scripted.renewalCharges({ kind: "retry_later" });
     await attemptRenewalCharge(d.row.id);
     await startRenewalCheckout(buyerOf(d), { licenseId: d.license.id });
-    await setRow(d.row.id, { renewalNextAttemptAt: new Date(Date.now() - 1) });
+    await dueNow(d.row.id);
     expect(await attemptRenewalCharge(d.row.id)).toBe("paid");
     await flushAfter();
     const methods = scripted.renewalCalls().map((c) => c.method);
@@ -877,7 +798,7 @@ describe("the double-payment guard and second payments (J13.13; 02 §8.6)", () =
     const sessionId =
       (await requestRow(d.row.id)).stripeCheckoutSessionId ?? "";
     scripted.completeRenewalSession(sessionId);
-    await setRow(d.row.id, { renewalNextAttemptAt: new Date(Date.now() - 1) });
+    await dueNow(d.row.id);
     expect(await attemptRenewalCharge(d.row.id)).toBe("paid");
     await flushAfter();
     expect(chargeKeys()).toHaveLength(1);

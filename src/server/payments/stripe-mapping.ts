@@ -1,11 +1,13 @@
 import "server-only";
 import Stripe from "stripe";
 import { APP_NAME } from "@/lib/app-name";
-import { isOneOf } from "@/lib/domain/values";
+import { type Currency, isOneOf } from "@/lib/domain/values";
+import { classifyRenewalDecline } from "@/lib/renewals/decline-codes";
 import { requestStatusPath } from "@/lib/urls";
 import { errorName } from "../log";
 import type {
   Authorization,
+  ChargeRenewalInput,
   CheckoutReading,
   CreateCheckoutInput,
   FoundTransfer,
@@ -14,6 +16,8 @@ import type {
   PayoutsReading,
   PiStatus,
   RefundResult,
+  RenewalChargeResult,
+  RenewalPayment,
 } from "./driver";
 import { transferGroupFor } from "./keys";
 
@@ -72,16 +76,33 @@ const BRANDING: Stripe.Checkout.SessionCreateParams.BrandingSettings = {
   font_family: "default",
 };
 
+/** Stripe's limit on a Checkout `custom_text` message. */
+const CUSTOM_TEXT_MAX_CHARS = 1_200;
+
 /**
  * A license request's hosted Checkout Session (02 §5.8; 07 D74, D94, D95): a platform charge in the request's currency,
  * held for manual capture, grouped for the creator's transfer, with no destination, fee or on-behalf-of account. Manual
  * capture never gets Adaptive Pricing, so the buyer pays in the creator's currency. Both metadata blocks carry `app_url`
- * so another environment on the same test account ignores the events (07 D51).
+ * so another environment on the same test account ignores the events (07 D51). The auto-renewal opt-in (07 D114, D125)
+ * also creates the chain's Customer from the email (never `customer`), saves the card for off-session use, shows
+ * Stripe's reuse notice and our consent line above Pay, and marks the PaymentIntent `auto_renew`.
  */
 export function buildCheckoutSessionParams(
   input: CreateCheckoutInput,
   appUrl: string,
 ): Stripe.Checkout.SessionCreateParams {
+  const consentLine = input.renewalConsentLine;
+  const optIn = consentLine !== null;
+  if (input.saveCardForRenewal !== optIn) {
+    throw new Error(
+      "stripe checkout: saveCardForRenewal needs a renewal consent line, and only then",
+    );
+  }
+  if (optIn && consentLine.length > CUSTOM_TEXT_MAX_CHARS) {
+    throw new Error(
+      `stripe checkout: the consent line is over ${CUSTOM_TEXT_MAX_CHARS} characters`,
+    );
+  }
   const metadata = { license_request_id: input.requestId, app_url: appUrl };
   const line = (name: string, cents: number) => ({
     quantity: 1,
@@ -104,11 +125,19 @@ export function buildCheckoutSessionParams(
       capture_method: "manual",
       transfer_group: transferGroupFor(input.requestId),
       description: `${APP_NAME} license request ${input.requestId}`,
-      metadata,
+      metadata: optIn ? { ...metadata, auto_renew: "1" } : metadata,
+      ...(optIn && { setup_future_usage: "off_session" }),
     },
     metadata,
     client_reference_id: input.requestId,
     customer_email: input.buyerEmail,
+    ...(optIn && {
+      customer_creation: "always",
+      consent_collection: {
+        payment_method_reuse_agreement: { position: "auto" },
+      },
+      custom_text: { submit: { message: consentLine } },
+    }),
     expires_at: Math.floor(input.checkoutExpiresAt.getTime() / 1000),
     success_url: status({ session_id: "{CHECKOUT_SESSION_ID}" }),
     cancel_url: status({ checkout: "canceled" }),
@@ -144,18 +173,28 @@ function riskLevelOf(charge: Stripe.Charge | null): Authorization["riskLevel"] {
   return oneOf(level, RISK_LEVELS) ?? "unknown";
 }
 
+/** The PaymentIntent's status, or a throw for one 02 §5.8 doesn't know. */
+const piStatusOf = (pi: Stripe.PaymentIntent): PiStatus =>
+  oneOf(pi.status, PI_STATUSES) ?? unexpected("status", pi.status);
+
 /**
- * A PaymentIntent retrieved with `latest_charge` expanded, as 02's Authorization (07 D76): the hold's facts the asserts
- * read (07 D32, D74). `captureBefore` is spike S3's path (`latest_charge.payment_method_details.card.capture_before`);
- * its absence is computeExpiresAt's to handle. The saved card is filled only when the PaymentIntent saves one (P25c).
+ * A PaymentIntent retrieved with `latest_charge` and `payment_method` expanded, as 02's Authorization (07 D76): the
+ * hold's facts the asserts read (07 D32, D74). `captureBefore` is spike S3's path
+ * (`latest_charge.payment_method_details.card.capture_before`); its absence is computeExpiresAt's to handle. A card counts
+ * as saved only when it is attached to the chain's Customer (07 D115, D125; owner answer Q-273): without one, the payment
+ * method and card are null. `setupFutureUsage` is always Stripe's, so P22c's assert still catches a drifted session.
  */
 export function toAuthorization(pi: Stripe.PaymentIntent): Authorization {
   const charge = typeof pi.latest_charge === "object" ? pi.latest_charge : null;
-  const card = charge?.payment_method_details?.card;
+  const chargeCard = charge?.payment_method_details?.card;
   const requestId = pi.metadata.license_request_id ?? null;
+  const customerId = idOf(pi.customer);
+  const method =
+    typeof pi.payment_method === "object" ? pi.payment_method : null;
+  const savedCard = customerId && method?.type === "card" ? method.card : null;
   return {
     paymentIntentId: pi.id,
-    status: oneOf(pi.status, PI_STATUSES) ?? unexpected("status", pi.status),
+    status: piStatusOf(pi),
     amountCents: pi.amount,
     currency: pi.currency,
     applicationFeeCents: pi.application_fee_amount ?? null,
@@ -174,24 +213,23 @@ export function toAuthorization(pi: Stripe.PaymentIntent): Authorization {
       ] as const) ?? unexpected("capture_method", pi.capture_method),
     metadataRequestId: requestId,
     authorizedAt: charge ? new Date(charge.created * 1000) : null,
-    captureBefore: card?.capture_before
-      ? new Date(card.capture_before * 1000)
+    captureBefore: chargeCard?.capture_before
+      ? new Date(chargeCard.capture_before * 1000)
       : null,
     requestId,
-    customerId: idOf(pi.customer),
-    paymentMethodId: idOf(pi.payment_method),
+    customerId,
+    paymentMethodId: customerId ? idOf(pi.payment_method) : null,
     setupFutureUsage:
       oneOf(pi.setup_future_usage, ["off_session", "on_session"] as const) ??
       null,
-    card:
-      pi.setup_future_usage && card?.brand && card.last4
-        ? {
-            brand: card.brand,
-            last4: card.last4,
-            expMonth: card.exp_month,
-            expYear: card.exp_year,
-          }
-        : null,
+    card: savedCard
+      ? {
+          brand: savedCard.brand,
+          last4: savedCard.last4,
+          expMonth: savedCard.exp_month,
+          expYear: savedCard.exp_year,
+        }
+      : null,
   };
 }
 
@@ -203,6 +241,118 @@ export function toFoundTransfer(transfer: Stripe.Transfer): FoundTransfer {
     amountReversedCents: transfer.amount_reversed,
     reversalId: transfer.reversals.data[0]?.id ?? null,
     destinationAccountId: idOf(transfer.destination) ?? "",
+  };
+}
+
+/**
+ * A renewal's off-session PaymentIntent (02 §5.8; 07 D120, D125; research stripe-renewals §2.3): the row's locked amount
+ * on the chain's Customer and saved card, confirmed now with automatic capture (the `automatic_async` default can leave
+ * `balance_transaction` null, and the creator's transfer needs it), cards only, grouped for the renewal's transfer. A
+ * platform charge: no destination, fee or on-behalf-of account, and no setup or card-on-file options.
+ */
+export function buildRenewalChargeParams(
+  i: Omit<ChargeRenewalInput, "idempotencyKey">,
+  currency: Currency,
+  appUrl: string,
+): Stripe.PaymentIntentCreateParams {
+  return {
+    amount: i.amountCents,
+    currency,
+    customer: i.customerId,
+    payment_method: i.paymentMethodId,
+    off_session: true,
+    confirm: true,
+    capture_method: "automatic",
+    allowed_payment_method_types: ["card"],
+    transfer_group: transferGroupFor(i.requestId),
+    description: `${APP_NAME} renewal ${i.requestId}`,
+    metadata: {
+      license_request_id: i.requestId,
+      renews_license_id: i.renewsLicenseId,
+      kind: "auto_renewal",
+      app_url: appUrl,
+    },
+    expand: ["latest_charge"],
+  };
+}
+
+type RenewalChargeFailure = Extract<RenewalChargeResult, { ok: false }>;
+
+/** A renewal charge that failed without a card decline: no decline or advice code. */
+const chargeFailure = (
+  kind: RenewalChargeFailure["kind"],
+  code: string,
+  paymentIntentId: string | null = null,
+): RenewalChargeFailure => ({
+  ok: false,
+  kind,
+  code,
+  declineCode: null,
+  adviceCode: null,
+  paymentIntentId,
+});
+
+/** A declined off-session charge in 07 D120's classes (P22e's classifyRenewalDecline), with Stripe's codes and its PI. */
+export function classifyCardError(
+  error: Stripe.errors.StripeCardError,
+): RenewalChargeFailure {
+  // stripe@23 sets a missing decline_code to "" on a card error: empty is none.
+  const codes = {
+    code: error.code || "card_declined",
+    declineCode: error.decline_code || null,
+    adviceCode: error.advice_code || null,
+  };
+  return {
+    ok: false,
+    kind: classifyRenewalDecline(codes),
+    ...codes,
+    paymentIntentId: error.payment_intent?.id ?? null,
+  };
+}
+
+/**
+ * A renewal charge that threw (07 D120; research §2.4): a card error by its class; an invalid request (a card detached in
+ * the Dashboard, a deleted Customer) needs a new card; anything else (connection, 5xx, rate limit) is transient, coded
+ * as classifyStripeError codes it: Stripe may have acted, so the next claim reconciles first.
+ */
+export function classifyRenewalChargeError(
+  error: unknown,
+): RenewalChargeFailure {
+  if (error instanceof Stripe.errors.StripeCardError) {
+    return classifyCardError(error);
+  }
+  if (error instanceof Stripe.errors.StripeInvalidRequestError) {
+    return chargeFailure(
+      "needs_new_card",
+      error.code ?? "invalid_request",
+      error.payment_intent?.id ?? null,
+    );
+  }
+  return chargeFailure("transient", classifyStripeError(error).code);
+}
+
+/**
+ * The renewal PaymentIntent Stripe answered without an error: `succeeded` is paid; any other status (`processing`) is a
+ * payment in flight, transient with its id (owner answer Q-272: never a second PaymentIntent beside it).
+ */
+export function toRenewalChargeResult(
+  pi: Stripe.PaymentIntent,
+): RenewalChargeResult {
+  const chargeId = idOf(pi.latest_charge);
+  if (pi.status === "succeeded" && chargeId) {
+    return { ok: true, paymentIntentId: pi.id, chargeId };
+  }
+  return chargeFailure("transient", `status_${pi.status}`, pi.id);
+}
+
+/** One of a Customer's PaymentIntents as the renewal reconcile reads it (02 §5.8). */
+export function toRenewalPayment(pi: Stripe.PaymentIntent): RenewalPayment {
+  return {
+    paymentIntentId: pi.id,
+    status: piStatusOf(pi),
+    amountCents: pi.amount,
+    currency: pi.currency,
+    chargeId: idOf(pi.latest_charge),
   };
 }
 

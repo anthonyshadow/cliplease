@@ -34,7 +34,7 @@
 -->
 
 ## Status
-Current prompt: P25c (07 §9.5; Embedded Checkout, Q-265, still owed as its own prompt, not yet in the kit: the owner places it) · Last verified: P25b · Blockers: Gate A pending owner (Q-216); Gate B pending owner (Q-262)
+Current prompt: P25d (07 §9.5; Embedded Checkout, Q-265, still owed as its own prompt, not yet in the kit: the owner places it) · Last verified: P25c · Blockers: Gate A pending owner (Q-216); Gate B pending owner (Q-262)
 Gates: A (P22) [ ] automated ✅, owner pending · R (P22h) ✅ signed off by the owner 2026-12-02 · B (P25) [ ] built and verified, owner pending · C (P27) [ ] · S12 Stripe renewal sign-off (P25d, not a gate) [ ]
 Later: P34 (USD) not run · P05b (teens) not scheduled
 Known risks to revisit: [progress/known-risks.md](progress/known-risks.md) (P19f, Q-177; P19g closed 9, 13 and 19, added 18; P20 added 20; P21b added 21)
@@ -1460,13 +1460,136 @@ after a decline) supersede the 07 §9.3 / 01 §3 wording of J13.15–J13.17 and 
       - the account model keeps the refund and reversal state on the PaymentIntent and transfer at write time, as Stripe does, rather than rebuilding it on every read.
   - **Known risk 21** (a payout landing during a take-back check) stays open. Its fix is a P21b domain change that P25b doesn't ask for. Real transfers and reversals now run on Stripe, so `money_movement.transfer_after_cancel` lines are worth watching from here on.
 
-### P25c — Stripe: save the card at checkout and charge renewals off-session · [ ] to do
+### P25c — Stripe: save the card at checkout and charge renewals off-session ✅ (2026-12-04)
 > 120 min · Depends on: P25b, P25, P22h · Record: the Stripe renewal spike R1–R4, R10, R12 on the CAD account, the saved-card fields, the off-session PaymentIntent and its transfer; status line "Current prompt: P25d · Last verified: P25c"
 - Done:
+  - **Checkout opt-in** (`stripe-mapping.ts` `buildCheckoutSessionParams`): when `saveCardForRenewal` is set (and only with a `renewalConsentLine`; a mismatch or a line over 1,200 characters throws):
+    - `customer_creation: 'always'` with `customer_email`, never `customer`;
+    - `payment_intent_data.setup_future_usage: 'off_session'` and PI metadata `auto_renew: '1'`, still manual capture;
+    - `consent_collection.payment_method_reuse_agreement.position: 'auto'`;
+    - `custom_text.submit.message` = the consent line.
+
+    P25's "auto-renewal arrives in P25c" guard is gone from the driver.
+  - **Authorization** (`getAuthorization`, `toAuthorization`):
+    - expands `['latest_charge.refunds', 'payment_method']`;
+    - the saved card's `paymentMethodId` and `card` (brand, last4, exp) come from the expanded PaymentMethod and only when the PaymentIntent has a Customer (Q-273);
+    - `setupFutureUsage` is always Stripe's. 02 §5.8's shape is unchanged (07 D125's four fields).
+  - **Renewal charge** (`chargeRenewal`):
+    - one `paymentIntents.create(buildRenewalChargeParams(…), { idempotencyKey })` under the wrapper's `renewal-charge:<id>:<attempt>`, never retried in the driver;
+    - the params: the locked amount, `customer`, `payment_method`, `off_session`, `confirm`, `capture_method: 'automatic'`, `allowed_payment_method_types: ['card']`, `transfer_group`, `description`, metadata `{ license_request_id, renews_license_id, kind: 'auto_renewal', app_url }`, expand `latest_charge`;
+    - no destination, fee, `on_behalf_of`, `setup_future_usage` or `return_url` (R4).
+
+    `toRenewalChargeResult`: `succeeded` with a charge → ok; any other status (`processing`) → transient with its PaymentIntent id. `classifyRenewalChargeError`:
+    - a card error → `classifyCardError` (P22e's `classifyRenewalDecline` on `code`, `decline_code`, `advice_code`);
+    - an invalid request → `needs_new_card`;
+    - anything else → transient.
+
+    Failures log `payments.renewal_charge_failed` `{ requestId, kind, stripeCode, declineCode }` (no message).
+  - **Reconcile** (`findRenewalPayments`): `paymentIntents.list({ customer, limit: 20 })`, filtered by `metadata.license_request_id`, newest first (`toRenewalPayment`); never `search`.
+  - **Detach** (`detachPaymentMethod`): `paymentMethods.detach` under `pm-detach:<pmId>`. Any invalid request means already detached → ok (R2; AD-187). Otherwise one `payments.pm_detach_failed` log and P25's failure class; never throws.
+  - **Q-272 (owner-approved change to P22e's charge step):** a PaymentIntent still `processing` gets no second one and no email.
+    - `reconcileRenewalPayments` answers `"processing"` when Stripe lists one and none succeeded.
+    - `attemptRenewalCharge` then releases the claim (`waitForPayment`: `renewals.payment_processing`, the next look an hour on, before the cutoff, using no attempt); so does a `chargeRenewal` transient that carries a PaymentIntent id.
+    - The deadline closes the row anyway (`CLOSES_ANYWAY`), and Pay now answers `retry`.
+  - **Tests:**
+    - unit `stripe-mapping.test.ts` (43) and `stripe-driver.test.ts` (67): the opt-in params (and none without it), the guards, `toAuthorization` on the three fixtures and their copies, the exact renewal charge form and key, every error class, `processing`, the list query, and the detach answers (R2's code-less 400, `resource_missing`, `parameter_invalid_empty` → ok; 403 → permanent; 5xx and a lost connection → transient).
+    - [int] `tests/integration/payments/stripe-renewal.test.ts` (17) on P22's real domain over the Stripe driver and the account model:
+      - the opted-in Checkout → webhook → Approve (plan, consent `card_last4`, transfer);
+      - three fail-closed cases;
+      - the unused card detached (decline; a second detach; three lost connections → one `pm_detach_failed`);
+      - the off-session renewal paid (the exact list and create forms, the next license, the transfer, a second run → nothing);
+      - each error class, and two `insufficient_funds` (one `/1` email);
+      - a lost connection;
+      - Stripe acted while the connection was lost → adopted, no second create;
+      - processing → skipped, then failed at the deadline.
+
+      Every request is checked outside `db.transaction` (`txDepth`).
+    - Fixtures: `pi-saved-card-requires-capture.json`, `payment-method-card.json`, `pi-renewal-succeeded.json`. Helpers: `due-renewal.ts`, `stripe-events.ts`, `signedInBuyer` (AD-187).
+  - **Simplify** (`/simplify` before the commit, 2026-12-04: 4 reviewers (reuse, simplification, efficiency, altitude); findings deduplicated by line and mechanism). Applied, behavior unchanged:
+    - `nextRenewalLookAt` (`charge-rules.ts`): the hour-before-the-cutoff rule `nextRenewalAttemptAt` and `waitForPayment` both computed.
+    - `ReconcileOutcome` (`paid.ts`) types the reconcile's answer; `CLOSES_ANYWAY` is checked against it with `isOneOf`.
+    - `stripe-mapping.ts`: `piStatusOf` and `chargeFailure` replace repeated code; the one-use `isAlreadyDetached` is inlined into the detach's catch.
+    - `STRIPE_NETWORK_RETRIES` (`stripe-driver.ts`) is shared by the client and the account model, whose `connectionLost(route, { acted })` replaces the tests' three-throw loops. The offline client's retry delay is 0.
+    - The account model reports `inTransaction` (the routes called inside `db.transaction`) in place of every call's depth, and no longer exposes its detached set. It exports `FIXTURE_CARD`, `transferPost` and `at`, used by stripe-renewal and stripe-webhook.
+    - Test helpers: `dueChain({ creator, card })` writes the card and consent in parallel; `setRow`, `dueNow` and `payNowEmailKeys` (`due-renewal.ts`), `EXCLUSIVE_TOTAL` and `optedIn` (`request-flow.ts`), `consentsOf` and `planStartedBy` (`request-outcomes.ts`) are shared, not copied per suite. `stripe-events.ts` takes the driver's `STRIPE_API_VERSION`. The unit tests share `expectNoKeys`, `renewalPi`, `authorizationOf` and one `FIND` input.
+    - Skipped, with reasons:
+      - `kind: "processing"` in `RenewalChargeResult` would change 02 §5.8's interface.
+      - The opt-in invariant check, the `latest_charge` and `payment_method` expands, the `{ customer, limit: 20 }` list, `classifyCardError`'s tests and the "never sent" tests are the prompt's.
+      - Replaying every keyed POST in the account model would change P25's and P25b's model.
+      - Per-file `vi.mock` of the registry stays, as in P25b.
+      - `moneyFailure` needs a request id, which a detach lacks.
+      - A shared session builder, and `renewal-schedule.test.ts`'s copy of the due chain, are outside this diff.
+      - A fixture cache would save a negligible amount.
 - Verified:
-- Decisions:
-- Open questions:
+  - `bunx vitest run --project unit src/server/payments/stripe-driver.test.ts src/server/payments/stripe-mapping.test.ts` ✅ 110; payment unit files 152 ✅.
+  - `bun run test:int stripe-renewal` ✅ 17. `bun run test:int:changed` ✅ (66 files, 1491 tests; it reaches every integration file: stripe-renewal, stripe-webhook, stripe-refunds, creator-transfer, renewal-charge, renewal-opt-in and the rest).
+  - Greps:
+    - `rg "paymentIntents\.search|\bpayment_method_types|stored_credential_usage|setup_credential_usage|statement_descriptor_suffix" src`: matches only `stripe-mapping.test.ts`'s "never sent" lists (P25's test already listed `payment_method_types`); with `--glob '!*.test.ts'` → "ok".
+    - Every `paymentIntents.create`, `paymentMethods.detach`, `sessions.create`, `transfers.create` and `createReversal` passes `idempotencyKey`, and all are in `stripe-driver.ts` (`transfers.create`'s key sits past `-A3`, as P25b recorded).
+    - `grep -rn -A25 "db.transaction" src/server/renewals src/server/licensing | grep -E "chargeRenewal\(|findRenewalPayments\(|detachPaymentMethod\(|getAuthorization\("` → none.
+    - The fixture grep → "ok". The Bun grep → "ok". `git check-ignore scratch/stripe/08-off-session.ts` → ignored.
+  - **Renewal spike (P25c)** (CAD sandbox, test mode; R1, R2 and R10 paid in the built-in browser with the test card 4242; `scratch/stripe/07-saved-card.ts`):
+    - **R1 ✅** An opted-in Checkout's completed session has a Customer. Its PaymentIntent is `requires_capture`, with that `customer`, `setup_future_usage: 'off_session'` and metadata `auto_renew: '1'`. The PaymentMethod is `card` (visa 4242 12/2034, `allow_redisplay: 'limited'`, no wallet), attached to the Customer before capture.
+      - Events arrived as `payment_intent.created` → `charge.succeeded` → `payment_intent.amount_capturable_updated` → `checkout.session.completed`.
+      - `amount_capturable_updated` carries the `customer`. In R2's run, `payment_intent.created` showed `customer: null` while the later events had it. **The out-of-order check:** the app reads the Customer from the PaymentIntent it retrieves, never from an event body.
+    - **R2 ✅** Cancelling the hold leaves the card attached. The first detach → `customer: null`. A second detach under another key → 400 `invalid_request_error` with **no code** ("…not attached to a customer so detachment is impossible"). A replay under the first key → the cached success.
+    - **R3 ✅** (the owner ran `bunx tsx --env-file=.env.local scratch/stripe/08-off-session.ts`, 2026-12-04): an off-session CA$12.00 charge on R1's Customer and card with Task 4's params plus `return_url`.
+      - `pi_3UiyjQRgpgOt3fMT1tWzRkOu` **succeeded synchronously**: `capture_method: automatic`, `setup_future_usage: null`, no application fee, its charge `ch_3UiyjQRgpgOt3fMT1Kvzaf8p` with **`balance_transaction` set**.
+      - The card: visa 4242 12/2034, network visa, `network_transaction_id` set, `mandate: null`. No `stored_credential_usage` or similar field appears among the card details' 24 fields (they include `electronic_commerce_indicator` and `three_d_secure`).
+      - **The R3 transfer:** `tr_3UiyjQRgpgOt3fMT1wjfZpXT`, 1000 `cad`, `source_transaction` = that charge, `transfer_group license-request:spike-r3`.
+    - **R4 ✅ (`return_url` not sent):** the same charge without `return_url` (`pi_3UiyjURgpgOt3fMT1Dhwh6Dv`) also succeeded synchronously, with automatic capture and `balance_transaction` set. 7c's charge with the app's own params, which carry no `return_url`, did too.
+    - **R12 ✅:** `paymentIntents.list({ customer, limit: 20 })` right after each create listed it on the first read, newest first, matched by `metadata.license_request_id` (2 listed after R3, 3 after R4).
+    - **R1 cleanup** (the owner ran `bunx tsx --env-file=.env.local scratch/stripe/07-saved-card.ts cleanup r1`): R1's hold `canceled`, its card detached (`customer: null`).
+    - **R10:** cards only (`allowed_payment_method_types: ['card']`); Stripe still offered Apple Pay, a card wallet. Link showed only as the unticked "Save my information for faster checkout" box, never as a payment method. Stripe's reuse notice read "By providing your card information, you allow ClipLease to charge your card for future payments in accordance with their terms." Our submit line showed above Pay.
+  - **Stripe renewals (P25c)** (dev server `dev-stripe`, the seven-event CAD listener (Q-271), the built-in browser at 375 × 812 (desktop size for hosted Checkout, whose frames don't paint while the pane is hidden); p24creator1 through `scratch/p25c/creator.ts`; dev DB read in read-only sessions (Q-275)):
+    - **7a ✅ (2026-12-04 15:24 UTC, declined).** Request `045b27bd-d8e5-4188-a247-f6858c13ce4b`, Exclusive · Paid social ads · 1 year · Worldwide. Checkout showed CA$4,725.00 + service fee CA$472.50 = CA$5,197.50, the reuse notice and "Auto-renewal is on: CA$5,197.50 every year from 4 Dec 2027. Turn it off any time at localhost:3000/licenses."
+      - The request went `awaiting_approval` with `cus_VkTI6GcQisCHTP`, `pi_3UiyLyRgpgOt3fMT08DHhjyX` and 519750.
+      - Declined: "Declined. The buyer wasn't charged." The PaymentIntent is `canceled` (`requested_by_customer`) with its Customer, and **`pm_1UiyLxRgpgOt3fMTBIGWAKYN` has `customer: null` (detached)**. The `auto_renew_on` consent row stays.
+    - **7b ✅ (15:29 UTC, approved).** Request `174f6f36-0033-4202-bbe2-02b4e13def4f`. Ticking the box showed the inline email confirm; already confirmed, "Use p25c-buyer@…" confirmed it at once.
+      - The request: `auto_renew_opt_in: true`, `cus_VkTMtyUsTtrcyk`, `pi_3UiyPvRgpgOt3fMT01Upyfjl`, 519750 / 472500.
+      - Approved. **The plan:** `cus_VkTMtyUsTtrcyk`, `pm_1UiyPvRgpgOt3fMT3K8bPr66`, visa 4242 12/2034, `auto_renew: true`, 519750. License CL-CD3X-PKSG (`11a4f17a-6d53-4035-aca5-c7e82d9a2d1b`), 4 Dec 2026 → 4 Dec 2027.
+      - `creator_transfer` succeeded cad 472500 `tr_3UiyPvRgpgOt3fMT02TUmOYU`. Consent `auto_renew_on`, `card_last4 4242`, 519750.
+      - `license-approved` in the console: "Auto-renewal is on. Renews on Sat 4 Dec 2027…".
+    - **7c ✅ (15:30 UTC, the off-session renewal).** `bunx tsx scripts/dev-shift-license.ts 11a4f17a-… --ends-in 44d`, then 20d, then 3h, each followed by the renewals cron (`scratch/p25c/cron.ts`, `CRON_SECRET` from `--env-file`, never printed):
+      - **44d:** `renewalsOpened: 1` (`renewal-locked`, CA$5,197.50);
+      - **20d:** `noticesQueued: 1` (`renewal-reminder`, "We'll charge your Visa •••• 4242");
+      - **3h:** **`charged: 1`**; a second call → **`charged: 0`**, every count 0.
+      - The renewal row `c7f75aab-4728-4203-95b7-d3b394ac0f97` is `approved`, `stripe_attempt 1`, `pi_3UiyR7RgpgOt3fMT0xRjIrgg` / `ch_3UiyR7RgpgOt3fMT0XuO6hHz`, 519750, no decline code. The next license is CL-CA37-WNR4 (`35d88248-…`), 4 Dec 2026 18:30 → 4 Dec 2027 18:30 UTC.
+      - **The PaymentIntent** (`stripe get … -d expand[]=latest_charge`): `succeeded`, 519750 `cad`, `amount_received 519750`, `capture_method: automatic`, `setup_future_usage: null`, the Customer and `pm_…`, `application_fee_amount`, `on_behalf_of` and `transfer_data` all null, `transfer_group license-request:c7f75aab-…`, metadata `app_url`, `kind`, `license_request_id`, `renews_license_id`. Its charge is `succeeded`, captured, **`balance_transaction` set**, visa 4242 12/2034.
+      - **Exactly one transfer:** `tr_3UiyR7RgpgOt3fMT0tw8hHRh`, 472500 `cad`, `source_transaction` = the renewal charge, the same group, not reversed (`money_movement` `creator_transfer` succeeded, attempt 1). `stripe get /v1/payment_intents -d customer=cus_VkTMtyUsTtrcyk` → 2 (the renewal, automatic; the first term, manual).
+      - **The buyer:**
+        - `renewal-succeeded` "Renewed: your license CL-CA37-WNR4 runs until 4 Dec 2027 … to your Visa •••• 4242";
+        - My licenses lists CL-CA37-WNR4 «Upcoming» "Starts on 4 Dec 2026", and the running term "Next term CL-CA37-WNR4 starts on 4 Dec 2026.";
+        - `/licenses/11a4f17a-…` read "Renews on 4 Dec 2027 · Auto-renewal on" and "Renews automatically on 4 Dec 2027 for CA$5,197.50."
+      - **The creator:** History "Renewed · You get CA$4,725.00 · Paid out · CL-CA37-WNR4".
+    - **7d ✅ (the owner's CAD test Dashboard check, Q-274; two screenshots shared in chat 2026-12-04).** **Payments** (all CAD, Visa •••• 4242, no wallet):
+      - R4 and R3, CA$12.00 each, **Succeeded** ("ClipLease renewal spike-r4/-r3");
+      - the renewal CA$5,197.50 **Succeeded** ("ClipLease renewal c7f75aab-…", 15:30);
+      - 7b's CA$5,197.50 **Succeeded** ("ClipLease license request 174f6f36-…", 15:29);
+      - **7a's CA$5,197.50 Canceled** ("ClipLease license request 045b27bd-…", 15:24);
+      - R2's and R1's CA$12.00 holds Canceled (R1's by the cleanup).
+
+      **Balance, Recent activity → All activity:**
+      - the renewal charge "ClipLease renewal c7f75aab-…" CA$5,197.50 and its one transfer `tr_3UiyR7RgpgOt3fMT0tw8hHRh` −CA$4,725.00;
+      - R3's charge "ClipLease renewal spike-r3" CA$12.00 and its one transfer `tr_3UiyjQRgpgOt3fMT1wjfZpXT` −CA$10.00;
+      - R4's charge CA$12.00 with no transfer;
+      - all Pending, as new funds are.
+
+      Charges in the balance are captured. The Fees column is Stripe's processing fee (CA$192.61 and CA$0.74, which matches 3.7% + CA$0.30 on the US-issued 4242 test card), not an application fee (none, per `stripe get` in 7c and R3). 7a's detached card (its Customer with no saved card) isn't on these pages; `stripe get` confirmed it in 7a.
+    - **Pages** (`scratch/p25c/responsive.ts`, headless Chromium on the dev server; light and dark at 320, 375, 768, 1024, 1280, 1920 and 2560): the license page, `/licenses`, both `/licenses/<id>`, `/dashboard?view=history` and both `/dashboard/licenses/<id>` show no horizontal scroll and no console errors (14 views each). No page code changed in P25c.
+  - `bun run test:e2e:stripe` ✘ once (Q-277, 2026-12-04, against `dev-stripe` with the CAD listener): the first purchase timed out after Pay in hosted Checkout (`page.waitForURL` 60 s). As in P25b, the trace shows Stripe's invisible hCaptcha (`api.hcaptcha.com/getcaptcha`) after Pay and no confirm request: Stripe's bot check on the automated browser. Not retried (no CAPTCHA bypass). Walks 7a–7c prove the opted-in Checkout and the P25 Checkout path on real Stripe instead (Q-277).
+  - After `/simplify`: `bun run test src/server/payments src/lib/renewals` ✅ 410 (`stripe-mapping` 43, `stripe-driver` 67, unchanged); `bun run test:int tests/integration/payments tests/integration/renewal-charge.test.ts tests/integration/renewal-opt-in.test.ts` ✅ 8 files, 136 tests; `bun run lint` ✅.
+  - `bun run check:full` ✅ (2026-12-04, after `/simplify`, dev server stopped): typecheck, Biome (1111 files), token and invariant lint, schema drift; unit 260 files / 5931 tests; integration 66 / 1491; e2e 405 passed, 4 skipped (11.7 min). Recorded in `.data/last-green`.
+- Decisions: Q-271–Q-277 (owner answers) and AD-187 (build choices) in `progress/decisions.md`; next Q-278, AD-188.
+  - R4: `return_url` not sent. R2's already-detached match: any `StripeInvalidRequestError`. The Customer-gated `paymentMethodId` / `card` (Q-273). `advice_code` from the typings. The fixture names (AD-187 (9)). A `processing` PaymentIntent (Q-272).
+  - **07 over the prompt (AGENTS §1):** a second soft decline sends no second `renewal-payment-failed` (07 D120/D136, P22e's `{ once: true }`); Task 6 expected `/2`.
+- Open questions: none blocking. R10: Stripe offers Apple Pay with cards only (a card wallet; the saved PaymentMethod is still `card`), and Link only as its save-my-info box.
 - Follow-ups for later prompts:
+  - **P25d:** `createRenewalCheckout`, `expireCheckout` and `reconcileRenewalCheckoutReturn` on Stripe; R5–R9 and R11; `payment_method.automatically_updated`; card replacement and the old card's detach; `demo-stripe-renewal.spec.ts` and the S12 sign-off.
+  - **P30:** the deployed CAD event destination with the seven events, and the `vercel.json` renewals cron `"30 7 * * *"`, now load-bearing for `RENEWALS_CRON_UTC` (07 D134).
+  - **P33a:** the `[H4]` handlers.
+  - **Later:** card-on-file indicators once GA (07 §9.7).
+  - **Dev DB:** p24creator1 now holds the 7b chain (a renewed exclusive term to 4 Dec 2027 with auto-renewal on), and the `@stripe` run left one `checkout_pending` request (an open session, no payment) that Stripe's expiry or P33a's sweep ends.
 
 ### P25d — Stripe: renewal recovery Checkout, 3-D Secure and card updates · [ ] to do
 > 105 min · Depends on: P25c · Record: spike R5–R9, R11, the S12 Stripe renewal sign-off block below, the owner's confirmation; status line "Current prompt: P26 · Last verified: P25d"

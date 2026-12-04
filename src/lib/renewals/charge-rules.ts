@@ -73,6 +73,11 @@ export function nextRenewalAttemptAt(i: {
   attempts: number;
 }): Date | null {
   if (i.attempts >= RENEWAL_MAX_OFF_SESSION_ATTEMPTS) return null;
+  return nextRenewalLookAt(i);
+}
+
+/** When a renewal row is looked at again (07 D136): an hour later, only while that is before the cutoff; else never. */
+export function nextRenewalLookAt(i: { endsAt: Date; now: Date }): Date | null {
   const next = i.now.getTime() + 60 * MINUTE_MS;
   const cutoff = i.endsAt.getTime() - RENEWAL_CHARGE_CUTOFF_MINUTES * MINUTE_MS;
   return next < cutoff ? new Date(next) : null;

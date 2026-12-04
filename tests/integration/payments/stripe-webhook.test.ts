@@ -1,14 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { POST } from "../../../src/app/api/stripe/webhook/[currency]/route";
 import { db } from "../../../src/db/client";
 import { stripeEvent } from "../../../src/db/schema";
 import type {
   LicenseRequest,
   NewLicenseRequest,
 } from "../../../src/db/schema/types";
-import { DAY_MS } from "../../../src/lib/time";
 import { env } from "../../../src/server/env";
 import type { PaymentsDriver } from "../../../src/server/payments/driver";
 import { flushAfter } from "../../helpers/after";
@@ -33,9 +31,14 @@ import {
   type Json,
   piId,
   type StripeAccount,
-  seconds,
   stripeAccount,
+  transferPost,
 } from "../../helpers/stripe-account";
+import {
+  completedSession,
+  deliver,
+  eventBody,
+} from "../../helpers/stripe-events";
 import { signWebhook } from "../../helpers/stripe-offline";
 
 // The Stripe webhook route (P25; 02 §8.1; 07 D24, D25, D32, D51, D74, D81, D95, D96, D107; owner answer Q-266) on the
@@ -85,71 +88,14 @@ afterEach(async () => {
 });
 
 /** The request's completed session, and its PaymentIntent (holdFor with `edits`) on the account. */
-function paid(row: LicenseRequest, edits: Json = {}): Json {
-  const sessionId = row.stripeCheckoutSessionId ?? "";
-  const session = {
-    id: sessionId,
-    object: "checkout.session",
-    client_reference_id: row.id,
-    payment_intent: piId(row),
-    amount_total: row.amountTotalCents,
-    currency: row.currency,
-    status: "complete",
-    url: null,
-    expires_at: seconds(Date.now() + DAY_MS),
-    metadata: { license_request_id: row.id, app_url: env.APP_URL },
-  };
-  account.sessions.set(sessionId, session);
-  account.paymentIntents.set(piId(row), holdFor(row, edits));
-  return session;
-}
-
-/** A Stripe event's body: `object` as its data.object, test mode unless said. */
-function eventBody(type: string, object: Json, livemode = false): string {
-  return JSON.stringify({
-    id: `evt_int_${randomUUID()}`,
-    object: "event",
-    api_version: "2026-09-30.endive",
-    created: seconds(Date.now()),
-    livemode,
-    type,
-    data: { object },
-    pending_webhooks: 1,
-    request: { id: null, idempotency_key: null },
-  });
-}
+const paid = (row: LicenseRequest, edits: Json = {}): Json =>
+  completedSession(account, row, holdFor(row, edits));
 
 /** The PaymentIntent as an event carries it: `latest_charge` unexpanded. */
 const piObject = (row: LicenseRequest): Json => ({
   ...(account.paymentIntents.get(piId(row)) ?? {}),
   latest_charge: chargeId(row),
 });
-
-/** POSTs `body` to the route for `currency` with `signature` (none when null): the response and whether the body was read. */
-async function deliver(
-  body: string,
-  {
-    currency = "cad",
-    signature,
-  }: { currency?: string; signature?: string | null } = {},
-) {
-  const headers = new Headers({ "content-type": "application/json" });
-  const header = signature === undefined ? await signWebhook(body) : signature;
-  if (header) headers.set("stripe-signature", header);
-  const request = new Request(`${env.APP_URL}/api/stripe/webhook/${currency}`, {
-    method: "POST",
-    headers,
-    body,
-  });
-  const response = await POST(request, {
-    params: Promise.resolve({ currency }),
-  });
-  return {
-    status: response.status,
-    text: await response.text(),
-    bodyRead: request.bodyUsed,
-  };
-}
 
 /** The outcome the route answered with, after its 200. */
 async function outcomeOf(body: string): Promise<string> {
@@ -415,17 +361,12 @@ describe("auto-approve through the route (02 §8.1; 07 D74, D75, D81; spike S8's
       { key: `pi-capture:${row.id}:1`, form: {} },
     ]);
     expect(account.posts("/v1/transfers")).toEqual([
-      {
-        key: `transfer:${row.id}:1`,
-        form: {
-          amount: "157500",
-          currency: "cad",
-          destination: creator.stripeAccountId,
-          source_transaction: chargeId(row),
-          transfer_group: `license-request:${row.id}`,
-          "metadata[license_request_id]": row.id,
-        },
-      },
+      transferPost({
+        requestId: row.id,
+        amountCents: 157_500,
+        destination: creator.stripeAccountId,
+        sourceCharge: chargeId(row),
+      }),
     ]);
     expect(await movementsOf(row.id)).toMatchObject([
       {

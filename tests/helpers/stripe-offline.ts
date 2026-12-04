@@ -51,8 +51,15 @@ export function offlineStripe(
   const client = createStripeClient(OFFLINE_STRIPE_KEY, {
     httpClient: Stripe.createFetchHttpClient(fetchStub),
   });
+  // The SDK still retries a lost connection under the same key, without its backoff's sleep.
+  client.getInitialNetworkRetryDelay = () => 0;
   return { client, seen };
 }
+
+/** A connection lost before Stripe answered: the fetch rejects, and the SDK retries under the same key. */
+export const lostConnection = (): never => {
+  throw new TypeError("fetch failed");
+};
 
 /** A CAD Stripe driver on an offline client: what it sends lands in `seen`, `answer` replies. */
 export function offlineStripeDriver(

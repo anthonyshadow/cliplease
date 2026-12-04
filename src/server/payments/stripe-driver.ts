@@ -26,8 +26,10 @@ import {
 import {
   buildCheckoutSessionParams,
   buildRefundParams,
+  buildRenewalChargeParams,
   buildReversalParams,
   classifyMoneyError,
+  classifyRenewalChargeError,
   classifyStripeError,
   mapPayoutsStatus,
   newestGivenBack,
@@ -36,14 +38,19 @@ import {
   toFoundTransfer,
   toPaymentsEvent,
   toRefundResult,
+  toRenewalChargeResult,
+  toRenewalPayment,
 } from "./stripe-mapping";
 
 // The Stripe driver (02 §5.8, 07 D74, D95, D139): one per currency's platform account, separate charges and transfers.
-// P24 built the Connect half, P25 the license checkout and P25b the revoke's refund and take-back; renewals are
-// P25c/P25d's.
+// P24 built the Connect half, P25 the license checkout, P25b the revoke's refund and take-back, and P25c the saved card
+// and the off-session renewal charge; the renewal Checkout is P25d's.
 
 /** Must equal Stripe.API_VERSION of the pinned stripe@23.0.0 (unit-tested). */
 export const STRIPE_API_VERSION = "2026-09-30.endive";
+
+/** The SDK's own retries of a request that got no answer, under the same idempotency key (P24). */
+export const STRIPE_NETWORK_RETRIES = 2;
 
 /**
  * Per request: three tries at most keep a hung call well inside a route's 60 s and the money claims' 2-minute lease
@@ -59,7 +66,7 @@ export function createStripeClient(
   return new Stripe(secretKey, {
     ...options,
     apiVersion: STRIPE_API_VERSION,
-    maxNetworkRetries: 2,
+    maxNetworkRetries: STRIPE_NETWORK_RETRIES,
     timeout: STRIPE_TIMEOUT_MS,
     appInfo: { name: APP_NAME, version: "0.1.0" },
   });
@@ -184,7 +191,6 @@ export function createStripeDriver({
     }
   }
 
-  const renewals = arrivesIn("renewal charges arrive in P25c");
   const recovery = arrivesIn("renewal Checkout arrives in P25d");
   return {
     name: "stripe",
@@ -261,10 +267,6 @@ export function createStripeDriver({
           `stripe driver: a ${input.currency} checkout on the ${currency} account`,
         );
       }
-      // Saving the card for auto-renewal is P25c's (owner answer Q-265's note): never a checkout that silently doesn't.
-      if (input.saveCardForRenewal) {
-        throw new Error("Stripe checkout with auto-renewal arrives in P25c");
-      }
       const session = await client.checkout.sessions.create(
         buildCheckoutSessionParams(input, appUrl),
         { idempotencyKey: checkoutSessionKey(input.requestId) },
@@ -279,10 +281,11 @@ export function createStripeDriver({
     },
     async getAuthorization(paymentIntentId) {
       // The charge's refunds too: since API 2022-11 Stripe lists them only when expanded, and the domain finishes a
-      // payment refunded already with its refund's id (owner answer Q-206; AD-186).
+      // payment refunded already with its refund's id (owner answer Q-206; AD-186). The payment method for the saved
+      // card's facts (07 D125).
       return toAuthorization(
         await client.paymentIntents.retrieve(paymentIntentId, {
-          expand: ["latest_charge.refunds"],
+          expand: ["latest_charge.refunds", "payment_method"],
         }),
       );
     },
@@ -395,9 +398,58 @@ export function createStripeDriver({
         ),
       );
     },
-    detachPaymentMethod: renewals,
-    chargeRenewal: renewals,
-    findRenewalPayments: renewals,
+    async detachPaymentMethod(paymentMethodId, idempotencyKey) {
+      try {
+        await client.paymentMethods.detach(
+          paymentMethodId,
+          {},
+          { idempotencyKey },
+        );
+        return { ok: true };
+      } catch (error) {
+        // Gone from the Customer already (07 D115). Spike R2: a second detach is a 400 invalid request with no code, and a
+        // deleted card is resource_missing; with no code to tell them apart, every invalid request counts (research §1.2).
+        if (error instanceof Stripe.errors.StripeInvalidRequestError) {
+          return { ok: true };
+        }
+        const failure = classifyStripeError(error);
+        logEvent("warn", "payments.pm_detach_failed", {
+          kind: failure.kind,
+          stripeCode: failure.code,
+        });
+        return failure;
+      }
+    },
+    async chargeRenewal({ idempotencyKey, ...i }) {
+      try {
+        // One call, never retried here: a new attempt is the domain's, under a new key after a reconcile (07 D30).
+        return toRenewalChargeResult(
+          await client.paymentIntents.create(
+            buildRenewalChargeParams(i, currency, appUrl),
+            { idempotencyKey },
+          ),
+        );
+      } catch (error) {
+        const failure = classifyRenewalChargeError(error);
+        logEvent("warn", "payments.renewal_charge_failed", {
+          requestId: i.requestId,
+          kind: failure.kind,
+          stripeCode: failure.code,
+          declineCode: failure.declineCode,
+        });
+        return failure;
+      }
+    },
+    async findRenewalPayments({ customerId, requestId }) {
+      // One Customer per chain keeps this short; never `search`, which is eventually consistent (spike R12).
+      const listed = await client.paymentIntents.list({
+        customer: customerId,
+        limit: 20,
+      });
+      return listed.data
+        .filter((pi) => pi.metadata.license_request_id === requestId)
+        .map(toRenewalPayment);
+    },
     createRenewalCheckout: recovery,
     expireCheckout: recovery,
   };

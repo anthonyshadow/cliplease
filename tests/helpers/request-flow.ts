@@ -7,9 +7,13 @@ import { eq, sql } from "drizzle-orm";
 import { expect } from "vitest";
 import { db } from "../../src/db/client";
 import { licenseRequest } from "../../src/db/schema";
-import type { LicenseRequest } from "../../src/db/schema/types";
+import type {
+  LicenseRequest,
+  NewCreatorProfile,
+} from "../../src/db/schema/types";
 import { StartCheckoutSchema } from "../../src/lib/validation/checkout";
 import { type Actor, WEBHOOK } from "../../src/server/auth/actor";
+import type { SessionUser } from "../../src/server/auth/session";
 import { approveLicenseRequest } from "../../src/server/licensing/approve";
 import {
   type CheckoutContext,
@@ -19,7 +23,7 @@ import {
 import { saveRateCard } from "../../src/server/pricing/rate-card";
 import { approvingCreatorWithVideo } from "./approval-fixtures";
 import { DEMO_REQUEST } from "./checkout-fixtures";
-import { requestRow } from "./factories";
+import { insertUser, randomHex, requestRow } from "./factories";
 import { cardWith } from "./rate-card-fixtures";
 
 export const REQUEST_CTX: CheckoutContext = {
@@ -41,11 +45,28 @@ export const EXCLUSIVE = {
   expectedTotalCents: 519750,
 } as const;
 
-/** A fresh video on a creator who offers exclusive licenses at ×3.00. */
-export async function offeringVideo() {
-  const owner = await approvingCreatorWithVideo();
+/** A fresh video on a creator (with `overrides`) who offers exclusive licenses at ×3.00. */
+export async function offeringVideo(
+  overrides: Partial<NewCreatorProfile> = {},
+) {
+  const owner = await approvingCreatorWithVideo(overrides);
   await saveRateCard(owner.actor, cardWith(true, 30000));
   return owner;
+}
+
+/** A buyer's account and the checkout context of their signed-in browser (the action reads it, 04 §9.36). */
+export async function signedInBuyer(
+  email = `buyer-${randomHex(4)}@example.com`,
+) {
+  const row = await insertUser({ email: email.toLowerCase() });
+  const sessionUser: SessionUser = {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    role: "creator",
+  };
+  const ctx: CheckoutContext = { ...REQUEST_CTX, sessionUser };
+  return { email, userId: row.id, ctx };
 }
 
 /** The demo request (Paid social ads · 1 year · Worldwide at CA$1,732.50) for `videoId`, as the action parses it. */
@@ -75,6 +96,29 @@ export async function requested(
     .where(eq(licenseRequest.checkoutSubmissionId, input.submissionId));
   if (!row) throw new Error("no request");
   return row;
+}
+
+/** The exclusive totals at ×3.00 on the CA$150 rate card (P22b's worked plans). */
+export const EXCLUSIVE_TOTAL = { d30: 259875, m6: 389813, y1: 519750 } as const;
+
+/** T1 with the box ticked and the email confirmed (P22c): Exclusive at `termKey` (1 year by default) on `owner`'s video. */
+export async function optedIn(
+  owner: Awaited<ReturnType<typeof offeringVideo>>,
+  { termKey = "y1" }: { termKey?: keyof typeof EXCLUSIVE_TOTAL } = {},
+) {
+  const buyer = await signedInBuyer();
+  const row = await requested(
+    owner.live.id,
+    {
+      ...EXCLUSIVE,
+      termKey,
+      expectedTotalCents: EXCLUSIVE_TOTAL[termKey],
+      autoRenew: true,
+      buyerEmail: buyer.email,
+    },
+    buyer.ctx,
+  );
+  return { row, buyer };
 }
 
 /** More attempts on one video than the pool has connections (10): while one holds its lock, the rest hold every connection. */

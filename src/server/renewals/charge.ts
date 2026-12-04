@@ -9,11 +9,13 @@ import {
   renewalPlan,
   video,
 } from "@/db/schema";
+import { isOneOf } from "@/lib/domain/values";
 import type { RenewalCanceledReason } from "@/lib/licensing/transitions";
 import {
   type BuyerGuardCode,
   NOT_ATTEMPTED_CODE,
   nextRenewalAttemptAt,
+  nextRenewalLookAt,
   noticeGuard,
   renewalFailedReason,
   type SilentGuardCode,
@@ -33,11 +35,13 @@ import {
   CLAIM_FREE,
   type ClaimedRenewal,
   claimRenewalAction,
+  type RenewalFence,
   releaseRenewalClaim,
 } from "./claim";
 import { queueRenewalReminder, TERM_EXTENSIONS } from "./notices";
 import {
   adoptRenewalPayment,
+  type ReconcileOutcome,
   type RenewalPaidOutcome,
   reconcileRenewalPayments,
   retireStoredSession,
@@ -317,6 +321,25 @@ export async function attemptRenewalCharge(
   return chargeClaimed(row, { customerId, paymentMethodId }, claimed, ctx);
 }
 
+/**
+ * A payment Stripe is still processing for the row (owner answer Q-272): no second PaymentIntent beside it and no email.
+ * The claim is released and the row looked at again an hour later, only before the cutoff (a look charges nothing, so
+ * it uses no attempt); the webhook records a success sooner, and the deadline fails a row still waiting (07 D120).
+ */
+async function waitForPayment(
+  row: ChargeRow,
+  fence: RenewalFence,
+): Promise<"skipped"> {
+  logEvent("info", "renewals.payment_processing", { requestId: row.id });
+  await releaseRenewalClaim(db, row.id, fence, {
+    renewalNextAttemptAt: nextRenewalLookAt({
+      endsAt: row.expiresAt,
+      now: new Date(),
+    }),
+  });
+  return "skipped";
+}
+
 /** Steps 4–6 under the claim: reconcile, call, fenced finish. */
 async function chargeClaimed(
   row: ChargeRow,
@@ -330,6 +353,7 @@ async function chargeClaimed(
       fence,
       ctx,
     });
+    if (adopted === "processing") return waitForPayment(row, fence);
     if (adopted) return paidOrSkipped(adopted);
   } catch (error) {
     logEvent("warn", "renewals.reconcile_failed", {
@@ -394,6 +418,8 @@ async function chargeClaimed(
         { once: true },
       );
     case "transient":
+      // Stripe made the PaymentIntent and is still processing it: never a second one, and no Pay now (Q-272).
+      if (result.paymentIntentId !== null) return waitForPayment(row, fence);
       if (next !== null) {
         await releaseRenewalClaim(db, row.id, fence, {
           renewalNextAttemptAt: next,
@@ -477,6 +503,13 @@ const CANCELED_BY: Record<string, RenewalCanceledReason> = {
   license_revoked: "license_revoked",
   video_disabled: "video_unavailable",
 };
+
+/** Reconcile outcomes the deadline closes the row through anyway: flagged payments, and one still processing (Q-272). */
+const CLOSES_ANYWAY = [
+  "late",
+  "mismatch",
+  "processing",
+] as const satisfies readonly ReconcileOutcome[];
 
 /**
  * The deadline (03 T18, T19; 07 D120, D136): every automatic row past its ends_at with no live claim, at most `limit`
@@ -590,7 +623,8 @@ async function closeOverdue(
   if (row?.status !== "renewal_pending") return false;
   try {
     const adopted = await reconcileRenewalPayments(row, RENEWALS, { ctx });
-    if (adopted && adopted !== "late" && adopted !== "mismatch") return false;
+    // A payment still processing at the deadline doesn't hold the row open (Q-272): a late success is flagged.
+    if (adopted && !isOneOf(CLOSES_ANYWAY, adopted)) return false;
   } catch {
     return false; // Stripe can't be asked: the next run.
   }
