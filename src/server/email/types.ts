@@ -36,6 +36,8 @@ export type EmailProvider = "console" | "resend";
 /** A transport: console in dev and test (P04), Resend from P26. `providerMessageId` is null for the console. */
 export type EmailDriver = {
   provider: EmailProvider;
+  /** Why this transport must not send to `to` (an email_log.error code), or null. The console driver sends anywhere. */
+  refuses?(to: string): string | null;
   send(
     message: EmailMessage,
     options?: { idempotencyKey?: string },

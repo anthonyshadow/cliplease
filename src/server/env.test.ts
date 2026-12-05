@@ -78,6 +78,15 @@ describe("parseEnv", () => {
     }
   });
 
+  it("takes a Resend key only when it starts re_, naming the key without the value (P26)", () => {
+    expect(
+      parseEnv({ ...baseline, RESEND_API_KEY: "re_dev_key" }),
+    ).toMatchObject({ RESEND_API_KEY: "re_dev_key" });
+    const message = failure({ ...baseline, RESEND_API_KEY: "sk_not_resend" });
+    expect(message).toContain("RESEND_API_KEY");
+    expect(message).not.toContain("sk_not_resend");
+  });
+
   it("treats an empty string as unset", () => {
     expect(failure({ ...baseline, APP_ENV: "" })).toContain("APP_ENV");
     expect(failure({ ...baseline, CRON_SECRET: "" })).toContain("CRON_SECRET");

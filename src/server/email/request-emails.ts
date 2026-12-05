@@ -9,6 +9,7 @@ import { RequestReceived } from "@/emails/request-received";
 import { endsAtIfApprovedNow } from "@/lib/licensing/ends-at";
 import { INBOX_COPY } from "@/lib/licensing/inbox";
 import { scopeLabel } from "@/lib/licensing/selection";
+import { NOT_CHARGED } from "@/lib/licensing/transitions";
 import { requestDetailPath, requestStatusPath } from "@/lib/urls";
 import { env } from "../env";
 import { revealBuyerToken } from "../tokens/buyer-token";
@@ -41,6 +42,7 @@ export async function requestEmailFacts(
   const [facts] = await executor
     .select({
       id: licenseRequest.id,
+      status: licenseRequest.status,
       buyerEmail: licenseRequest.buyerEmail,
       buyerTimeZone: licenseRequest.buyerTimeZone,
       buyerTokenEnc: licenseRequest.buyerTokenEnc,
@@ -98,17 +100,30 @@ export function requestEnvelope(
 }
 
 /**
+ * What a request-new or request-received reached after its request ended with no license (declined, expired, abandoned,
+ * capture_failed): its hold and deadline are gone, so it isn't sent (P19's follow-up; owner answer Q-289).
+ */
+export const OBSOLETE = "obsolete";
+const OBSOLETE_ONCE_ENDED = new Set<RequestEmailTemplate>([
+  "request-new",
+  "request-received",
+]);
+
+/**
  * `template`'s recipient and message for request `requestId`, built now; null when the request is gone, or has no
- * deadline for the two emails that print it. The buyer's link carries the key, revealed only now (revealBuyerToken
- * throws TokenCipherError when the sealed copy can't be opened).
+ * deadline for the two emails that print it; OBSOLETE for those two once it ended with no license. The buyer's link
+ * carries the key, revealed only now (revealBuyerToken throws TokenCipherError when the sealed copy can't be opened).
  */
 export async function composeRequestEmail(
   executor: typeof db,
   template: RequestEmailTemplate,
   requestId: string,
-): Promise<{ to: string; element: ReactElement } | null> {
+): Promise<{ to: string; element: ReactElement } | typeof OBSOLETE | null> {
   const f = await requestEmailFacts(executor, requestId);
   if (!f) return null;
+  if (OBSOLETE_ONCE_ENDED.has(template) && NOT_CHARGED.has(f.status)) {
+    return OBSOLETE;
+  }
   const { to } = requestEnvelope(template, f);
   const scope = scopeLabel(f);
   switch (template) {

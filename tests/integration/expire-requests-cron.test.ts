@@ -27,6 +27,7 @@ import {
   endingsOf,
   movementsOf,
   onlyLicense,
+  triedMinutesAgo,
 } from "../helpers/request-outcomes";
 import type { ScriptedPayments } from "../helpers/scripted-payments";
 import {
@@ -118,7 +119,7 @@ async function claimed(
   return claimedMinutesAgo(id, minutes);
 }
 
-/** Request `id`'s `template` email as sends that failed `attempts` times left it (07 D34: 3 at most). */
+/** Request `id`'s `template` email as sends that failed `attempts` times left it (07 D34: 3 at most), due again now. */
 async function failedEmail(
   id: string,
   template: "request-new" | "request-received",
@@ -126,7 +127,12 @@ async function failedEmail(
 ): Promise<void> {
   const moved = await db
     .update(emailLog)
-    .set({ status: "failed", attempts, error: "send:Error" })
+    .set({
+      status: "failed",
+      attempts,
+      error: "send:Error",
+      updatedAt: triedMinutesAgo(attempts),
+    })
     .where(eq(emailLog.idempotencyKey, `${template}/${id}`))
     .returning({ id: emailLog.id });
   if (moved.length !== 1) throw new Error(`no ${template} email for ${id}`);

@@ -36,7 +36,7 @@ import {
   recordStderr,
 } from "../helpers/logs";
 import { readLatestEmail } from "../helpers/read-latest-email";
-import { emailTemplatesOf } from "../helpers/request-outcomes";
+import { emailTemplatesOf, triedMinutesAgo } from "../helpers/request-outcomes";
 
 // The email outbox (P17; 02 §5.10; 03 §3.8, I21; 07 D34, D47, D84): the authorized transition queues request-new and
 // request-received in its own transaction, they are sent after the response (after() runs at once here), and the
@@ -132,6 +132,13 @@ const rowOf = async (requestId: string, template: string) => {
   if (!row) throw new Error(`no ${template} row`);
   return row;
 };
+
+/** The request's rows as last tried `minutes` (and a second) ago. */
+const triedAgo = (requestId: string, minutes: number) =>
+  db
+    .update(emailLog)
+    .set({ updatedAt: triedMinutesAgo(minutes) })
+    .where(eq(emailLog.entityId, requestId));
 
 describe("queueing (07 D34; 02 §5.10 step 1)", () => {
   it("the authorized transition queues request-new and request-received in its transaction, keyed per request", async () => {
@@ -338,6 +345,7 @@ describe("sending (02 §5.10 step 2)", () => {
       .update(emailLog)
       .set({ status: "sent" })
       .where(eq(emailLog.idempotencyKey, `request-received/${row.id}`));
+    await triedAgo(row.id, 1);
     const { promise, resolve: open } = Promise.withResolvers<void>();
     driver.gate = promise;
     const first = retryEmailOutbox({ limit: 100 });
@@ -394,13 +402,16 @@ describe("sending (02 §5.10 step 2)", () => {
       ["failed", 1, "send:Error"],
     ]);
     const quiet = captureLogEvents("email.send_failed");
+    await triedAgo(row.id, 1);
     await retryEmailOutbox({ limit: 100 });
     expect(await attempts()).toEqual([
       ["failed", 2, "send:Error"],
       ["failed", 2, "send:Error"],
     ]);
+    await triedAgo(row.id, 2);
     await retryEmailOutbox({ limit: 100 });
     driver.fail = false;
+    await triedAgo(row.id, 3);
     await retryEmailOutbox({ limit: 100 });
     quiet();
     expect(await attempts()).toEqual([
@@ -417,10 +428,31 @@ describe("sending (02 §5.10 step 2)", () => {
     await sendQueuedEmails(ids);
     quiet();
     driver.fail = false;
+    await triedAgo(row.id, 1);
     expect(await retryEmailOutbox({ limit: 100 })).toBeGreaterThanOrEqual(2);
     for (const r of await rowsOf(row.id)) {
       expect(r).toMatchObject({ status: "sent", attempts: 2, error: null });
     }
+  });
+
+  it("a failed row is due again a minute after its first try and two after its second (audit A9; owner answer Q-131)", async () => {
+    const { row, ids } = await waitingRequest();
+    driver.fail = true;
+    const quiet = captureLogEvents("email.send_failed");
+    await sendQueuedEmails(ids);
+    const attempts = async () => (await rowsOf(row.id)).map((r) => r.attempts);
+    await retryEmailOutbox({ limit: 100 });
+    expect(await attempts()).toEqual([1, 1]);
+    await triedAgo(row.id, 1);
+    await retryEmailOutbox({ limit: 100 });
+    expect(await attempts()).toEqual([2, 2]);
+    await triedAgo(row.id, 1);
+    await retryEmailOutbox({ limit: 100 });
+    expect(await attempts()).toEqual([2, 2]);
+    await triedAgo(row.id, 2);
+    await retryEmailOutbox({ limit: 100 });
+    quiet();
+    expect(await attempts()).toEqual([3, 3]);
   });
 
   it("the retry starts no row once a cron's stopAt has passed", async () => {
@@ -430,6 +462,7 @@ describe("sending (02 §5.10 step 2)", () => {
     await sendQueuedEmails(ids);
     quiet();
     driver.fail = false;
+    await triedAgo(row.id, 1);
     expect(await retryEmailOutbox({ limit: 100, stopAt: Date.now() })).toBe(0);
     for (const r of await rowsOf(row.id)) {
       expect(r).toMatchObject({ status: "failed", attempts: 1 });
@@ -643,6 +676,36 @@ describe("request-declined (P19; 05 §8; 07 D25, D28, D34; 01 J8.4)", () => {
       "request-new",
       "request-received",
     ]);
+  });
+
+  it("a request-new or request-received still queued when the request is declined is never sent: failed, obsolete (owner answer Q-289)", async () => {
+    const { row, ids } = await waitingRequest();
+    const { effects } = await decline(row.id);
+    const read = captureLogEvents("email.skipped");
+    await sendQueuedEmails([...ids, ...effects.map((e) => e.emailLogId)]);
+    const { written, events } = read();
+    expect(
+      (await rowsOf(row.id)).map((r) => [
+        r.template,
+        r.status,
+        r.attempts,
+        r.error,
+      ]),
+    ).toEqual([
+      ["request-declined", "sent", 1, null],
+      ["request-new", "failed", 3, "obsolete"],
+      ["request-received", "failed", 3, "obsolete"],
+    ]);
+    expect(driver.keys).toEqual([`request-declined/${row.id}`]);
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(
+      expect.arrayContaining(
+        ["request-new", "request-received"].map((template) =>
+          expect.objectContaining({ template, reason: "obsolete" }),
+        ),
+      ),
+    );
+    expect(written).not.toContain(row.buyerEmail);
   });
 
   it("sends it once, with /r's Not approved body and the buyer's link, which opens the request", async () => {

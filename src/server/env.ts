@@ -150,7 +150,11 @@ const shape = {
       error: 'must be "Name <address>" or an address',
     })
     .default(`${APP_NAME} <onboarding@resend.dev>`),
-  RESEND_API_KEY: z.string().optional(),
+  // Selects the Resend driver (P26); never logged. Required outside development and test (the superRefine below).
+  RESEND_API_KEY: z
+    .string()
+    .startsWith("re_", { error: "must be a Resend key (re_)" })
+    .optional(),
 };
 
 type EnvKey = keyof typeof shape;

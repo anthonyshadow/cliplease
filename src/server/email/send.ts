@@ -11,7 +11,8 @@ import { normalizeEmail } from "@/lib/validation/email";
 import { TokenCipherError } from "@/server/crypto/token-cipher";
 import { env } from "@/server/env";
 import { errorName, logEvent } from "@/server/log";
-import { createConsoleDriver } from "./drivers/console";
+import { activeEmailProvider, emailDriver } from "./drivers";
+import { EmailSendError } from "./errors";
 import { composeLicenseApprovedEmail } from "./license-emails";
 import {
   composeAutoRenewChangedEmail,
@@ -22,7 +23,7 @@ import {
   composeRenewalSucceededEmail,
   composeReservationEmail,
 } from "./renewal-emails";
-import { composeRequestEmail } from "./request-emails";
+import { composeRequestEmail, OBSOLETE } from "./request-emails";
 import { signInCodeSubject } from "./subjects";
 import type { EmailDriver, EmailProvider, EmailTemplateId } from "./types";
 
@@ -32,7 +33,8 @@ export type { EmailTemplateId } from "./types";
 // sends them after the commit (runEffects), and webhook deliveries and the crons retry what is left. A row is sent at
 // most once per key (03 I21): each send first claims the row for 2 minutes, and only the claim's own sender records its
 // outcome. Senders never throw, and the error column holds a code, never a message (it could carry an address or a buyer
-// link).
+// link). An email that must not go out (the Resend test sender's recipient rule, a request that ended) is recorded
+// failed with its reason and never retried (owner answers Q-286, Q-289).
 
 /** Sends per row: the first one and two retries (07 D34). */
 export const MAX_EMAIL_ATTEMPTS = 3;
@@ -43,23 +45,34 @@ export const MAX_EMAIL_ATTEMPTS = 3;
 const LEASE = sql`interval '2 minutes'`;
 const leaseOver = lt(emailLog.updatedAt, sql`now() - ${LEASE}`);
 
-/** A failed row with attempts left. */
+/**
+ * A failed row with attempts left, due again `attempts` minutes after its last try: a minute, then two (audit A9; owner
+ * answer Q-131).
+ */
 const retryable = and(
   eq(emailLog.status, "failed"),
   lt(emailLog.attempts, MAX_EMAIL_ATTEMPTS),
+  lt(
+    emailLog.updatedAt,
+    sql`now() - make_interval(mins => ${emailLog.attempts}::int)`,
+  ),
 );
 
-/** The console driver while RESEND_API_KEY is unset (Phase A). The Resend driver arrives in P26. */
-export function emailDriver(): EmailDriver {
-  if (activeEmailProvider() === "resend") {
-    throw new Error("Resend driver arrives in P26");
-  }
-  return createConsoleDriver();
+/** A failed send's code: a provider's `<kind>:<code>`, else the error's class. */
+function sendErrorCode(error: unknown): string {
+  return error instanceof EmailSendError
+    ? error.code
+    : `send:${errorName(error)}`;
 }
 
-/** The driver emails go through now, named without building it: a queue insert must never fail on a driver. */
-export function activeEmailProvider(): EmailProvider {
-  return env.RESEND_API_KEY ? "resend" : "console";
+/** An email skipped on purpose: logged by its recipient's hash and the reason, never the address (Q-286). */
+function logSkipped(fields: {
+  emailLogId?: string;
+  template: string;
+  recipientHash: string;
+  reason: string;
+}): void {
+  logEvent("warn", "email.skipped", fields);
 }
 
 /** email_log.recipient_hash: sha256 hex of the lowercased address (03 §3.8). */
@@ -108,22 +121,39 @@ export async function queueEmail(
 }
 
 /**
- * Sends a 6-digit sign-in code (02 §5.10). The subject never contains the code. No email_log row and no log line: sign-in
- * codes are never logged (07 D47). Called only from the Better Auth sendVerificationOTP hook.
+ * Sends a 6-digit sign-in code (02 §5.10). The subject never contains the code, and no email_log row or log line ever
+ * does (07 D47). An address the test sender can't reach is skipped, logged `email.skipped` without it, and the form
+ * still says "Check your email". Better Auth swallows a failed send and answers 200, so `email.send_failed` is what shows
+ * it (P17). Called only from the Better Auth sendVerificationOTP hook.
  */
 export async function sendSignInCode(to: string, code: string): Promise<void> {
-  await emailDriver().send({
-    template: "sign-in-code",
-    from: env.EMAIL_FROM,
-    to,
-    subject: signInCodeSubject(),
-    ...(await renderEmail(createElement(SignInCode, { code }))),
-  });
+  const template = "sign-in-code";
+  const driver = emailDriver();
+  const refused = driver.refuses?.(to);
+  if (refused) {
+    logSkipped({ template, recipientHash: recipientHash(to), reason: refused });
+    return;
+  }
+  try {
+    await driver.send({
+      template,
+      from: env.EMAIL_FROM,
+      to,
+      subject: signInCodeSubject(),
+      ...(await renderEmail(createElement(SignInCode, { code }))),
+    });
+  } catch (error) {
+    logEvent("error", "email.send_failed", {
+      template,
+      error: sendErrorCode(error),
+    });
+    throw error;
+  }
 }
 
 /**
- * Sends the queued rows `emailLogIds` (just committed by a transition or a renewals run), one after another. Returns how
- * many were sent. Never throws.
+ * Sends the queued rows `emailLogIds` (just committed by a transition or a renewals run), one after another through one
+ * driver. Returns how many were sent. Never throws.
  */
 export async function sendQueuedEmails(
   emailLogIds: readonly string[],
@@ -141,7 +171,8 @@ export async function sendQueuedEmails(
         ),
       )
       .orderBy(asc(emailLog.createdAt));
-    for (const row of rows) if (await sendRow(row)) sent += 1;
+    const driver = emailDriver();
+    for (const row of rows) if (await sendRow(row, driver)) sent += 1;
   } catch (error) {
     logEvent("error", "email.outbox_failed", { error: errorName(error) });
   }
@@ -165,9 +196,10 @@ export async function retryEmailOutbox(opts: {
       .where(or(and(eq(emailLog.status, "queued"), leaseOver), retryable))
       .orderBy(asc(emailLog.createdAt))
       .limit(opts.limit);
+    const driver = emailDriver();
     for (const row of rows) {
       if (opts.stopAt !== undefined && Date.now() >= opts.stopAt) break;
-      if (await sendRow(row)) sent += 1;
+      if (await sendRow(row, driver)) sent += 1;
     }
   } catch (error) {
     logEvent("error", "email.outbox_failed", { error: errorName(error) });
@@ -177,15 +209,23 @@ export async function retryEmailOutbox(opts: {
 
 type Outcome =
   | { ok: true; provider: EmailProvider; providerMessageId: string | null }
-  /** `final`: retrying can't help, so the row takes its last attempt. */
-  | { ok: false; error: string; final: boolean };
+  /** `final`: retrying can't help, so the row takes its last attempt. `skipped`: never sent, on purpose. */
+  | { ok: false; error: string; final: boolean; skipped?: true };
+
+/** An email that must not go out: failed with `reason`, never retried (owner answers Q-286, Q-289). */
+const skip = (reason: string): Outcome => ({
+  ok: false,
+  error: reason,
+  final: true,
+  skipped: true,
+});
 
 /** Claims, sends and records one row. True when it was sent. */
-async function sendRow(row: EmailLog): Promise<boolean> {
+async function sendRow(row: EmailLog, driver: EmailDriver): Promise<boolean> {
   try {
     const claimed = await claim(row);
     if (!claimed) return false;
-    const outcome = await deliver(claimed);
+    const outcome = await deliver(claimed, driver);
     // Only this claim's sender records it: a sender that took the row after the lease ran out has its own claim.
     await db
       .update(emailLog)
@@ -208,11 +248,21 @@ async function sendRow(row: EmailLog): Promise<boolean> {
         and(eq(emailLog.id, row.id), eq(emailLog.attempts, claimed.attempts)),
       );
     if (!outcome.ok) {
-      logEvent("warn", "email.send_failed", {
-        emailLogId: row.id,
-        template: row.template,
-        error: outcome.error,
-      });
+      const { id: emailLogId, template } = row;
+      if (outcome.skipped) {
+        logSkipped({
+          emailLogId,
+          template,
+          recipientHash: row.recipientHash,
+          reason: outcome.error,
+        });
+      } else {
+        logEvent("warn", "email.send_failed", {
+          emailLogId,
+          template,
+          error: outcome.error,
+        });
+      }
     }
     return outcome.ok;
   } catch (error) {
@@ -255,13 +305,22 @@ async function claim(row: EmailLog): Promise<EmailLog | null> {
   return claimed ?? null;
 }
 
-/** The row's message, built from its entity now, sent through the driver; failures come back as codes. */
-async function deliver(row: EmailLog): Promise<Outcome> {
-  let message: Message | null;
+/**
+ * The row's message, built from its entity now, sent through `driver`; failures come back as codes. Whether it may go
+ * out is settled before it is rendered.
+ */
+async function deliver(row: EmailLog, driver: EmailDriver): Promise<Outcome> {
+  let message: Message | typeof OBSOLETE | null;
   let parts: { html: string; text: string };
   try {
     message = await compose(row);
     if (!message) return { ok: false, error: "entity_missing", final: true };
+    if (message === OBSOLETE) return skip(OBSOLETE);
+    if (recipientHash(message.to) !== row.recipientHash) {
+      return { ok: false, error: "recipient_mismatch", final: true };
+    }
+    const refused = driver.refuses?.(message.to);
+    if (refused) return skip(refused);
     parts = await renderEmail(message.element);
   } catch (error) {
     const code =
@@ -270,11 +329,7 @@ async function deliver(row: EmailLog): Promise<Outcome> {
         : `compose:${errorName(error)}`;
     return { ok: false, error: code, final: false };
   }
-  if (recipientHash(message.to) !== row.recipientHash) {
-    return { ok: false, error: "recipient_mismatch", final: true };
-  }
   try {
-    const driver = emailDriver();
     const sent = await driver.send(
       {
         template: message.template,
@@ -291,21 +346,30 @@ async function deliver(row: EmailLog): Promise<Outcome> {
       providerMessageId: sent.providerMessageId,
     };
   } catch (error) {
-    return { ok: false, error: `send:${errorName(error)}`, final: false };
+    return {
+      ok: false,
+      error: sendErrorCode(error),
+      final: error instanceof EmailSendError && error.final,
+    };
   }
 }
 
 type Message = { template: EmailTemplateId; to: string; element: ReactElement };
 
-/** The recipient and message of an outbox row, by template; null when its entity is gone. */
-async function compose(row: EmailLog): Promise<Message | null> {
+/**
+ * The recipient and message of an outbox row, by template; null when its entity is gone, OBSOLETE when a request email
+ * no longer applies (owner answer Q-289).
+ */
+async function compose(
+  row: EmailLog,
+): Promise<Message | typeof OBSOLETE | null> {
   const { template } = row;
   switch (template) {
     case "request-new":
     case "request-received":
     case "request-declined": {
       const email = await composeRequestEmail(db, template, row.entityId);
-      return email && { template, ...email };
+      return email === OBSOLETE ? email : email && { template, ...email };
     }
     case "license-approved": {
       const email = await composeLicenseApprovedEmail(db, row.entityId);

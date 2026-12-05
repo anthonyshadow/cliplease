@@ -2,8 +2,8 @@
 // transitions that ended it, its outcome emails, its Stripe events and (P19b) its money movements. P19c adds its
 // auto-approve fallbacks and every email it has (templates or keys, the authorization's two included). The renewal
 // suites (P22e, P22f) read emails by key prefix and an entity's audit actions; the opt-in suites (P22c, P25c) a
-// request's renewal consents and the plan it started.
-import { and, asc, eq, like } from "drizzle-orm";
+// request's renewal consents and the plan it started. The outbox suites (P26) set when an email was last tried.
+import { and, asc, eq, like, sql } from "drizzle-orm";
 import { expect } from "vitest";
 import { db } from "../../src/db/client";
 import {
@@ -58,6 +58,13 @@ export async function emailTemplatesOf(requestId: string): Promise<string[]> {
 export async function emailKeysOf(requestId: string): Promise<string[]> {
   return (await emailRowsOf(requestId)).map(({ key }) => key).sort();
 }
+
+/**
+ * email_log.updated_at for a row last tried `minutes` (and a second) ago: a failed row is due again `attempts` minutes
+ * after its last try (owner answer Q-131), so its attempts in minutes makes it just due.
+ */
+export const triedMinutesAgo = (minutes: number) =>
+  sql`now() - make_interval(secs => ${minutes * 60 + 1})`;
 
 /** The request's email_log without the two its authorization queued (07 D34): each outcome email, as sent. */
 export async function outcomeEmails(requestId: string) {
