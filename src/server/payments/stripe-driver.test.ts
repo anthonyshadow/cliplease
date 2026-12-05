@@ -18,7 +18,10 @@ import {
   v2Account,
   withValues,
 } from "../../../tests/helpers/stripe-offline";
-import type { CreateRenewalCheckoutInput } from "./driver";
+import {
+  type CreateRenewalCheckoutInput,
+  CustomerMissingError,
+} from "./driver";
 import { STRIPE_API_VERSION, stripeClient } from "./stripe-driver";
 
 // The Stripe driver (P24's Connect half, P25's license checkout, P25b's refund and take-back, P25c's and P25d's renewals; 02 §5.8, 07 D74, D86,
@@ -80,14 +83,13 @@ describe("createConnectedAccount (07 D93, D95)", () => {
       driver.createConnectedAccount({
         id: "c1",
         email: "maya@example.com",
-        displayName: "Maya",
       }),
     ).resolves.toBe(ACCT);
     expect(seen).toMatchObject([{ method: "POST", path: "/v2/core/accounts" }]);
     expect(seen[0]?.headers.get("idempotency-key")).toBe("connect-account:c1");
+    // No display_name: it can change, and a retry under the same key must send the same body.
     expect(JSON.parse(seen[0]?.body ?? "")).toEqual({
       contact_email: "maya@example.com",
-      display_name: "Maya",
       dashboard: "express",
       identity: { country: "CA", entity_type: "individual" },
       defaults: {
@@ -286,6 +288,14 @@ describe("enableNegativeBalanceDebits (07 D139; owner answer Q-259)", () => {
       kind: "permanent",
       code: "setting_not_supported",
     });
+  });
+
+  it("answers a fake-driver account unsupported without a request (P24 Ask 4)", async () => {
+    const { driver, seen } = driverAnswering(() => ({ json: {} }));
+    await expect(
+      driver.enableNegativeBalanceDebits("acct_fake_c1"),
+    ).resolves.toEqual({ ok: false, kind: "permanent", code: "unsupported" });
+    expect(seen).toEqual([]);
   });
 });
 
@@ -978,6 +988,41 @@ describe("parseWebhook (02 §8.1; 07 D96, D107)", () => {
     });
   });
 
+  it("checks the mapped event's shape (AGENTS.md §8): a request id that isn't a UUID names none, a bad id makes it ignored", async () => {
+    await expect(
+      parse(
+        event("payment_intent.succeeded", {
+          id: "pi_1",
+          object: "payment_intent",
+          metadata: { ...metadata, license_request_id: "not-a-uuid" },
+        }),
+      ),
+    ).resolves.toMatchObject({ paymentIntentId: "pi_1", requestId: null });
+
+    const logs = captureLogEvents("stripe.webhook_malformed");
+    await expect(
+      parse(
+        event("payment_intent.succeeded", {
+          id: "ch_1",
+          object: "payment_intent",
+          metadata,
+        }),
+      ),
+    ).resolves.toEqual({
+      ...base,
+      appUrl: null,
+      type: "ignored",
+      stripeType: "payment_intent.succeeded",
+    });
+    expect(logs().events).toEqual([
+      expect.objectContaining({
+        eventId: "evt_1",
+        type: "payment_intent.succeeded",
+      }),
+    ]);
+    expect(JSON.stringify(logs().events)).not.toContain(APP);
+  });
+
   it("rejects a bad signature and one made with another account's secret", async () => {
     const { driver } = driverAnswering(() => ({ json: {} }));
     const payload = event("payment_intent.succeeded", {
@@ -1172,28 +1217,42 @@ describe("findRenewalPayments (02 §5.8; 07 D120; spike R12)", () => {
         id: "pi_declined",
         status: "requires_payment_method",
         latest_charge: null,
+        last_payment_error: {
+          type: "card_error",
+          code: "card_declined",
+          decline_code: "insufficient_funds",
+          advice_code: "",
+        },
       }),
       stripeFixture("pi-saved-card-requires-capture"),
     ],
     "/v1/payment_intents",
   );
 
-  it("lists the chain Customer's PaymentIntents (never search) and keeps the renewal row's, newest first", async () => {
+  it("lists the chain Customer's PaymentIntents (never search) and keeps the renewal row's, oldest first", async () => {
+    // Stripe pages newest first: the decline came before the payment that went through.
     const { driver, seen } = driverAnswering(() => page);
     await expect(driver.findRenewalPayments(FIND)).resolves.toEqual([
-      {
-        paymentIntentId: "pi_paid",
-        status: "succeeded",
-        amountCents: 519_750,
-        currency: "cad",
-        chargeId: "ch_paid",
-      },
       {
         paymentIntentId: "pi_declined",
         status: "requires_payment_method",
         amountCents: 519_750,
         currency: "cad",
         chargeId: null,
+        // Its last try's decline (an empty advice code is none): what a payment that was processing finishes by.
+        failure: {
+          code: "card_declined",
+          declineCode: "insufficient_funds",
+          adviceCode: null,
+        },
+      },
+      {
+        paymentIntentId: "pi_paid",
+        status: "succeeded",
+        amountCents: 519_750,
+        currency: "cad",
+        chargeId: "ch_paid",
+        failure: null,
       },
     ]);
     expect(seen).toHaveLength(1);
@@ -1217,10 +1276,22 @@ describe("findRenewalPayments (02 §5.8; 07 D120; spike R12)", () => {
       ).driver.findRenewalPayments(FIND),
     ).rejects.toThrow();
   });
+
+  it("names a Customer Stripe no longer has (resource_missing on customer): the chain starts fresh (Q-284)", async () => {
+    const missing = driverAnswering(() =>
+      stripeError(404, "invalid_request_error", "resource_missing", {
+        param: "customer",
+      }),
+    ).driver.findRenewalPayments(FIND);
+    await expect(missing).rejects.toBeInstanceOf(CustomerMissingError);
+    await expect(missing).rejects.toMatchObject({ customerId: "cus_FIXTURE" });
+  });
 });
 
 describe("detachPaymentMethod (07 D115, D125; spike R2)", () => {
-  const detach = (answer: StripeAnswer | (() => StripeAnswer)) => {
+  const detach = (
+    answer: StripeAnswer | ((r: SeenStripeRequest) => StripeAnswer),
+  ) => {
     const { driver, seen } = driverAnswering(
       typeof answer === "function" ? answer : () => answer,
     );
@@ -1274,6 +1345,29 @@ describe("detachPaymentMethod (07 D115, D125; spike R2)", () => {
       expect(logs().events).toEqual([
         expect.objectContaining({ kind, stripeCode: code }),
       ]);
+    }
+  });
+
+  it("reads the card back after a transient failure: one on no Customer is done, one still attached a failure", async () => {
+    for (const [customer, outcome] of [
+      [null, { ok: true }],
+      ["cus_FIXTURE", { ok: false, kind: "transient", code: "StripeAPIError" }],
+    ] as const) {
+      const { seen, outcome: detached } = detach((r) =>
+        r.method === "GET"
+          ? {
+              json: withValues(stripeFixture("payment-method-card"), {
+                customer,
+              }),
+            }
+          : stripeError(500, "api_error"),
+      );
+      await expect(detached).resolves.toEqual(outcome);
+      const readBack = seen.filter((r) => r.method === "GET");
+      expect(readBack).toMatchObject([
+        { path: "/v1/payment_methods/pm_FIXTURE" },
+      ]);
+      expect(readBack[0]?.headers.get("idempotency-key")).toBeNull();
     }
   });
 });
@@ -1331,27 +1425,34 @@ describe("createRenewalCheckout (02 §5.8; 07 D120, D125; owner answer Q-282; sp
     );
   });
 
-  it("logs Stripe's code without the buyer and rethrows a refusal, a session with no URL or one outside the window", async () => {
-    for (const [answer, over, code] of [
+  it("logs Stripe's code without the buyer and rethrows a refusal or a session with no URL", async () => {
+    for (const [answer, code] of [
       [
         stripeError(400, "invalid_request_error", "parameter_invalid_empty"),
-        {},
         "parameter_invalid_empty",
       ],
-      [{ json: { ...created.json, url: null } }, {}, "Error"],
-      [created, { expiresAt: new Date(Date.now() + 60_000) }, "RangeError"],
+      [{ json: { ...created.json, url: null } }, "Error"],
     ] as const) {
       const { driver } = driverAnswering(() => answer);
       const logs = captureLogEvents("payments.renewal_checkout_failed");
-      await expect(
-        driver.createRenewalCheckout(recovery(over)),
-      ).rejects.toThrow();
+      await expect(driver.createRenewalCheckout(recovery())).rejects.toThrow();
       const { events } = logs();
       expect(events).toEqual([
         expect.objectContaining({ requestId: "r1", stripeCode: code }),
       ]);
       expect(JSON.stringify(events)).not.toContain("buyer@example.com");
     }
+  });
+
+  it("names a Customer Stripe no longer has, so the domain opens again with none (Q-284)", async () => {
+    const { driver } = driverAnswering(() =>
+      stripeError(400, "invalid_request_error", "resource_missing", {
+        param: "customer",
+      }),
+    );
+    await expect(
+      driver.createRenewalCheckout(recovery()),
+    ).rejects.toBeInstanceOf(CustomerMissingError);
   });
 });
 
@@ -1535,5 +1636,26 @@ describe("parseWebhook on a card update (07 D125; owner answer Q-278; spike R11)
     await expect(
       driver.parseWebhook(payload, await signWebhook(payload, "whsec_other")),
     ).rejects.toThrow();
+  });
+
+  it("ignores a card update whose card facts aren't a card's (last 4, expiry month)", async () => {
+    const { driver } = driverAnswering(() => ({ json: {} }));
+    for (const edits of [
+      { "data.object.card.last4": "42" },
+      { "data.object.card.exp_month": 13 },
+    ]) {
+      const bad = JSON.stringify(
+        withValues(
+          stripeFixture("evt-payment-method-automatically-updated"),
+          edits,
+        ),
+      );
+      await expect(
+        driver.parseWebhook(bad, await signWebhook(bad)),
+      ).resolves.toMatchObject({
+        type: "ignored",
+        stripeType: "payment_method.automatically_updated",
+      });
+    }
   });
 });

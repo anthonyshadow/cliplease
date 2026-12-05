@@ -20,7 +20,6 @@ export async function ensureConnectedAccount(
   const [row] = await db
     .select({
       userId: creatorProfile.userId,
-      displayName: creatorProfile.displayName,
       payoutCurrency: creatorProfile.payoutCurrency,
       stripeAccountId: creatorProfile.stripeAccountId,
       debitsEnabledAt: creatorProfile.negativeBalanceDebitsEnabledAt,
@@ -48,7 +47,6 @@ export async function ensureConnectedAccount(
   const created = await driver.createConnectedAccount({
     id: creatorId,
     email: row.email,
-    displayName: row.displayName,
   });
   const won = await db.transaction(async (tx) => {
     const updated = await tx

@@ -245,16 +245,19 @@ describe("payout status reads on the Stripe driver", () => {
     ]);
   });
 
-  it("reads a fake-driver account as unavailable without asking Stripe (P24 Ask 4)", async () => {
+  it("reads a fake-driver account as unavailable without asking Stripe, and flags nothing (P24 Ask 4)", async () => {
     const { seen } = installStripe();
+    // Unstamped, as a fresh seed's Maya: the read's debits step runs too.
     const creator = await insertCreator({
       stripeAccountId: `${FAKE_ACCOUNT_PREFIX}${randomHex(8)}`,
       payoutsStatus: "active",
       payoutsStatusSyncedAt: new Date(Date.now() - 60 * 60_000),
-      negativeBalanceDebitsEnabledAt: new Date(),
     });
 
     await expect(payoutsStatusForPage(creator.id)).resolves.toBe("unsupported");
     expect(seen).toEqual([]);
+    expect(
+      await auditsOf(creator.id, "connect.negative_balance_debits_failed"),
+    ).toEqual([]);
   });
 });

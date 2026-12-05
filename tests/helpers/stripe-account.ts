@@ -378,6 +378,21 @@ export function stripeAccount() {
     ) {
       return detach(id);
     }
+    if (
+      version === "v1" &&
+      kind === "payment_methods" &&
+      id &&
+      !verb &&
+      r.method === "GET"
+    ) {
+      // The card as a read returns it: on no Customer once detached, else on spike R1's.
+      return {
+        json: withValues(stripeFixture("payment-method-card"), {
+          id,
+          ...(detached.has(id) && { customer: null }),
+        }),
+      };
+    }
     if (r.path === "/v1/checkout/sessions" && r.method === "POST") {
       return openSession(form);
     }

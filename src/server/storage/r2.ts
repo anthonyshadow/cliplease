@@ -119,8 +119,9 @@ export function createR2Storage(
       return { uploadId: UploadId };
     },
 
-    async presignPart({ key, uploadId, partNumber, expiresIn }) {
-      // No ContentType (07 D80): the browser's part PUT sends none.
+    async presignPart({ key, uploadId, partNumber, contentLength, expiresIn }) {
+      // No ContentType (07 D80): the browser's part PUT sends none. The part's size is signed, so R2 refuses any other
+      // body: a part URL stores no more than its share of the declared file.
       return getSignedUrl(
         client,
         new UploadPartCommand({
@@ -128,6 +129,7 @@ export function createR2Storage(
           Key: key,
           UploadId: uploadId,
           PartNumber: partNumber,
+          ContentLength: contentLength,
         }),
         { expiresIn },
       );

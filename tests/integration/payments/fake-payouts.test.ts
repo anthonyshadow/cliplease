@@ -92,7 +92,6 @@ describe("ensureConnectedAccount", () => {
     expect(create).toHaveBeenCalledWith({
       id: creator.id,
       email: expect.stringMatching(/@example\.com$/),
-      displayName: creator.displayName,
     });
     const stored = await storedAccount(creator.id);
     expect(stored.stripeAccountId).toBe(accountId);

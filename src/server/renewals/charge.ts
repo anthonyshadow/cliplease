@@ -13,23 +13,37 @@ import { isOneOf } from "@/lib/domain/values";
 import type { RenewalCanceledReason } from "@/lib/licensing/transitions";
 import {
   type BuyerGuardCode,
+  buyerDeclineCode,
   NOT_ATTEMPTED_CODE,
   nextRenewalAttemptAt,
   nextRenewalLookAt,
   noticeGuard,
+  PAYMENT_PROCESSING_CODE,
   renewalFailedReason,
   type SilentGuardCode,
+  STRIPE_UNREACHABLE_CODE,
   TRANSIENT_CODE,
 } from "@/lib/renewals/charge-rules";
+import { RENEWAL_DEADLINE_STRIPE_GRACE_HOURS } from "@/lib/renewals/constants";
 import { renewalReminderMode } from "@/lib/renewals/reminders";
+import { HOUR_MS } from "@/lib/time";
 import { writeAudit } from "../audit";
 import { RENEWALS } from "../auth/actor";
 import { refreshPayoutsStatus } from "../creators/profile";
 import { queueEmail } from "../email/send";
 import { renewalPaymentFailedSubject } from "../email/subjects";
+import { runEffects } from "../licensing/effects";
 import { applyTransition } from "../licensing/state-machine";
 import { errorName, logEvent } from "../log";
 import { chargeRenewal } from "../payments";
+import {
+  CUSTOMER_MISSING_CODE,
+  chargeFailure,
+  declinedCharge,
+  type RenewalChargeFailure,
+  type RenewalChargeResult,
+  type RenewalPayment,
+} from "../payments/driver";
 import {
   BEFORE_CUTOFF,
   CLAIM_FREE,
@@ -41,14 +55,20 @@ import {
 import { queueRenewalReminder, TERM_EXTENSIONS } from "./notices";
 import {
   adoptRenewalPayment,
+  listRenewalPayments,
   type ReconcileOutcome,
   type RenewalPaidOutcome,
   reconcileRenewalPayments,
   retireStoredSession,
+  settleFoundPayments,
 } from "./paid";
-import { turnAutoRenewOff } from "./plan";
+import { forgetMissingCustomer, turnAutoRenewOff } from "./plan";
 import { supersedeOpenProposals } from "./proposals";
-import { collectEmail, type RenewalRunContext } from "./run-context";
+import {
+  collectEmail,
+  newRenewalRunContext,
+  type RenewalRunContext,
+} from "./run-context";
 
 // The renewal charge on its renewal date and the deadline after it (03 T17–T19; 07 D120, D134–D136). Never call
 // PaymentsDriver inside db.transaction (07 D24, D120): every money call is claim → reconcile → call → fenced finish.
@@ -251,14 +271,14 @@ const paidOrSkipped = (outcome: RenewalPaidOutcome | null) =>
 
 /**
  * T17 (03 §5.1; 07 D120, D134–D136): renewal row `requestId`'s off-session charge at its locked amount, in this order:
- * the double-payment guard (a stored recovery session expired, a complete one adopted); the guards (auto-renewal,
- * revoked term, disabled video, payouts → skip silently; no card or one awaiting reconfirmation → the buyer; the notice
- * guard → the d7 reminder now and the buyer; a new price never blocks it: the row was locked at the notified price,
- * owner answer Q-239); the claim; the reconcile (a payment Stripe
- * already has is adopted, a second one flagged); the call; the fenced finish by class. A soft decline gets one more try
- * only before the cutoff and two attempts (nextRenewalAttemptAt); the first failure emails Pay now at once, a second
- * soft decline nothing more. A transient error moves the next attempt the same way, or with none left asks the buyer
- * (owner answer Q-233). Cron only: a page never charges.
+ * the double-payment guard (a stored recovery session expired, a complete one adopted); a row waiting on a processing
+ * payment, its look (lookAtPayment: no guard, never a charge); the guards (auto-renewal, revoked term, disabled video,
+ * payouts → skip silently; no card or one awaiting reconfirmation → the buyer; the notice guard → the d7 reminder now
+ * and the buyer; a new price never blocks it: the row was locked at the notified price, owner answer Q-239); the claim;
+ * the reconcile (a payment Stripe already has is adopted, a second one flagged); the call; the fenced finish by class.
+ * A soft decline gets one more try only before the cutoff and two attempts (nextRenewalAttemptAt); the first failure
+ * emails Pay now at once, a second soft decline nothing more. A transient error moves the next attempt the same way, or
+ * with none left asks the buyer (owner answer Q-233). Cron only: a page never charges.
  */
 export async function attemptRenewalCharge(
   requestId: string,
@@ -274,6 +294,9 @@ export async function attemptRenewalCharge(
     });
     if (stored.kind === "failed") return "skipped";
     if (stored.kind === "paid") return paidOrSkipped(stored.outcome);
+  }
+  if (row.lastDeclineCode === PAYMENT_PROCESSING_CODE) {
+    return lookAtPayment(row, ctx);
   }
   if (!row.planAutoRenew) return skipSilently(row, "auto_renew_off");
   if (row.termRevokedAt) return skipSilently(row, "license_revoked");
@@ -323,8 +346,9 @@ export async function attemptRenewalCharge(
 
 /**
  * A payment Stripe is still processing for the row (owner answer Q-272): no second PaymentIntent beside it and no email.
- * The claim is released and the row looked at again an hour later, only before the cutoff (a look charges nothing, so
- * it uses no attempt); the webhook records a success sooner, and the deadline fails a row still waiting (07 D120).
+ * The claim is released with the row marked waiting on it (PAYMENT_PROCESSING_CODE: no Pay now) and looked at again an
+ * hour later, only before the cutoff; the webhook records a success, or settles a failure, sooner. The deadline fails a
+ * row still waiting (07 D120).
  */
 async function waitForPayment(
   row: ChargeRow,
@@ -332,6 +356,7 @@ async function waitForPayment(
 ): Promise<"skipped"> {
   logEvent("info", "renewals.payment_processing", { requestId: row.id });
   await releaseRenewalClaim(db, row.id, fence, {
+    renewalLastDeclineCode: PAYMENT_PROCESSING_CODE,
     renewalNextAttemptAt: nextRenewalLookAt({
       endsAt: row.expiresAt,
       now: new Date(),
@@ -340,29 +365,26 @@ async function waitForPayment(
   return "skipped";
 }
 
-/** Steps 4–6 under the claim: reconcile, call, fenced finish. */
-async function chargeClaimed(
+/**
+ * The processing payment a row waited on, failed (owner answer Q-272): its decline (the newest payment Stripe lists, as
+ * a look never charges) as a synchronous charge would have answered it.
+ */
+function failedPaymentResult(
+  found: readonly RenewalPayment[],
+): RenewalChargeFailure {
+  const payment = found.at(-1);
+  return declinedCharge(
+    payment?.failure ?? { code: null, declineCode: null, adviceCode: null },
+    payment?.paymentIntentId ?? null,
+  );
+}
+
+/** The off-session charge (step 5), audited `renewal.charge_attempted`. */
+async function chargeOffSession(
   row: ChargeRow,
   card: { customerId: string; paymentMethodId: string },
-  claimed: ClaimedRenewal,
-  ctx: RenewalRunContext | undefined,
-): Promise<RenewalChargeOutcome> {
-  const { fence, stripeAttempt: attempt } = claimed;
-  try {
-    const adopted = await reconcileRenewalPayments(row, RENEWALS, {
-      fence,
-      ctx,
-    });
-    if (adopted === "processing") return waitForPayment(row, fence);
-    if (adopted) return paidOrSkipped(adopted);
-  } catch (error) {
-    logEvent("warn", "renewals.reconcile_failed", {
-      requestId: row.id,
-      error: errorName(error),
-    });
-    await releaseRenewalClaim(db, row.id, fence);
-    return "skipped";
-  }
+  attempt: number,
+): Promise<RenewalChargeResult> {
   const result = await chargeRenewal(
     row.currency,
     {
@@ -383,6 +405,105 @@ async function chargeClaimed(
       code: result.ok ? null : (result.declineCode ?? result.code),
     },
   });
+  return result;
+}
+
+/**
+ * Steps 4–6 under the claim: reconcile, call, fenced finish. A claim on a row waiting on a processing payment (the
+ * claim's snapshot is PAYMENT_PROCESSING_CODE) is a look and never charges: that payment failed, and its decline
+ * finishes the row as a synchronous one would. A look's claim counts toward 07 D136's two attempts, so a processing
+ * payment is never followed by a third PaymentIntent.
+ */
+async function chargeClaimed(
+  row: ChargeRow,
+  card: { customerId: string; paymentMethodId: string },
+  claimed: ClaimedRenewal,
+  ctx: RenewalRunContext | undefined,
+): Promise<RenewalChargeOutcome> {
+  const { fence } = claimed;
+  let found: RenewalPayment[] | "customer_missing";
+  try {
+    found = await listRenewalPayments({ ...row, customerId: card.customerId });
+    const adopted =
+      found === "customer_missing"
+        ? null
+        : await settleFoundPayments(row, found, RENEWALS, { fence, ctx });
+    if (adopted === "processing") return waitForPayment(row, fence);
+    if (adopted) return paidOrSkipped(adopted);
+  } catch (error) {
+    logEvent("warn", "renewals.reconcile_failed", {
+      requestId: row.id,
+      error: errorName(error),
+    });
+    await releaseRenewalClaim(db, row.id, fence);
+    return "skipped";
+  }
+  if (found === "customer_missing") return startFresh(row, claimed, ctx);
+  const result =
+    claimed.lastDeclineCode === PAYMENT_PROCESSING_CODE
+      ? failedPaymentResult(found)
+      : await chargeOffSession(row, card, claimed.stripeAttempt);
+  if (!result.ok && result.code === CUSTOMER_MISSING_CODE) {
+    await forgetMissingCustomer({
+      planId: row.planId,
+      customerId: card.customerId,
+      step: "charge",
+    });
+    return startFresh(row, claimed, ctx);
+  }
+  return finishCharge(row, claimed, result, ctx);
+}
+
+/**
+ * Stripe no longer has the chain's Customer, and the plan forgot it (owner answer Q-284): the row waits on the buyer as
+ * one with no saved card does, with Pay now, whose Checkout collects a card under a new one.
+ */
+function startFresh(
+  row: ChargeRow,
+  claimed: ClaimedRenewal,
+  ctx: RenewalRunContext | undefined,
+): Promise<RenewalChargeOutcome> {
+  return finishCharge(
+    row,
+    claimed,
+    chargeFailure("needs_new_card", "no_saved_card" satisfies BuyerGuardCode),
+    ctx,
+  );
+}
+
+/**
+ * A look at the payment row `row` waits on (PAYMENT_PROCESSING_CODE; owner answer Q-272), before the charge's guards: it
+ * never charges, so none applies, and a guard's code would erase the marker. The claim's snapshot decides: a row a look
+ * or the webhook finished first is released, as a claim on any other code would be a charge. A marked row was charged
+ * with its plan's card, so it has one.
+ */
+async function lookAtPayment(
+  row: ChargeRow,
+  ctx: RenewalRunContext | undefined,
+): Promise<RenewalChargeOutcome> {
+  const { customerId, paymentMethodId } = row;
+  if (!customerId || !paymentMethodId) return "skipped";
+  const claimed = await claimRenewalAction(row, "renewal_charge");
+  if (!claimed) return "skipped";
+  if (claimed.lastDeclineCode !== PAYMENT_PROCESSING_CODE) {
+    await releaseRenewalClaim(db, row.id, claimed.fence);
+    return "skipped";
+  }
+  return chargeClaimed(row, { customerId, paymentMethodId }, claimed, ctx);
+}
+
+/**
+ * Step 6, the fenced finish by the charge's class (07 D136): a success recorded; a soft decline one more try before the
+ * cutoff and two attempts, its first Pay now emailed once; a transient error the same, or a processing payment waited
+ * on; a decline that needs the buyer, Pay now at once.
+ */
+async function finishCharge(
+  row: ChargeRow,
+  claimed: ClaimedRenewal,
+  result: RenewalChargeResult,
+  ctx: RenewalRunContext | undefined,
+): Promise<RenewalChargeOutcome> {
+  const { fence, stripeAttempt: attempt } = claimed;
   if (result.ok) {
     const adopted = await adoptRenewalPayment(
       row,
@@ -446,12 +567,34 @@ async function chargeClaimed(
         "needs_buyer",
         release({
           renewalBuyerActionAt: now,
-          renewalLastDeclineCode:
-            result.declineCode ?? result.code ?? result.kind,
+          renewalLastDeclineCode: buyerDeclineCode(
+            result.kind,
+            result.declineCode ?? result.code,
+          ),
           renewalNextAttemptAt: null,
         }),
       );
   }
+}
+
+/**
+ * The webhook's payment_intent.payment_failed for a renewal row waiting on a processing payment (owner answer Q-272;
+ * 07 D136): the look the next run would take (lookAtPayment), now, its Pay now and renewal-payment-failed sent after the
+ * response; a row no longer waiting is left as it is. Past the cutoff the claim is refused: the deadline closes the row.
+ */
+export async function settleFailedRenewalPayment(
+  requestId: string,
+): Promise<void> {
+  const row = await chargeFacts(requestId);
+  if (
+    row?.status !== "renewal_pending" ||
+    row.lastDeclineCode !== PAYMENT_PROCESSING_CODE
+  ) {
+    return;
+  }
+  const ctx = newRenewalRunContext();
+  await lookAtPayment(row, ctx);
+  runEffects(ctx.emailIds.map((emailLogId) => ({ kind: "email", emailLogId })));
 }
 
 /**
@@ -504,12 +647,16 @@ const CANCELED_BY: Record<string, RenewalCanceledReason> = {
   video_disabled: "video_unavailable",
 };
 
-/** Reconcile outcomes the deadline closes the row through anyway: flagged payments, and one still processing (Q-272). */
+/**
+ * Reconcile outcomes the deadline closes the row through anyway: flagged payments, one still processing (Q-272), and a
+ * Customer Stripe no longer has (Q-284: nothing to adopt).
+ */
 const CLOSES_ANYWAY = [
   "late",
   "mismatch",
   "processing",
-] as const satisfies readonly ReconcileOutcome[];
+  "customer_missing",
+] as const satisfies readonly (ReconcileOutcome | "customer_missing")[];
 
 /**
  * The deadline (03 T18, T19; 07 D120, D136): every automatic row past its ends_at with no live claim, at most `limit`
@@ -612,8 +759,28 @@ export async function closeOverdueManualRows(
 }
 
 /**
+ * Whether a deadline read Stripe didn't answer (`step`) leaves the row for the next run: until
+ * RENEWAL_DEADLINE_STRIPE_GRACE_HOURS past its deadline, then it fails anyway (owner answer Q-285). Logged every time.
+ */
+function waitsForStripe(
+  row: ChargeRow,
+  step: "reconcile" | "session",
+  error?: unknown,
+): boolean {
+  logEvent("warn", "renewals.deadline_stripe_failed", {
+    requestId: row.id,
+    step,
+    error: error === undefined ? null : errorName(error),
+  });
+  const graceEnds =
+    row.expiresAt.getTime() + RENEWAL_DEADLINE_STRIPE_GRACE_HOURS * HOUR_MS;
+  return Date.now() < graceEnds;
+}
+
+/**
  * One overdue row: adopted, canceled, failed (true) or left for the next run. A late or mismatched payment the reconcile
- * finds is flagged (never a term) and the row still closes, so it doesn't come back every run.
+ * finds is flagged (never a term) and the row still closes, so it doesn't come back every run. A read Stripe doesn't
+ * answer leaves it for the next run, a day at most (waitsForStripe): then it fails with code stripe_unreachable.
  */
 async function closeOverdue(
   requestId: string,
@@ -621,18 +788,24 @@ async function closeOverdue(
 ): Promise<boolean> {
   const row = await chargeFacts(requestId);
   if (row?.status !== "renewal_pending") return false;
+  let unreachable = false;
   try {
     const adopted = await reconcileRenewalPayments(row, RENEWALS, { ctx });
     // A payment still processing at the deadline doesn't hold the row open (Q-272): a late success is flagged.
     if (adopted && !isOneOf(CLOSES_ANYWAY, adopted)) return false;
-  } catch {
-    return false; // Stripe can't be asked: the next run.
+  } catch (error) {
+    if (waitsForStripe(row, "reconcile", error)) return false;
+    unreachable = true;
   }
   if (row.sessionId) {
     const stored = await retireStoredSession(row, row.sessionId, RENEWALS, {
       ctx,
     });
-    if (stored.kind !== "cleared") return false;
+    if (stored.kind === "paid") return false;
+    if (stored.kind === "failed") {
+      if (waitsForStripe(row, "session")) return false;
+      unreachable = true;
+    }
   }
   const canceled = row.lastDeclineCode
     ? CANCELED_BY[row.lastDeclineCode]
@@ -684,9 +857,10 @@ async function closeOverdue(
         : "payment_failed",
       RENEWALS,
     );
+    const code = missed ? NOT_ATTEMPTED_CODE : row.lastDeclineCode;
     const data = {
       reason,
-      code: missed ? NOT_ATTEMPTED_CODE : row.lastDeclineCode,
+      code: unreachable ? STRIPE_UNREACHABLE_CODE : code,
       attempts: row.stripeAttempt,
     };
     for (const action of ["renewal.failed", "renewal.charge_failed"]) {

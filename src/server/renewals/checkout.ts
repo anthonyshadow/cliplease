@@ -16,6 +16,7 @@ import { getBuyerLicense } from "../buyers/queries";
 import { env } from "../env";
 import { errorName, logEvent } from "../log";
 import { createRenewalCheckout, retrieveCheckout } from "../payments";
+import { CustomerMissingError } from "../payments/driver";
 import type { RequestContext } from "../request-context";
 import {
   claimRenewalAction,
@@ -28,6 +29,7 @@ import {
   reconcileRenewalPayments,
   retireStoredSession,
 } from "./paid";
+import { forgetMissingCustomer } from "./plan";
 
 // The buyer's renewal Checkouts on /licenses/[licenseId] (03 T20; 07 D120–D122, D136): **recovery** (Pay now: a renewal
 // the off-session charge couldn't take), **manual** (Renew now: auto-renewal off, from the lock date) and **reservation**
@@ -166,16 +168,16 @@ export async function startRenewalCheckout(
 /**
  * Pay now (T20 recovery; 07 D120, D136): the automatic row in payment_needed. A payment Stripe already has is adopted
  * (owner answer Q-233: never paid twice) → `already_paid`, and one still processing → `retry` (Q-272: no Checkout beside
- * it); not payment_needed, or under 30 minutes to its deadline →
- * `renewal_closed`; then the Checkout, saving the card while auto-renewal is on.
+ * it); not payment_needed, or under 30 minutes to its deadline → `renewal_closed`; then the Checkout, saving the card
+ * while auto-renewal is on, with no Customer once the reconcile found Stripe no longer has the plan's (Q-284).
  */
 async function payNow(
   a: BuyerUserActor,
   row: OpenRow,
 ): Promise<RenewalCheckoutStart> {
+  let found: Awaited<ReturnType<typeof reconcileRenewalPayments>>;
   try {
-    const adopted = await reconcileRenewalPayments(row, a);
-    if (adopted) return refuse(adopted === "paid" ? "already_paid" : "retry");
+    found = await reconcileRenewalPayments(row, a);
   } catch (error) {
     logEvent("warn", "renewals.checkout_reconcile_failed", {
       requestId: row.id,
@@ -183,16 +185,21 @@ async function payNow(
     });
     return refuse("retry");
   }
+  if (found === "paid") return refuse("already_paid");
+  if (found && found !== "customer_missing") return refuse("retry");
   const expiresAt = renewalCheckoutExpiresAt(new Date(), row.expiresAt);
   if (!isPaymentNeeded(row) || !expiresAt) return refuse("renewal_closed");
-  return openCheckout(a, row, expiresAt);
+  // A Customer Stripe no longer has was forgotten: the Checkout collects a card under a new one (Q-284).
+  const customerId = found === "customer_missing" ? null : row.customerId;
+  return openCheckout(a, { ...row, customerId }, expiresAt);
 }
 
 /**
  * The Checkout of `row`: the claim (`renewal_checkout`; taken → `retry`); a stored session reused while open with ≥ 5
  * minutes left, else retired (expired; a complete one adopted: the double-payment guard); then a new session at the
- * row's amounts until `expiresAt`, saving the card as the row says, stored by the fenced finish. A failed call releases
- * the claim → `retry`.
+ * row's amounts until `expiresAt`, saving the card as the row says, stored by the fenced finish. A failed call
+ * releases the claim → `retry`; a Customer Stripe no longer has starts the plan fresh and opens again with none, on a
+ * new claim, so a new key (owner answer Q-284).
  */
 async function openCheckout(
   a: BuyerUserActor,
@@ -242,11 +249,19 @@ async function openCheckout(
     });
     return kept ? { ok: true, url: created.url } : refuse("retry");
   } catch (error) {
+    await releaseRenewalClaim(db, row.id, fence);
+    if (error instanceof CustomerMissingError) {
+      await forgetMissingCustomer({
+        planId: row.planId,
+        customerId: error.customerId,
+        step: "checkout",
+      });
+      return openCheckout(a, { ...row, customerId: null }, expiresAt);
+    }
     logEvent("warn", "renewals.checkout_failed", {
       requestId: row.id,
       error: errorName(error),
     });
-    await releaseRenewalClaim(db, row.id, fence);
     return refuse("retry");
   }
 }
@@ -280,6 +295,9 @@ async function storedSession(
     throw new Error("renewals: the stored session didn't expire");
   }
   if (retired.kind === "paid") {
+    // A recorded payment released the claim with the row; any other (one still processing, a mismatch) leaves the row
+    // waiting, so the claim is released here, not left for the buyer's next tap to find stuck.
+    await releaseRenewalClaim(db, row.id, fence);
     return refuse(retired.outcome === "paid" ? "already_paid" : "retry");
   }
   return null;

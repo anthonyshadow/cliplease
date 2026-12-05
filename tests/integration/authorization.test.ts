@@ -437,6 +437,21 @@ describe("the buyer's return (02 §8.3; owner answer Q-119 a)", () => {
     ]);
   });
 
+  it("decides on the row as it stands after Stripe's reads: a webhook that authorized meanwhile leaves no ignored_event", async () => {
+    const { row, token } = await pendingRequest();
+    scripted.script({ retrieveCheckout: { status: "complete" } });
+    const driver = scripted.driverFor("cad");
+    const read = driver.getAuthorization.bind(driver);
+    vi.spyOn(driver, "getAuthorization").mockImplementationOnce(async (id) => {
+      expect(await onWebhookEvent(completed(row), "cad")).toBe("processed");
+      return read(id);
+    });
+    await reconcileCheckoutReturn(row.id, token, `cs_fake_${row.id}`);
+    expect((await requestRow(row.id)).status).toBe("awaiting_approval");
+    expect(await transitionsOf(row.id)).toHaveLength(1);
+    expect(await auditsOf(row.id, "license_request.ignored_event")).toEqual([]);
+  });
+
   it("asks Stripe nothing for a wrong session id or a wrong key", async () => {
     const { row, token } = await pendingRequest();
     scripted.script({ retrieveCheckout: { status: "complete" } });
@@ -504,13 +519,15 @@ async function waitForLockWaiters(n: number) {
 }
 
 /**
- * Holds the request's row so the two calls `start` make both queue, one on applyTransition's lock with the video's held,
- * the other on the video's, then lets them go and waits for both.
+ * Holds the request's row until what `start` begins has `waiters` sessions queued on locks behind it, runs `meanwhile`,
+ * then lets the row go and returns what `start` answers.
  */
-async function bothQueuedOnRow(
+async function queuedOnRow<T>(
   requestId: string,
-  start: () => [Promise<unknown>, Promise<unknown>],
-): Promise<void> {
+  waiters: number,
+  start: () => Promise<T>,
+  meanwhile: () => Promise<void> = async () => {},
+): Promise<T> {
   const holder = await pool.connect();
   try {
     await holder.query("begin");
@@ -518,10 +535,11 @@ async function bothQueuedOnRow(
       "select 1 from license_request where id = $1 for update",
       [requestId],
     );
-    const both = Promise.all(start());
-    await waitForLockWaiters(2);
+    const started = start();
+    await waitForLockWaiters(waiters);
+    await meanwhile();
     await holder.query("commit");
-    await both;
+    return await started;
   } finally {
     // Closed, not pooled: after a failure its transaction may still be open.
     holder.release(true);
@@ -537,10 +555,13 @@ describe("the webhook and the return at once (02 §8.1, §8.3; 07 D24)", () => {
     async (_, script, status, cancelCount) => {
       const { row, token } = await pendingRequest();
       scripted.script({ retrieveCheckout: { status: "complete" }, ...script });
-      await bothQueuedOnRow(row.id, () => [
-        onWebhookEvent(completed(row), "cad"),
-        reconcileCheckoutReturn(row.id, token, `cs_fake_${row.id}`),
-      ]);
+      // One queues on applyTransition's lock with the video's held, the other on the video's.
+      await queuedOnRow(row.id, 2, () =>
+        Promise.all([
+          onWebhookEvent(completed(row), "cad"),
+          reconcileCheckoutReturn(row.id, token, `cs_fake_${row.id}`),
+        ]),
+      );
       expect((await requestRow(row.id)).status).toBe(status);
       expect(await transitionsOf(row.id)).toHaveLength(1);
       expect(cancels()).toHaveLength(cancelCount);
@@ -548,9 +569,9 @@ describe("the webhook and the return at once (02 §8.1, §8.3; 07 D24)", () => {
   );
 });
 
-describe("one event delivered twice at once (02 §8.1; 03 T13)", () => {
-  // The claim takes an event again while it is unprocessed, so a redelivery during the first delivery is handled too:
-  // applyTransition's row lock and status guard must keep that to one transition, one cancel and one set of emails.
+describe("one event delivered twice at once (02 §8.1; 03 T13; AUDIT-014)", () => {
+  // The claim is leased: a redelivery while the first delivery still runs answers in_progress (the route's 409, so Stripe
+  // sends it again later) and touches nothing. The first finishes alone: one transition, one cancel, one set of emails.
   it.each([
     ["authorizes", completed, {}, "awaiting_approval", 0],
     [
@@ -562,21 +583,27 @@ describe("one event delivered twice at once (02 §8.1; 03 T13)", () => {
     ],
     ["expires", expired, {}, "abandoned", 0],
   ] as const)(
-    "%s once, with at most one cancel, and counts both deliveries",
+    "%s once, with at most one cancel; the redelivery in flight is in_progress",
     async (_, eventFor, script, status, cancelCount) => {
       const { row } = await pendingRequest();
       scripted.script(script);
       const event = eventFor(row);
-      await bothQueuedOnRow(row.id, () => [
-        onWebhookEvent(event, "cad"),
-        onWebhookEvent(event, "cad"),
-      ]);
+      const first = await queuedOnRow(
+        row.id,
+        1,
+        () => onWebhookEvent(event, "cad"),
+        async () => {
+          expect(await onWebhookEvent(event, "cad")).toBe("in_progress");
+        },
+      );
+      expect(first).toBe("processed");
+      expect(await onWebhookEvent(event, "cad")).toBe("duplicate");
       await flushAfter();
       expect((await requestRow(row.id)).status).toBe(status);
       expect(await transitionsOf(row.id)).toHaveLength(1);
       expect(cancels()).toHaveLength(cancelCount);
       expect(await eventRow(event.id)).toMatchObject({
-        attempts: 2,
+        attempts: 1,
         processedAt: expect.any(Date),
         lastError: null,
       });

@@ -25,11 +25,12 @@ export interface ObjectStorage {
     key: string;
     contentType: string;
   }): Promise<{ uploadId: string }>;
-  /** An UploadPart URL: no checksum parameters (R2, 07 D80). */
+  /** An UploadPart URL for a part of exactly `contentLength` bytes: no checksum parameters (R2, 07 D80). */
   presignPart(i: {
     key: string;
     uploadId: string;
     partNumber: number;
+    contentLength: number;
     expiresIn: number;
   }): Promise<string>;
   listParts(i: {

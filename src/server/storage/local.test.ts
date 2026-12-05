@@ -805,6 +805,7 @@ describe("presigned URLs", () => {
         key: KEY,
         uploadId,
         partNumber: 4,
+        contentLength: 1024,
         expiresIn: 3600,
       }),
     );
@@ -889,6 +890,7 @@ describe("key and upload id safety", () => {
             key,
             uploadId: NEVER_CREATED,
             partNumber: 1,
+            contentLength: 1024,
             expiresIn: 60,
           }),
         () => store.listParts({ key, uploadId: NEVER_CREATED }),
@@ -918,7 +920,13 @@ describe("key and upload id safety", () => {
   ])("refuses the upload id %j with StorageKeyError", async (uploadId) => {
     const calls: Array<() => Promise<unknown>> = [
       () =>
-        store.presignPart({ key: KEY, uploadId, partNumber: 1, expiresIn: 60 }),
+        store.presignPart({
+          key: KEY,
+          uploadId,
+          partNumber: 1,
+          contentLength: 1024,
+          expiresIn: 60,
+        }),
       () => store.listParts({ key: KEY, uploadId }),
       () => store.completeMultipart({ key: KEY, uploadId, parts: [] }),
       () => store.abortMultipart({ key: KEY, uploadId }),

@@ -345,6 +345,7 @@ export function createLocalStorage({
     },
 
     async presignPart({ key, uploadId, partNumber, expiresIn }) {
+      // The part's size isn't signed here: the dev route caps every part at PART_BYTES, and complete checks each size.
       objectPath(key);
       uploadDir(uploadId);
       return localRequestUrl(appUrl, subkey, {

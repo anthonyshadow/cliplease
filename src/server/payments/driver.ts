@@ -3,9 +3,15 @@
 // payment_method.automatically_updated event arrive with P22c and P22e. CREATOR_FIXABLE_TRANSFER_CODES is P19b's, filled
 // by P24's spike. P21b adds the ids a reconcile finishes a refund or a reversal with (owner answer Q-206).
 import "server-only";
+import type { z } from "zod";
 import type { Currency, PayoutsStatus } from "@/lib/domain/values";
-import type { RenewalDeclineClass } from "@/lib/renewals/decline-codes";
+import {
+  classifyRenewalDecline,
+  type RenewalDeclineClass,
+  type RenewalDeclineCodes,
+} from "@/lib/renewals/decline-codes";
 import { errorName } from "../log";
+import type { PaymentsEventSchema } from "./event-schema";
 
 export type PiStatus =
   | "requires_payment_method"
@@ -130,17 +136,54 @@ export type CreateCheckoutInput = {
 /** An off-session renewal charge's outcome (02 §5.8; 07 D120, D125): a failure's class, Stripe's codes and its PI. */
 export type RenewalChargeResult =
   | { ok: true; paymentIntentId: string; chargeId: string }
-  | {
+  | (RenewalDeclineCodes & {
       ok: false;
       /** The decline's class (classifyRenewalDecline), or a call that never got Stripe's answer. */
       kind: RenewalDeclineClass | "transient";
-      code: string | null;
-      declineCode: string | null;
-      adviceCode: string | null;
       paymentIntentId: string | null;
-    };
+    });
 
-/** A renewal's buyer-present Checkout (recovery, and P22g's manual and reservation purchases; 02 §5.8). */
+export type RenewalChargeFailure = Extract<RenewalChargeResult, { ok: false }>;
+
+/** A renewal charge that failed without a card decline: no decline or advice code. */
+export const chargeFailure = (
+  kind: RenewalChargeFailure["kind"],
+  code: string,
+  paymentIntentId: string | null = null,
+): RenewalChargeFailure => ({
+  ok: false,
+  kind,
+  code,
+  declineCode: null,
+  adviceCode: null,
+  paymentIntentId,
+});
+
+/** A declined renewal charge in 07 D120's classes (classifyRenewalDecline), with Stripe's codes and its PI. */
+export const declinedCharge = (
+  codes: RenewalDeclineCodes,
+  paymentIntentId: string | null,
+): RenewalChargeFailure => ({
+  ok: false,
+  kind: classifyRenewalDecline(codes),
+  ...codes,
+  paymentIntentId,
+});
+
+/**
+ * Stripe no longer has Customer `customerId` (deleted in the Dashboard, or test data wiped): the renewal calls that name
+ * it throw this, chargeRenewal answers CUSTOMER_MISSING_CODE, and the chain starts fresh (owner answer Q-284).
+ */
+export class CustomerMissingError extends Error {
+  constructor(readonly customerId: string) {
+    super("payments: the Customer is missing");
+    this.name = "CustomerMissingError";
+  }
+}
+
+/** chargeRenewal's needs_new_card code for a Customer Stripe no longer has (CustomerMissingError's case). */
+export const CUSTOMER_MISSING_CODE = "customer_missing";
+
 /** An off-session renewal charge: the row's locked amount on the plan's Customer and card. */
 export type ChargeRenewalInput = {
   requestId: string;
@@ -151,6 +194,7 @@ export type ChargeRenewalInput = {
   idempotencyKey: string;
 };
 
+/** A renewal's buyer-present Checkout (recovery, and P22g's manual and reservation purchases; 02 §5.8). */
 export type CreateRenewalCheckoutInput = {
   requestId: string;
   renewsLicenseId: string;
@@ -175,54 +219,19 @@ export type RenewalPayment = {
   amountCents: number;
   currency: string;
   chargeId: string | null;
+  /** Why its last try failed (Stripe's last_payment_error): what a payment that was processing finishes by (Q-272). */
+  failure: RenewalDeclineCodes | null;
 };
 
-export type PaymentsEvent = {
-  id: string;
-  livemode: boolean;
-  appUrl: string | null;
-} & (
-  | {
-      type: "checkout.session.completed";
-      sessionId: string;
-      requestId: string | null;
-      paymentIntentId: string | null;
-    }
-  | {
-      type: "checkout.session.expired";
-      sessionId: string;
-      requestId: string | null;
-    }
-  | {
-      type:
-        | "payment_intent.amount_capturable_updated"
-        | "payment_intent.succeeded"
-        | "payment_intent.canceled"
-        | "payment_intent.payment_failed";
-      paymentIntentId: string;
-      requestId: string | null;
-    }
-  | {
-      /** The network updated a saved card (07 D120): a brand change needs the buyer to confirm the next charge. */
-      type: "payment_method.automatically_updated";
-      paymentMethodId: string;
-      customerId: string | null;
-      card: SavedCard;
-      previousBrand: string | null;
-    }
-  | { type: "ignored"; stripeType: string }
-);
+/** A webhook event as the domain reads it: defined once, by the boundary's schema (event-schema.ts). */
+export type PaymentsEvent = z.output<typeof PaymentsEventSchema>;
 
 export interface PaymentsDriver {
   readonly name: "stripe" | "fake";
   /** The platform account this driver talks to (07 D95). */
   readonly currency: Currency;
   /** An individual 18+ account on this currency's platform account (07 D93, D95); the country comes from the currency. */
-  createConnectedAccount(c: {
-    id: string;
-    email: string;
-    displayName: string;
-  }): Promise<string>;
+  createConnectedAccount(c: { id: string; email: string }): Promise<string>;
   /** Lets Stripe debit the creator's bank account for a negative balance (07 D139, OQ-37). */
   enableNegativeBalanceDebits(
     accountId: string,
@@ -278,7 +287,7 @@ export interface PaymentsDriver {
    * account. The off-session charge of a renewal row's locked amount, on the chain's Customer and saved card.
    */
   chargeRenewal(i: ChargeRenewalInput): Promise<RenewalChargeResult>;
-  /** The Customer's PaymentIntents for renewal row `requestId` (its metadata), never `search`. */
+  /** The Customer's PaymentIntents for renewal row `requestId` (its metadata), oldest first, never `search`. */
   findRenewalPayments(i: {
     customerId: string;
     requestId: string;

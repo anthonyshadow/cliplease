@@ -209,7 +209,7 @@ describe("buildCheckoutSessionParams with the auto-renewal opt-in (02 §5.8; 07 
 describe("buildRenewalCheckoutParams (02 §5.8; 07 D120, D125; spike R7, R9)", () => {
   const NOW = new Date("2027-11-20T12:00:00Z");
   const MINUTE = 60_000;
-  const ctx = { currency: "cad" as const, appUrl: APP, now: NOW };
+  const ctx = { currency: "cad" as const, appUrl: APP };
   const RETURN = `${APP}/licenses/l1`;
   const recovery = (
     over: Partial<Parameters<typeof buildRenewalCheckoutParams>[0]> = {},
@@ -296,13 +296,7 @@ describe("buildRenewalCheckoutParams (02 §5.8; 07 D120, D125; spike R7, R9)", (
     expectNoKeys(once, ["customer", "customer_creation", "setup_future_usage"]);
   });
 
-  it("refuses a session that would close sooner than 30 minutes or later than 24 hours from now", () => {
-    const at = (minutes: number) =>
-      recovery({ expiresAt: new Date(NOW.getTime() + minutes * MINUTE) });
-    expect(() => at(29)).toThrow(new RangeError("renewal_checkout_window"));
-    expect(() => at(24 * 60 + 1)).toThrow(RangeError);
-    expect(at(30).expires_at).toBe(NOW.getTime() / 1000 + 30 * 60);
-    expect(at(24 * 60).expires_at).toBe(NOW.getTime() / 1000 + 24 * 60 * 60);
+  it("closes the session at the domain's expiry, in whole seconds", () => {
     expect(
       recovery({ expiresAt: new Date(NOW.getTime() + 45 * MINUTE + 999) })
         .expires_at,
@@ -481,22 +475,30 @@ describe("classifyCardError (07 D120; research stripe-renewals §2.3, §2.4)", (
 describe("classifyRenewalChargeError (07 D120; research §2.4)", () => {
   const raw = { message: "offline" };
 
-  it("needs a new card after an invalid request (a detached card, a deleted Customer)", () => {
-    expect(
+  it("needs a new card after an invalid request: a detached card, and a deleted Customer coded customer_missing (Q-284)", () => {
+    const missing = (param: string) =>
       classifyRenewalChargeError(
         new Stripe.errors.StripeInvalidRequestError({
           ...raw,
           statusCode: 400,
           code: "resource_missing",
+          param,
         }),
-      ),
-    ).toEqual({
+      );
+    const newCard = {
       ok: false,
       kind: "needs_new_card",
-      code: "resource_missing",
       declineCode: null,
       adviceCode: null,
       paymentIntentId: null,
+    };
+    expect(missing("payment_method")).toEqual({
+      ...newCard,
+      code: "resource_missing",
+    });
+    expect(missing("customer")).toEqual({
+      ...newCard,
+      code: "customer_missing",
     });
   });
 
@@ -543,6 +545,34 @@ describe("classifyStripeError (07 D25)", () => {
         kind: "transient",
       });
     }
+  });
+
+  it("calls a 409 and an answer the SDK couldn't parse transient: the first try may still act", () => {
+    expect(
+      classifyStripeError(
+        new Stripe.errors.StripeAPIError({
+          ...raw,
+          statusCode: 409,
+          code: "idempotency_key_in_use",
+        }),
+      ),
+    ).toEqual({ ok: false, kind: "transient", code: "idempotency_key_in_use" });
+    expect(
+      classifyStripeError(
+        new Stripe.errors.StripeInvalidRequestError({
+          ...raw,
+          statusCode: 409,
+        }),
+      ),
+    ).toMatchObject({ ok: false, kind: "transient" });
+    // stripe@23's "Invalid JSON received from the Stripe API": no status at all.
+    expect(
+      classifyStripeError(
+        new Stripe.errors.StripeAPIError({
+          message: "Invalid JSON received from the Stripe API",
+        }),
+      ),
+    ).toMatchObject({ ok: false, kind: "transient" });
   });
 
   it("calls an invalid request or a card error permanent, with Stripe's code", () => {

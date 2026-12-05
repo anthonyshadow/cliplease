@@ -32,7 +32,11 @@ import {
   getAuthorization,
   retrieveCheckout,
 } from "../payments";
-import type { Authorization } from "../payments/driver";
+import {
+  type Authorization,
+  CustomerMissingError,
+  type RenewalPayment,
+} from "../payments/driver";
 import { detachSavedCard, queueAutoRenewChanged } from "./auto-renew";
 import {
   clearStoredSession,
@@ -41,7 +45,11 @@ import {
   renewalHeldBy,
 } from "./claim";
 import { completeRenewalConsent } from "./consent";
-import { applyPlanTransition, updatePlanCard } from "./plan";
+import {
+  applyPlanTransition,
+  forgetMissingCustomer,
+  updatePlanCard,
+} from "./plan";
 import { applyOpenProposals } from "./proposals";
 import { closeReservations } from "./reservation";
 import { collectEmail, type RenewalRunContext } from "./run-context";
@@ -247,7 +255,6 @@ async function flagOnce(
   data: Record<string, unknown>,
 ): Promise<void> {
   await writeAuditOncePerPayment(
-    db,
     a,
     { action, entityType: "license_request", entityId: row.id, data },
     pi,
@@ -458,18 +465,52 @@ export async function adoptRenewalPayment(
 }
 
 /**
+ * Customer `row.customerId`'s payments for renewal row `row`, oldest first; `customer_missing` once Stripe no longer has
+ * that Customer, which the plan then forgets (forgetMissingCustomer: the chain starts fresh, owner answer Q-284). Throws
+ * when Stripe can't be asked.
+ */
+export async function listRenewalPayments(
+  row: RenewalRef & { planId: string; customerId: string },
+): Promise<RenewalPayment[] | "customer_missing"> {
+  try {
+    return await findRenewalPayments(row.currency, row.customerId, row.id);
+  } catch (error) {
+    if (!(error instanceof CustomerMissingError)) throw error;
+    await forgetMissingCustomer({
+      planId: row.planId,
+      customerId: row.customerId,
+      step: "reconcile",
+    });
+    return "customer_missing";
+  }
+}
+
+/**
  * The reconcile (07 D120): the row's succeeded payments on its Customer, the earliest recorded (with `opts.fence`) and
  * any other flagged as a second payment (02 §8.6); with none succeeded, `processing` while Stripe still processes one
- * (owner answer Q-272: no second payment beside it); null when Stripe has neither or the plan no Customer. Throws when
- * Stripe can't be asked: the caller decides what that means for its step.
+ * (owner answer Q-272: no second payment beside it); null when Stripe has neither or the plan no Customer;
+ * `customer_missing` when Stripe no longer has it (listRenewalPayments). Throws when Stripe can't be asked: the caller
+ * decides what that means for its step.
  */
 export async function reconcileRenewalPayments(
-  row: RenewalRef & { customerId: string | null },
+  row: RenewalRef & { planId: string; customerId: string | null },
+  a: Actor,
+  opts: { fence?: RenewalFence; ctx?: RenewalRunContext } = {},
+): Promise<ReconcileOutcome | "customer_missing" | null> {
+  const { customerId } = row;
+  if (!customerId) return null;
+  const found = await listRenewalPayments({ ...row, customerId });
+  if (found === "customer_missing") return found;
+  return settleFoundPayments(row, found, a, opts);
+}
+
+/** The reconcile's decision on the payments Stripe listed for row `row` (`found`, oldest first). */
+export async function settleFoundPayments(
+  row: RenewalRef,
+  found: readonly RenewalPayment[],
   a: Actor,
   opts: { fence?: RenewalFence; ctx?: RenewalRunContext } = {},
 ): Promise<ReconcileOutcome | null> {
-  if (!row.customerId) return null;
-  const found = await findRenewalPayments(row.currency, row.customerId, row.id);
   const [first, ...more] = found.filter((p) => p.status === "succeeded");
   if (!first) {
     return found.some((p) => p.status === "processing") ? "processing" : null;

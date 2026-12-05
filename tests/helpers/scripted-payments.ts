@@ -1465,6 +1465,7 @@ export function createScriptedPayments() {
               amountCents: a.amountCents,
               currency: a.currency,
               chargeId: a.chargeId,
+              failure: null,
             };
           });
       },

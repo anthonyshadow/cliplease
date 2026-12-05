@@ -1,6 +1,6 @@
 import "server-only";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import type { Tx } from "@/db/client";
+import { db, type Tx } from "@/db/client";
 import { license, licenseRequest, renewalPlan } from "@/db/schema";
 import {
   type AutoRenewOffReason,
@@ -13,7 +13,7 @@ import {
   type RenewalPlanEvent,
 } from "@/lib/renewals/plan-transitions";
 import { writeAudit } from "../audit";
-import type { Actor } from "../auth/actor";
+import { type Actor, RENEWALS } from "../auth/actor";
 import type { Authorization } from "../payments/driver";
 import { completeRenewalConsent } from "./consent";
 import { supersedeOpenProposals } from "./proposals";
@@ -272,6 +272,15 @@ async function planOf(tx: Tx, requestId: string): Promise<string> {
   return row.planId;
 }
 
+/** A plan with no saved card: the payment method and its display facts. */
+const NO_SAVED_CARD = {
+  stripePaymentMethodId: null,
+  cardBrand: null,
+  cardLast4: null,
+  cardExpMonth: null,
+  cardExpYear: null,
+};
+
 /**
  * Forgets plan `planId`'s card once it was detached at Stripe (07 D115; 02 §5.13 detachSavedCard): the payment method
  * and display facts go, the Customer stays. Only while the plan still holds `paymentMethodId` and auto-renewal is off,
@@ -284,13 +293,7 @@ export async function clearPlanCard(
 ): Promise<void> {
   await executor
     .update(renewalPlan)
-    .set({
-      stripePaymentMethodId: null,
-      cardBrand: null,
-      cardLast4: null,
-      cardExpMonth: null,
-      cardExpYear: null,
-    })
+    .set(NO_SAVED_CARD)
     .where(
       and(
         eq(renewalPlan.id, planId),
@@ -304,7 +307,8 @@ export async function clearPlanCard(
  * The plan's card as a payment or the network changed it (07 D115, D120), in the caller's transaction under the plan
  * lock: a new saved card's id and display facts (`card`, a recovery or manual Checkout that saved one; or the network's
  * update of the same card), and `reconfirmRequiredAt` (now, when the brand changed; null once the buyer paid present).
- * A plan with no Customer yet (a chain that was never on, renewed with the box) takes the payment's; one never changes.
+ * A plan with no Customer (a chain that was never on, renewed with the box; or one Stripe lost, forgetMissingCustomer)
+ * takes the payment's; one it has never changes.
  */
 export async function updatePlanCard(
   tx: Tx,
@@ -337,6 +341,42 @@ export async function updatePlanCard(
       cardReconfirmRequiredAt: i.reconfirmRequiredAt,
     })
     .where(eq(renewalPlan.id, planId));
+}
+
+/**
+ * Stripe no longer has plan `planId`'s Customer `customerId` (owner answer Q-284): the Customer and the card saved on it
+ * are cleared in their own transaction, only while the plan still names that one, so the next Checkout collects a card
+ * under a new Customer (saved while auto-renewal is on). Audited `renewal_plan.customer_missing` by the renewals engine
+ * (Stripe lost it, not the buyer who tapped), with the `step` that found it.
+ */
+export function forgetMissingCustomer(i: {
+  planId: string;
+  customerId: string;
+  step: "reconcile" | "charge" | "checkout";
+}): Promise<void> {
+  return db.transaction(async (tx) => {
+    const [cleared] = await tx
+      .update(renewalPlan)
+      .set({
+        ...NO_SAVED_CARD,
+        stripeCustomerId: null,
+        cardReconfirmRequiredAt: null,
+      })
+      .where(
+        and(
+          eq(renewalPlan.id, i.planId),
+          eq(renewalPlan.stripeCustomerId, i.customerId),
+        ),
+      )
+      .returning({ id: renewalPlan.id });
+    if (!cleared) return;
+    await writeAudit(tx, RENEWALS, {
+      action: "renewal_plan.customer_missing",
+      entityType: "renewal_plan",
+      entityId: i.planId,
+      data: { step: i.step },
+    });
+  });
 }
 
 /**

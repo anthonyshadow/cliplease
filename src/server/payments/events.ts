@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { licenseRequest, stripeEvent } from "@/db/schema";
 import type {
@@ -19,6 +19,7 @@ import {
   applyTransition,
   ignoredEvent,
   reconcileFromStripe,
+  STUCK_CLAIM_MINUTES,
 } from "../licensing/state-machine";
 import { errorName, logEvent } from "../log";
 import { applyPaymentMethodUpdate } from "../renewals/card";
@@ -30,7 +31,12 @@ import { retrieveCheckout } from "./index";
 // claimed once in stripe_event, its request resolved, then routed; nothing here holds a transaction around a payments
 // call. Imported from this file, never through ./index: licensing/requests imports ./index.
 
-export type WebhookOutcome = "processed" | "duplicate" | "ignored";
+/** `in_progress`: another delivery of the event is still being handled (the route answers 409; AUDIT-014). */
+export type WebhookOutcome =
+  | "processed"
+  | "duplicate"
+  | "ignored"
+  | "in_progress";
 
 /** The events that name a request (a session or a PaymentIntent); a card update names a payment method. */
 export type RequestEvent = Exclude<
@@ -46,15 +52,17 @@ type Handled = {
 
 /**
  * Handles one Stripe event (02 §8.1 steps 1–6). `platformCurrency` is the Stripe platform account it came from: the
- * route's [currency], or the request's for a fake event (07 D96). An event seen before is a duplicate once processed,
- * and processed again (attempts + 1) when it never finished. An exception is stored on the event, then rethrown, so
- * Stripe retries it.
+ * route's [currency], or the request's for a fake event (07 D96). An event seen before is a duplicate once processed;
+ * one that never finished is processed again (attempts + 1) once its last delivery failed or its claim went stale (a
+ * delivery that died), and is `in_progress` while another delivery still handles it. An exception is stored on the event,
+ * which lets the claim go, then rethrown, so Stripe retries it.
  */
 export async function onWebhookEvent(
   e: PaymentsEvent,
   platformCurrency: Currency,
 ): Promise<WebhookOutcome> {
-  if (!(await claim(e, platformCurrency))) return "duplicate";
+  const claimed = await claim(e, platformCurrency);
+  if (claimed !== "claimed") return claimed;
   try {
     const handled = await handle(e, platformCurrency);
     await db
@@ -67,8 +75,8 @@ export async function onWebhookEvent(
       .where(eq(stripeEvent.id, e.id));
     return handled.outcome;
   } catch (error) {
-    // Fenced on processed_at: the claim takes an unfinished event again (P25 adds the lease), so another delivery of it
-    // may have finished meanwhile, and its outcome stands.
+    // The stored error lets the claim go, so Stripe's retry runs. Fenced on processed_at: a stale claim's event is taken
+    // again, so another delivery of it may have finished meanwhile, and its outcome stands.
     await db
       .update(stripeEvent)
       .set({ lastError: failureOf(error) })
@@ -77,11 +85,15 @@ export async function onWebhookEvent(
   }
 }
 
-/** Step 1: true when this delivery should be processed, a new event or one that never finished. */
+/**
+ * Step 1, with a lease (AUDIT-014): `claimed` when this delivery should process the event, a new one or an unfinished
+ * one whose last delivery failed (last_error) or whose claim is over STUCK_CLAIM_MINUTES old (longer than any route
+ * runs); else `duplicate` once processed, or `in_progress` while another delivery holds it.
+ */
 async function claim(
   e: PaymentsEvent,
   platformCurrency: Currency,
-): Promise<boolean> {
+): Promise<"claimed" | "duplicate" | "in_progress"> {
   // The request is linked once resolved: an unknown id here would break the foreign key.
   const [claimed] = await db
     .insert(stripeEvent)
@@ -94,13 +106,31 @@ async function claim(
     })
     .onConflictDoNothing({ target: stripeEvent.id })
     .returning({ id: stripeEvent.id });
-  if (claimed) return true;
+  if (claimed) return "claimed";
   const [retried] = await db
     .update(stripeEvent)
-    .set({ attempts: sql`${stripeEvent.attempts} + 1` })
-    .where(and(eq(stripeEvent.id, e.id), isNull(stripeEvent.processedAt)))
+    .set({
+      attempts: sql`${stripeEvent.attempts} + 1`,
+      lastError: null,
+      updatedAt: sql`now()`,
+    })
+    .where(
+      and(
+        eq(stripeEvent.id, e.id),
+        isNull(stripeEvent.processedAt),
+        or(
+          isNotNull(stripeEvent.lastError),
+          sql`${stripeEvent.updatedAt} < now() - make_interval(mins => ${STUCK_CLAIM_MINUTES}::int)`,
+        ),
+      ),
+    )
     .returning({ id: stripeEvent.id });
-  return retried !== undefined;
+  if (retried) return "claimed";
+  const [held] = await db
+    .select({ processedAt: stripeEvent.processedAt })
+    .from(stripeEvent)
+    .where(eq(stripeEvent.id, e.id));
+  return held?.processedAt ? "duplicate" : "in_progress";
 }
 
 /** Another platform account's event (07 D96): audited on the event, changes nothing, and stays ignored. */

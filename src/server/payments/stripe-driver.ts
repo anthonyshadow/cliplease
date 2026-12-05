@@ -8,6 +8,7 @@ import { env, type StripeKeysEnv, stripeKeysFor } from "../env";
 import { logEvent } from "../log";
 import {
   CURRENCY_ACCOUNT_COUNTRY,
+  CustomerMissingError,
   FAKE_ACCOUNT_PREFIX,
   type MoneyCallFailure,
   onboardingReturnUrl,
@@ -17,6 +18,7 @@ import {
   type ReversalResult,
   type StripeCallOutcome,
 } from "./driver";
+import { PaymentsEventSchema } from "./event-schema";
 import {
   balanceSettingsKey,
   checkoutSessionKey,
@@ -32,6 +34,7 @@ import {
   classifyMoneyError,
   classifyRenewalChargeError,
   classifyStripeError,
+  isMissingCustomer,
   mapPayoutsStatus,
   newestGivenBack,
   sessionEnded,
@@ -200,11 +203,12 @@ export function createStripeDriver({
   return {
     name: "stripe",
     currency,
-    async createConnectedAccount({ id, email, displayName }) {
+    async createConnectedAccount({ id, email }) {
+      // Only facts that never change go in the body: its key is fixed per creator, and Stripe refuses a retry whose body
+      // differs. The display name can change in Settings, so Stripe's hosted onboarding asks for the name instead.
       const account = await client.v2.core.accounts.create(
         {
           contact_email: email,
-          display_name: displayName,
           dashboard: "express",
           identity: {
             country: CURRENCY_ACCOUNT_COUNTRY[currency],
@@ -231,6 +235,10 @@ export function createStripeDriver({
       return account.id;
     },
     async enableNegativeBalanceDebits(accountId) {
+      // A fake-driver account is unavailable here, as fetchPayoutsStatus reads it: `unsupported` writes nothing.
+      if (accountId.startsWith(FAKE_ACCOUNT_PREFIX)) {
+        return { ok: false, kind: "permanent", code: "unsupported" };
+      }
       return outcome(() =>
         client.balanceSettings.update(
           { payments: { debit_negative_balances: true } },
@@ -395,13 +403,25 @@ export function createStripeDriver({
     },
     async parseWebhook(rawBody, signature) {
       // Async verification with the default tolerance, never 0 (07 D107); a bad or foreign signature rejects.
-      return toPaymentsEvent(
-        await client.webhooks.constructEventAsync(
-          rawBody,
-          signature,
-          webhookSecret,
-        ),
+      const raw = await client.webhooks.constructEventAsync(
+        rawBody,
+        signature,
+        webhookSecret,
       );
+      const checked = PaymentsEventSchema.safeParse(toPaymentsEvent(raw));
+      if (checked.success) return checked.data;
+      // A signed event whose ids or card facts aren't well formed: stored as ignored, never acted on (ids only logged).
+      logEvent("warn", "stripe.webhook_malformed", {
+        eventId: raw.id,
+        type: raw.type,
+      });
+      return {
+        id: raw.id,
+        livemode: raw.livemode,
+        appUrl: null,
+        type: "ignored",
+        stripeType: raw.type,
+      };
     },
     async detachPaymentMethod(paymentMethodId, idempotencyKey) {
       try {
@@ -418,6 +438,17 @@ export function createStripeDriver({
           return { ok: true };
         }
         const failure = classifyStripeError(error);
+        // A transient failure may have detached the card, and Stripe replays a stored 5xx under the same key for 24
+        // hours: the card is read back (a GET, no key), and one on no Customer is done.
+        if (
+          failure.kind === "transient" &&
+          (await client.paymentMethods.retrieve(paymentMethodId).then(
+            (pm) => pm.customer === null,
+            () => false,
+          ))
+        ) {
+          return { ok: true };
+        }
         logEvent("warn", "payments.pm_detach_failed", {
           kind: failure.kind,
           stripeCode: failure.code,
@@ -446,21 +477,26 @@ export function createStripeDriver({
       }
     },
     async findRenewalPayments({ customerId, requestId }) {
-      // One Customer per chain keeps this short; never `search`, which is eventually consistent (spike R12).
-      const listed = await client.paymentIntents.list({
-        customer: customerId,
-        limit: 20,
-      });
+      // One Customer per chain keeps this short; never `search`, which is eventually consistent (spike R12). Stripe
+      // lists newest first; the domain records the earliest payment, so the list is turned around.
+      const listed = await client.paymentIntents
+        .list({ customer: customerId, limit: 20 })
+        .catch((error: unknown) => {
+          throw isMissingCustomer(error)
+            ? new CustomerMissingError(customerId)
+            : error;
+        });
       return listed.data
         .filter((pi) => pi.metadata.license_request_id === requestId)
-        .map(toRenewalPayment);
+        .map(toRenewalPayment)
+        .reverse();
     },
     async createRenewalCheckout({ idempotencyKey, ...i }) {
       try {
         // The domain's renewal-checkout:<id>:<attempt> key, passed through. The input carries no currency: the wrapper
         // picked this driver by the plan's, and the lines are in this account's (owner answer Q-282).
         const session = await client.checkout.sessions.create(
-          buildRenewalCheckoutParams(i, { currency, appUrl, now: new Date() }),
+          buildRenewalCheckoutParams(i, { currency, appUrl }),
           { idempotencyKey },
         );
         if (!session.url) {
@@ -468,11 +504,15 @@ export function createStripeDriver({
         }
         return { sessionId: session.id, url: session.url };
       } catch (error) {
-        // The domain releases its claim and shows "Couldn't start checkout. Try again." (P22e).
+        // The domain releases its claim and shows "Couldn't start checkout. Try again." (P22e); a Customer Stripe no
+        // longer has starts the chain fresh, with a new Checkout under no Customer (owner answer Q-284).
         logEvent("warn", "payments.renewal_checkout_failed", {
           requestId: i.requestId,
           stripeCode: classifyStripeError(error).code,
         });
+        if (i.customerId && isMissingCustomer(error)) {
+          throw new CustomerMissingError(i.customerId);
+        }
         throw error;
       }
     },

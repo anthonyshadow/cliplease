@@ -6,6 +6,7 @@ import { WEBHOOK } from "../auth/actor";
 import { logEvent } from "../log";
 import { retrieveCheckout } from "../payments";
 import type { RequestEvent } from "../payments/events";
+import { settleFailedRenewalPayment } from "./charge";
 import { clearStoredSession } from "./claim";
 import { adoptRenewalPayment } from "./paid";
 
@@ -27,8 +28,8 @@ async function paidBy(
 /**
  * Routes one event for renewal row `row` (the caller checked its account, 07 D96): a completed recovery Checkout and a
  * succeeded PaymentIntent are re-read from Stripe and recorded paid; an expired session clears the row's stored one
- * (only that one, only while the row waits; no status change); a failed PaymentIntent is audited only; the others don't
- * apply to a charged-now renewal.
+ * (only that one, only while the row waits; no status change); a failed PaymentIntent is audited, and finishes a row that
+ * waited on it while it processed (settleFailedRenewalPayment, Q-272); the others don't apply to a charged-now renewal.
  */
 export async function handleRenewalEvent(
   e: RequestEvent,
@@ -59,6 +60,7 @@ export async function handleRenewalEvent(
         entityId: row.id,
         data: { paymentIntentId: e.paymentIntentId },
       });
+      await settleFailedRenewalPayment(row.id);
       return "processed";
     case "payment_intent.amount_capturable_updated":
     case "payment_intent.canceled":

@@ -10,7 +10,7 @@ import type {
   RenewalPlan,
 } from "../../src/db/schema/types";
 import { renewalChargeSlot } from "../../src/lib/renewals/schedule";
-import { DAY_MS, HOUR_MS } from "../../src/lib/time";
+import { DAY_MS, HOUR_MS, MINUTE_MS } from "../../src/lib/time";
 import { toBuyerActor } from "../../src/server/auth/actor";
 import { openDueRenewals } from "../../src/server/renewals/lock";
 import { approvingCreatorWithVideo } from "./approval-fixtures";
@@ -101,9 +101,12 @@ export const setRow = (
   patch: Partial<typeof licenseRequest.$inferInsert>,
 ) => db.update(licenseRequest).set(patch).where(eq(licenseRequest.id, id));
 
-/** The row's next off-session attempt is due now (the hour a retry waits has passed). */
+/**
+ * The row's next off-session attempt is due now (the hour a retry waits has passed). A minute back, since the due batch
+ * compares it with the database's `now()`, whose clock can trail this host's by a few milliseconds.
+ */
 export const dueNow = (id: string) =>
-  setRow(id, { renewalNextAttemptAt: new Date(Date.now() - 1) });
+  setRow(id, { renewalNextAttemptAt: new Date(Date.now() - MINUTE_MS) });
 
 /** The chain's buyer: its email as a signed-in buyer. */
 export const buyerOf = (d: Due) =>

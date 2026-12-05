@@ -9,7 +9,10 @@ import {
   RENEWAL_NOTICE_MAX_DAYS,
   RENEWAL_NOTICE_MIN_DAYS,
 } from "./constants";
-import { classifyRenewalDecline } from "./decline-codes";
+import {
+  classifyRenewalDecline,
+  type RenewalDeclineClass,
+} from "./decline-codes";
 
 // The renewal charge's pure rules (07 D120, D134–D136; 03 T17, T18). Client-safe: `now` is always passed in, and the
 // payment's shape is structural, so src/lib never imports src/server.
@@ -39,11 +42,22 @@ export const NOT_ATTEMPTED_CODE = "not_attempted";
 export const PAYMENT_MISMATCH_CODE = "payment_mismatch";
 /** A transient error with no attempt left before the cutoff (owner answer Q-233): the buyer is asked to pay. */
 export const TRANSIENT_CODE = "transient_error";
+/**
+ * The row waits on a payment Stripe is still processing (owner answer Q-272): no Pay now beside it, and the next claim
+ * (a look or the webhook's payment_failed) finishes the row by that payment's decline, never a new charge (07 D136).
+ */
+export const PAYMENT_PROCESSING_CODE = "payment_processing";
+/** The deadline couldn't ask Stripe for a day past it (owner answer Q-285): failed anyway; a later payment is late. */
+export const STRIPE_UNREACHABLE_CODE = "stripe_unreachable";
 
-/** Codes that leave the buyer nothing to do: the silent guards, and a mismatching payment (Q-232: never charged again). */
+/**
+ * Codes that leave the buyer nothing to do: the silent guards, a mismatching payment (Q-232: never charged again) and one
+ * still processing (Q-272).
+ */
 const NO_PAY_NOW_CODES: readonly string[] = [
   ...SILENT_GUARD_CODES,
   PAYMENT_MISMATCH_CODE,
+  PAYMENT_PROCESSING_CODE,
 ];
 
 /**
@@ -121,7 +135,8 @@ export type PaymentFailureVariant =
 /**
  * What a failed renewal row's code asks of the buyer: the notice guard and a late acceptance, to confirm the payment; an
  * authentication or a card awaiting reconfirmation, to confirm with their bank; no saved card or a new-card decline, to
- * pay with another; anything else (a soft or unknown decline, a transient error, Q-233), the soft variant.
+ * pay with another; a decline class (buyerDeclineCode's), what that class asks; anything else (a soft or unknown
+ * decline, a transient error, Q-233), the soft variant.
  */
 export function paymentFailureVariant(
   code: string | null,
@@ -131,8 +146,10 @@ export function paymentFailureVariant(
     case "accepted_after_charge_slot":
       return "confirm";
     case "card_reconfirm_required":
+    case "needs_authentication":
       return "needs_authentication";
     case "no_saved_card":
+    case "needs_new_card":
       return "new_card";
     case null:
     case TRANSIENT_CODE:
@@ -148,6 +165,21 @@ export function paymentFailureVariant(
     case "retry_later":
       return "soft";
   }
+}
+
+/**
+ * The code a row waiting on the buyer records for a decline of class `kind` (07 D136): Stripe's `code` when
+ * paymentFailureVariant reads it as that class, else the class itself, so the email and the panel ask what the class
+ * does (an invalid request's code, a soft decline code with the issuer's do_not_try_again advice).
+ */
+export function buyerDeclineCode(
+  kind: Exclude<RenewalDeclineClass, "retry_later">,
+  code: string | null,
+): string {
+  return code !== null &&
+    paymentFailureVariant(code) === paymentFailureVariant(kind)
+    ? code
+    : kind;
 }
 
 /**

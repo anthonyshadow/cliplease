@@ -2,24 +2,27 @@ import "server-only";
 import Stripe from "stripe";
 import { APP_NAME } from "@/lib/app-name";
 import { type Currency, isOneOf } from "@/lib/domain/values";
-import { renewalCheckoutExpiresAt } from "@/lib/renewals/charge-rules";
-import { classifyRenewalDecline } from "@/lib/renewals/decline-codes";
+import type { RenewalDeclineCodes } from "@/lib/renewals/decline-codes";
 import { requestStatusPath } from "@/lib/urls";
 import { errorName } from "../log";
-import type {
-  Authorization,
-  ChargeRenewalInput,
-  CheckoutReading,
-  CreateCheckoutInput,
-  CreateRenewalCheckoutInput,
-  FoundTransfer,
-  MoneyCallFailure,
-  PaymentsEvent,
-  PayoutsReading,
-  PiStatus,
-  RefundResult,
-  RenewalChargeResult,
-  RenewalPayment,
+import {
+  type Authorization,
+  type ChargeRenewalInput,
+  type CheckoutReading,
+  type CreateCheckoutInput,
+  type CreateRenewalCheckoutInput,
+  CUSTOMER_MISSING_CODE,
+  chargeFailure,
+  declinedCharge,
+  type FoundTransfer,
+  type MoneyCallFailure,
+  type PaymentsEvent,
+  type PayoutsReading,
+  type PiStatus,
+  type RefundResult,
+  type RenewalChargeFailure,
+  type RenewalChargeResult,
+  type RenewalPayment,
 } from "./driver";
 import { transferGroupFor } from "./keys";
 
@@ -27,9 +30,10 @@ import { transferGroupFor } from "./keys";
 // driver (stripe-driver.ts) makes the calls and these shape what goes in and what comes back.
 
 /**
- * A Stripe call's failure as a money-call outcome (07 D25): a lost connection or timeout, a rate limit or a 5xx may have
- * acted or may pass on a retry (transient: the caller reconciles); any other Stripe error, a card error included, is
- * Stripe's answer (permanent, its code, else its type). Anything that isn't a Stripe error is transient by name.
+ * A Stripe call's failure as a money-call outcome (07 D25): a lost connection or timeout, a rate limit, a 409 (the same
+ * key still in flight), Stripe's own api_error or an answer the SDK couldn't parse (no status), or a 5xx may have acted or
+ * may pass on a retry (transient: the caller reconciles); any other Stripe error, a card error included, is Stripe's
+ * answer (permanent, its code, else its type). Anything that isn't a Stripe error is transient by name.
  */
 export function classifyStripeError(error: unknown): MoneyCallFailure {
   if (!(error instanceof Stripe.errors.StripeError)) {
@@ -38,6 +42,8 @@ export function classifyStripeError(error: unknown): MoneyCallFailure {
   const transient =
     error instanceof Stripe.errors.StripeConnectionError ||
     error instanceof Stripe.errors.StripeRateLimitError ||
+    error instanceof Stripe.errors.StripeAPIError ||
+    error.statusCode === 409 ||
     (error.statusCode ?? 0) >= 500;
   return {
     ok: false,
@@ -156,19 +162,13 @@ export function buildCheckoutSessionParams(
  * and a new Customer only when the card is saved. The card is saved again while auto-renewal is on. Adaptive Pricing off
  * (spike R7: CA$ only), the 04 §9.32 look and line items, a platform charge grouped for the renewal's transfer with no
  * destination, fee or on-behalf-of account, and `app_url` on both metadata blocks (07 D51). The success URL keeps its
- * literal `{CHECKOUT_SESSION_ID}`. `expiresAt` outside [now + 30 min, now + 24 h] throws (the domain never passes one).
+ * literal `{CHECKOUT_SESSION_ID}`. `expiresAt` is the domain's (renewalCheckoutExpiresAt); Stripe refuses one outside its
+ * 30 min – 24 h window.
  */
 export function buildRenewalCheckoutParams(
   i: Omit<CreateRenewalCheckoutInput, "idempotencyKey">,
-  ctx: { currency: Currency; appUrl: string; now: Date },
+  ctx: { currency: Currency; appUrl: string },
 ): Stripe.Checkout.SessionCreateParams {
-  // The domain's own window (renewalCheckoutExpiresAt) keeps an in-window expiry as it is.
-  if (
-    renewalCheckoutExpiresAt(ctx.now, i.expiresAt)?.getTime() !==
-    i.expiresAt.getTime()
-  ) {
-    throw new RangeError("renewal_checkout_window");
-  }
   const metadata = { license_request_id: i.requestId, app_url: ctx.appUrl };
   return {
     mode: "payment",
@@ -339,44 +339,38 @@ export function buildRenewalChargeParams(
   };
 }
 
-type RenewalChargeFailure = Extract<RenewalChargeResult, { ok: false }>;
-
-/** A renewal charge that failed without a card decline: no decline or advice code. */
-const chargeFailure = (
-  kind: RenewalChargeFailure["kind"],
-  code: string,
-  paymentIntentId: string | null = null,
-): RenewalChargeFailure => ({
-  ok: false,
-  kind,
-  code,
-  declineCode: null,
-  adviceCode: null,
-  paymentIntentId,
+/** A decline's codes on a card error or a PaymentIntent's last_payment_error: stripe@23 sets a missing one to "", none. */
+const declineCodesOf = (e: {
+  code?: string;
+  decline_code?: string;
+  advice_code?: string;
+}): RenewalDeclineCodes => ({
+  code: e.code || null,
+  declineCode: e.decline_code || null,
+  adviceCode: e.advice_code || null,
 });
 
 /** A declined off-session charge in 07 D120's classes (P22e's classifyRenewalDecline), with Stripe's codes and its PI. */
 export function classifyCardError(
   error: Stripe.errors.StripeCardError,
 ): RenewalChargeFailure {
-  // stripe@23 sets a missing decline_code to "" on a card error: empty is none.
-  const codes = {
-    code: error.code || "card_declined",
-    declineCode: error.decline_code || null,
-    adviceCode: error.advice_code || null,
-  };
-  return {
-    ok: false,
-    kind: classifyRenewalDecline(codes),
-    ...codes,
-    paymentIntentId: error.payment_intent?.id ?? null,
-  };
+  const codes = declineCodesOf(error);
+  return declinedCharge(
+    { ...codes, code: codes.code ?? "card_declined" },
+    error.payment_intent?.id ?? null,
+  );
 }
+
+/** Stripe's answer for a Customer it no longer has (deleted, or test data wiped): resource_missing on `customer`. */
+export const isMissingCustomer = (error: unknown): boolean =>
+  error instanceof Stripe.errors.StripeInvalidRequestError &&
+  error.code === "resource_missing" &&
+  error.param === "customer";
 
 /**
  * A renewal charge that threw (07 D120; research §2.4): a card error by its class; an invalid request (a card detached in
- * the Dashboard, a deleted Customer) needs a new card; anything else (connection, 5xx, rate limit) is transient, coded
- * as classifyStripeError codes it: Stripe may have acted, so the next claim reconciles first.
+ * the Dashboard; a deleted Customer, CUSTOMER_MISSING_CODE) needs a new card; anything else (connection, 5xx, rate
+ * limit) is transient, coded as classifyStripeError codes it: Stripe may have acted, so the next claim reconciles first.
  */
 export function classifyRenewalChargeError(
   error: unknown,
@@ -387,7 +381,9 @@ export function classifyRenewalChargeError(
   if (error instanceof Stripe.errors.StripeInvalidRequestError) {
     return chargeFailure(
       "needs_new_card",
-      error.code ?? "invalid_request",
+      isMissingCustomer(error)
+        ? CUSTOMER_MISSING_CODE
+        : (error.code ?? "invalid_request"),
       error.payment_intent?.id ?? null,
     );
   }
@@ -408,14 +404,16 @@ export function toRenewalChargeResult(
   return chargeFailure("transient", `status_${pi.status}`, pi.id);
 }
 
-/** One of a Customer's PaymentIntents as the renewal reconcile reads it (02 §5.8). */
+/** One of a Customer's PaymentIntents as the renewal reconcile reads it (02 §5.8), with its last try's decline. */
 export function toRenewalPayment(pi: Stripe.PaymentIntent): RenewalPayment {
+  const error = pi.last_payment_error;
   return {
     paymentIntentId: pi.id,
     status: piStatusOf(pi),
     amountCents: pi.amount,
     currency: pi.currency,
     chargeId: idOf(pi.latest_charge),
+    failure: error ? declineCodesOf(error) : null,
   };
 }
 

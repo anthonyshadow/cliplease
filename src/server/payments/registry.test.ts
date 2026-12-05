@@ -79,7 +79,6 @@ describe("the fake driver (07 D35)", () => {
       fake.createConnectedAccount({
         id: "c1",
         email: "maya@example.com",
-        displayName: "Maya R.",
       }),
     ).resolves.toBe("acct_fake_c1");
     // The injected APP_URL, not the process env's.

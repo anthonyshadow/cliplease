@@ -45,6 +45,13 @@ export type RenewalDeclineClass =
   | "needs_new_card"
   | "retry_later";
 
+/** A decline's codes as Stripe gives them (a card error, or a PaymentIntent's last_payment_error); none is null. */
+export type RenewalDeclineCodes = {
+  code: string | null;
+  declineCode: string | null;
+  adviceCode: string | null;
+};
+
 const includes = (list: readonly string[], code: string | null) =>
   code !== null && list.includes(code);
 
@@ -52,11 +59,9 @@ const includes = (list: readonly string[], code: string | null) =>
  * A card error's class, checked in this order: authentication first; then an expired card, the issuer's
  * `do_not_try_again` advice or a new-card decline; anything else (soft declines and unknown codes) retries later.
  */
-export function classifyRenewalDecline(e: {
-  code: string | null;
-  declineCode: string | null;
-  adviceCode: string | null;
-}): RenewalDeclineClass {
+export function classifyRenewalDecline(
+  e: RenewalDeclineCodes,
+): RenewalDeclineClass {
   if (
     includes(AUTHENTICATION_DECLINE_CODES, e.code) ||
     includes(AUTHENTICATION_DECLINE_CODES, e.declineCode)

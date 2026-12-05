@@ -611,7 +611,6 @@ async function authorizeHold(
     // Captured with no approval (owner answer Q-266; 07 D25, D32): nothing changes, no license or transfer. Events
     // flags it once per PaymentIntent with the D32 asserts it fails; the admin refunds it in Stripe's Dashboard.
     await writeAuditOncePerPayment(
-      db,
       actor,
       {
         action: "license_request.money_moved_late",
@@ -686,24 +685,25 @@ async function releaseHold(
 /**
  * The buyer is back from Checkout (02 §8.3), maybe before the webhook: with their own link and the session it stored,
  * once Stripe calls that session complete (owner answer Q-119 a) and the card is held, markAuthorized's decision runs on
- * those same reads, as the webhook's would. Anything else changes nothing, and the page shows the stored status.
+ * those same reads, as the webhook's would, on the row as it stands after them (the webhook may have decided while
+ * Stripe was read). Anything else changes nothing, and the page shows the stored status.
  */
 export async function reconcileCheckoutReturn(
   requestId: string,
   token: string,
   sessionId: string,
 ): Promise<void> {
+  const waiting = (row: LicenseRequest | null): row is LicenseRequest =>
+    row?.status === "checkout_pending" &&
+    row.stripeCheckoutSessionId === sessionId;
   const row = await findRequestForBuyer(requestId, token);
-  if (
-    row?.status !== "checkout_pending" ||
-    row.stripeCheckoutSessionId !== sessionId
-  ) {
-    return;
-  }
+  if (!waiting(row)) return;
   const read = await readCheckoutHold(row, { completeOnly: true });
   if (read?.auth.status !== "requires_capture") return;
+  const current = await storedRequest(row.id);
+  if (!waiting(current)) return;
   await authorizeHold(
-    row,
+    current,
     read,
     { kind: "system", source: "return_url" },
     enabledPlatforms(),

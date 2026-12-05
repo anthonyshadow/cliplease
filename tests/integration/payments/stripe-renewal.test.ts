@@ -2,9 +2,18 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { shiftLicense } from "../../../scripts/lib/shift-license";
 import { db } from "../../../src/db/client";
-import { emailLog, license, renewalReservation } from "../../../src/db/schema";
+import {
+  emailLog,
+  license,
+  renewalPlan,
+  renewalReservation,
+} from "../../../src/db/schema";
 import type { LicenseRequest } from "../../../src/db/schema/types";
 import { APP_NAME } from "../../../src/lib/app-name";
+import {
+  isPaymentNeeded,
+  paymentFailureVariant,
+} from "../../../src/lib/renewals/charge-rules";
 import { buildRenewalConsentLine } from "../../../src/lib/renewals/opt-in";
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "../../../src/lib/time";
 import { appHost, env } from "../../../src/server/env";
@@ -336,6 +345,21 @@ describe("the unused card is detached (J13.4; 07 D115)", () => {
     expect(await auditsOf(row.id, "renewal_plan.pm_detach_failed")).toEqual([]);
   });
 
+  it("a lost connection after the detach acted: the card read back on no Customer is done, no pm_detach_failed", async () => {
+    const { owner, row } = await optedInOnStripe();
+    await complete(row);
+    account.connectionLost(DETACH_ROUTE, { acted: true });
+    await declineLicenseRequest(row.id, owner.actor);
+    await flushAfter();
+    expect(
+      account.seen
+        .filter((r) => r.method === "GET")
+        .map((r) => r.path)
+        .filter((path) => path.startsWith("/v1/payment_methods/")),
+    ).toEqual(["/v1/payment_methods/pm_FIXTURE"]);
+    expect(await auditsOf(row.id, "renewal_plan.pm_detach_failed")).toEqual([]);
+  });
+
   it("a lost connection writes one pm_detach_failed and leaves the request declined", async () => {
     const { owner, row } = await optedInOnStripe();
     await complete(row);
@@ -436,11 +460,13 @@ describe("each error class from Stripe (07 D120, D136; research §2.3)", () => {
       }),
       "needs_authentication",
       "authentication_required",
+      "authentication_required",
     ],
     [
       "expired_card",
       declined("expired_card", { decline_code: "expired_card" }),
       "needs_new_card",
+      "expired_card",
       "expired_card",
     ],
     [
@@ -451,26 +477,32 @@ describe("each error class from Stripe (07 D120, D136; research §2.3)", () => {
       }),
       "needs_new_card",
       "generic_decline",
+      "needs_new_card",
     ],
     [
       "an invalid request (a card detached in the Dashboard)",
       stripeError(400, "invalid_request_error", "resource_missing"),
       "needs_new_card",
       "resource_missing",
+      "needs_new_card",
     ],
   ] as const)(
     "%s: the buyer is needed, Pay now emailed once, no more off-session tries",
-    async (_case, answer, kind, code) => {
+    async (_case, answer, kind, code, stored) => {
       const d = await due();
       account.next(CHARGE_ROUTE, answer);
       expect(await attemptRenewalCharge(d.row.id)).toBe("needs_buyer");
       const row = await requestRow(d.row.id);
+      // Stripe's code when it names the class, else the class: the email and the panel ask what the class does.
       expect(row).toMatchObject({
         status: "renewal_pending",
-        renewalLastDeclineCode: code,
+        renewalLastDeclineCode: stored,
         renewalNextAttemptAt: null,
         stripeAttempt: 1,
       });
+      expect(paymentFailureVariant(stored)).toBe(
+        kind === "needs_new_card" ? "new_card" : "needs_authentication",
+      );
       expect(row.renewalBuyerActionAt).not.toBeNull();
       expect(await payNowEmailKeys(d.row.id)).toEqual([
         `renewal-payment-failed/${d.row.id}/1`,
@@ -568,23 +600,66 @@ describe("reconcile before a new attempt (07 D120; owner answer Q-272; spike R12
     expect(account.posts("/v1/transfers")).toHaveLength(1);
   });
 
-  it("a payment still processing gets no second PaymentIntent and no Pay now; at the deadline the row fails anyway", async () => {
+  it("two payments for one row: the earliest is the row's and the later one is flagged, though Stripe lists newest first (02 §8.6)", async () => {
     const d = await due();
+    account.connectionLost(CHARGE_ROUTE, { acted: true });
+    expect(await attemptRenewalCharge(d.row.id)).toBe("skipped");
+    const first = chargedFor(d.row.id);
+    const later = { ...first, id: `pi_int_later_${randomHex(4)}` };
+    account.paymentIntents.set(String(later.id), later);
+
+    await dueNow(d.row.id);
+    expect(await attemptRenewalCharge(d.row.id)).toBe("paid");
+    await flushAfter();
+    expect(await requestRow(d.row.id)).toMatchObject({
+      status: "approved",
+      stripePaymentIntentId: first.id,
+    });
+    expect(await auditsOf(d.row.id, "renewal.duplicate_payment")).toMatchObject(
+      [{ data: { paymentIntentId: later.id } }],
+    );
+    expect(account.posts("/v1/transfers")).toHaveLength(1);
+  });
+
+  /** Row `requestId`'s next off-session charge is left processing by Stripe (owner answer Q-272). */
+  function nextChargeProcesses(requestId: string): void {
     account.actedThen(CHARGE_ROUTE, () => {
-      const made = chargedFor(d.row.id);
+      const made = chargedFor(requestId);
       const processing = { ...made, status: "processing" };
       account.paymentIntents.set(String(made.id), processing);
       return { json: processing };
     });
+  }
+
+  /** Row `requestId`'s processing PaymentIntent, failed as Stripe fails one: its last_payment_error with `decline`. */
+  function processingFails(requestId: string, decline: Json): Json {
+    const made = chargedFor(requestId);
+    const failed = {
+      ...made,
+      status: "requires_payment_method",
+      last_payment_error: {
+        type: "card_error",
+        code: "card_declined",
+        ...decline,
+      },
+    };
+    account.paymentIntents.set(String(made.id), failed);
+    return failed;
+  }
+
+  it("a payment still processing gets no second PaymentIntent and no Pay now; at the deadline the row fails anyway", async () => {
+    const d = await due();
+    nextChargeProcesses(d.row.id);
     expect(await attemptRenewalCharge(d.row.id)).toBe("skipped");
     const waiting = await requestRow(d.row.id);
     expect(waiting).toMatchObject({
       status: "renewal_pending",
-      renewalLastDeclineCode: null,
+      renewalLastDeclineCode: "payment_processing",
       renewalBuyerActionAt: null,
       paymentAction: null,
     });
     expect(waiting.renewalNextAttemptAt).not.toBeNull();
+    expect(isPaymentNeeded(waiting)).toBe(false);
 
     await dueNow(d.row.id);
     expect(await attemptRenewalCharge(d.row.id)).toBe("skipped");
@@ -597,6 +672,93 @@ describe("reconcile before a new attempt (07 D120; owner answer Q-272; spike R12
       status: "renewal_failed",
     });
     expect(chargeKeys()).toHaveLength(1);
+  });
+
+  it("a second attempt that processes, then fails: the look charges nothing more and the row waits on Pay now (07 D136's cap)", async () => {
+    const d = await due();
+    account.next(
+      CHARGE_ROUTE,
+      declined("card_declined", { decline_code: "insufficient_funds" }),
+    );
+    expect(await attemptRenewalCharge(d.row.id)).toBe("retry_later");
+    await dueNow(d.row.id);
+    nextChargeProcesses(d.row.id);
+    expect(await attemptRenewalCharge(d.row.id)).toBe("skipped");
+    processingFails(d.row.id, { decline_code: "insufficient_funds" });
+
+    await dueNow(d.row.id);
+    expect(await attemptRenewalCharge(d.row.id)).toBe("retry_later");
+    expect(chargeKeys()).toEqual([
+      `renewal-charge:${d.row.id}:1`,
+      `renewal-charge:${d.row.id}:2`,
+    ]);
+    const row = await requestRow(d.row.id);
+    expect(row).toMatchObject({
+      status: "renewal_pending",
+      renewalLastDeclineCode: "insufficient_funds",
+      renewalNextAttemptAt: null,
+      paymentAction: null,
+    });
+    expect(isPaymentNeeded(row)).toBe(true);
+    // A second soft decline sends nothing more (07 D136): the first one's Pay now stands.
+    expect(await payNowEmailKeys(d.row.id)).toEqual([
+      `renewal-payment-failed/${d.row.id}/1`,
+    ]);
+  });
+
+  it("the look comes before the guards: a card awaiting reconfirmation since leaves the marker, and the payment's decline finishes the row", async () => {
+    const d = await due();
+    nextChargeProcesses(d.row.id);
+    expect(await attemptRenewalCharge(d.row.id)).toBe("skipped");
+    processingFails(d.row.id, { decline_code: "expired_card" });
+    await db
+      .update(renewalPlan)
+      .set({ cardReconfirmRequiredAt: new Date() })
+      .where(eq(renewalPlan.id, d.plan.id));
+
+    await dueNow(d.row.id);
+    expect(await attemptRenewalCharge(d.row.id)).toBe("needs_buyer");
+    const row = await requestRow(d.row.id);
+    expect(row).toMatchObject({
+      status: "renewal_pending",
+      renewalLastDeclineCode: "expired_card",
+      renewalNextAttemptAt: null,
+      stripeAttempt: 2,
+    });
+    expect(row.renewalBuyerActionAt).not.toBeNull();
+    expect(chargeKeys()).toEqual([`renewal-charge:${d.row.id}:1`]);
+    expect(await payNowEmailKeys(d.row.id)).toEqual([
+      `renewal-payment-failed/${d.row.id}/2`,
+    ]);
+  });
+
+  it("the webhook's payment_failed finishes a row waiting on that payment at once: the buyer's, Pay now sent, nothing charged", async () => {
+    const d = await due();
+    nextChargeProcesses(d.row.id);
+    expect(await attemptRenewalCharge(d.row.id)).toBe("skipped");
+    const failed = processingFails(d.row.id, { decline_code: "expired_card" });
+
+    const response = await deliver(
+      eventBody("payment_intent.payment_failed", failed),
+    );
+    expect(response.status).toBe(200);
+    await flushAfter();
+    const row = await requestRow(d.row.id);
+    expect(row).toMatchObject({
+      status: "renewal_pending",
+      renewalLastDeclineCode: "expired_card",
+      paymentAction: null,
+    });
+    expect(row.renewalBuyerActionAt).not.toBeNull();
+    expect(chargeKeys()).toEqual([`renewal-charge:${d.row.id}:1`]);
+    const key = `renewal-payment-failed/${d.row.id}/2`;
+    expect(await payNowEmailKeys(d.row.id)).toEqual([key]);
+    const [email] = await db
+      .select({ status: emailLog.status })
+      .from(emailLog)
+      .where(eq(emailLog.idempotencyKey, key));
+    expect(email?.status).toBe("sent");
+    expect(await auditActionsOn(d.row.id)).toContain("renewal.payment_failed");
   });
 });
 
@@ -929,6 +1091,26 @@ describe("recovery, expiry and card updates (P25d; 02 §5.8, §8.1; 07 D120, D12
       ).toBe("ignored");
     });
 
+    it("a brand change the event's previous_attributes leave out is caught from the plan's stored brand", async () => {
+      const card = testCard();
+      const d = await due({ card });
+      expect(
+        await outcomeOf(
+          cardUpdateBody(card.stripePaymentMethodId, card.stripeCustomerId, {
+            "data.previous_attributes": { card: { exp_year: 2029 } },
+          }),
+        ),
+      ).toBe("processed");
+      const plan = await planRow(d.plan.id);
+      expect(plan.cardBrand).toBe("mastercard");
+      expect(plan.cardReconfirmRequiredAt).not.toBeNull();
+      expect(
+        await auditsOf(d.plan.id, "renewal_plan.card_reconfirm_required"),
+      ).toMatchObject([
+        { data: { previousBrand: "visa", brand: "mastercard" } },
+      ]);
+    });
+
     it("the card event needs no app_url (Q-278), while a checkout event from another app leaves no stripe_event row", async () => {
       const card = testCard();
       const d = await due({ card });
@@ -1123,6 +1305,120 @@ describe("recovery, expiry and card updates (P25d; 02 §5.8, §8.1; 07 D120, D12
       expect((await requestRow(d.row.id)).status).toBe("renewal_failed");
       expect(await licensesOf(d.row.id)).toEqual([]);
       expect(await movementsOf(d.row.id)).toEqual([]);
+    });
+  });
+
+  describe("e. a Customer Stripe no longer has starts the chain fresh (owner answer Q-284)", () => {
+    const customerMissing = () =>
+      stripeError(400, "invalid_request_error", "resource_missing", {
+        param: "customer",
+      });
+
+    /** The plan's Customer and card cleared, flagged once with the `step` that found it; auto-renewal as it was. */
+    async function startedFresh(d: Due, step: string) {
+      expect(await planRow(d.plan.id)).toMatchObject({
+        stripeCustomerId: null,
+        stripePaymentMethodId: null,
+        cardBrand: null,
+        cardLast4: null,
+        autoRenew: true,
+      });
+      expect(
+        await auditsOf(d.plan.id, "renewal_plan.customer_missing"),
+      ).toMatchObject([{ data: { step } }]);
+    }
+
+    it("at the off-session charge: the buyer is asked for another card, and Pay now's Checkout has no Customer and saves one", async () => {
+      const d = await due({ card: testCard() });
+      account.next(CHARGE_ROUTE, customerMissing());
+      expect(await attemptRenewalCharge(d.row.id)).toBe("needs_buyer");
+      await startedFresh(d, "charge");
+      const row = await requestRow(d.row.id);
+      expect(row).toMatchObject({
+        renewalLastDeclineCode: "no_saved_card",
+        paymentAction: null,
+      });
+      expect(row.renewalBuyerActionAt).not.toBeNull();
+      expect(await payNowEmailKeys(d.row.id)).toEqual([
+        `renewal-payment-failed/${d.row.id}/1`,
+      ]);
+
+      await payNow(d);
+      const [session] = account.posts("/v1/checkout/sessions");
+      expect(session?.form).not.toHaveProperty("customer");
+      expect(session?.form).toMatchObject({
+        customer_email: d.request.buyerEmail,
+        customer_creation: "always",
+        "payment_intent_data[setup_future_usage]": "off_session",
+      });
+    });
+
+    it("at the reconcile's list: nothing is charged, and the row waits on the buyer the same way", async () => {
+      const d = await due({ card: testCard() });
+      account.next("GET /v1/payment_intents", customerMissing());
+      expect(await attemptRenewalCharge(d.row.id)).toBe("needs_buyer");
+      expect(chargeKeys()).toEqual([]);
+      await startedFresh(d, "reconcile");
+      expect((await requestRow(d.row.id)).renewalLastDeclineCode).toBe(
+        "no_saved_card",
+      );
+    });
+
+    it("at Pay now's Checkout: opened again at once with no Customer, on a new claim's key", async () => {
+      const d = await needsAuthentication();
+      account.next("POST /v1/checkout/sessions", customerMissing());
+      const { row } = await payNow(d);
+      const creates = account.posts("/v1/checkout/sessions");
+      expect(creates.map((p) => p.key)).toEqual([
+        `renewal-checkout:${d.row.id}:${row.stripeAttempt - 1}`,
+        `renewal-checkout:${d.row.id}:${row.stripeAttempt}`,
+      ]);
+      expect(creates[0]?.form).toMatchObject({
+        customer: d.card.stripeCustomerId,
+      });
+      expect(creates[1]?.form).not.toHaveProperty("customer");
+      expect(creates[1]?.form).toMatchObject({
+        customer_email: d.request.buyerEmail,
+        customer_creation: "always",
+      });
+      await startedFresh(d, "checkout");
+    });
+
+    it("at Pay now's reconcile: one Checkout, with no Customer, on the claim's key", async () => {
+      const d = await needsAuthentication();
+      account.next("GET /v1/payment_intents", customerMissing());
+      const { row } = await payNow(d);
+      const creates = account.posts("/v1/checkout/sessions");
+      expect(creates.map((p) => p.key)).toEqual([
+        `renewal-checkout:${d.row.id}:${row.stripeAttempt}`,
+      ]);
+      expect(creates[0]?.form).not.toHaveProperty("customer");
+      expect(creates[0]?.form).toMatchObject({
+        customer_email: d.request.buyerEmail,
+        customer_creation: "always",
+      });
+      await startedFresh(d, "reconcile");
+    });
+
+    it("at the deadline's reconcile: the plan starts fresh and the row fails as an unpaid one does", async () => {
+      const d = await needsAuthentication();
+      await shiftEnd(d.license.id, -MINUTE_MS);
+      account.next("GET /v1/payment_intents", customerMissing());
+      expect(await failOverdueRenewals({ limit: 10, planId: d.plan.id })).toBe(
+        1,
+      );
+      expect(await requestRow(d.row.id)).toMatchObject({
+        status: "renewal_failed",
+        statusReason: "needs_authentication",
+      });
+      expect(await planRow(d.plan.id)).toMatchObject({
+        stripeCustomerId: null,
+        stripePaymentMethodId: null,
+        autoRenew: false,
+      });
+      expect(
+        await auditsOf(d.plan.id, "renewal_plan.customer_missing"),
+      ).toMatchObject([{ data: { step: "reconcile" } }]);
     });
   });
 });

@@ -36,6 +36,7 @@ import { claimRenewalAction } from "../../src/server/renewals/claim";
 import { runRenewalCron } from "../../src/server/renewals/cron";
 import { markRenewalPaid } from "../../src/server/renewals/paid";
 import { flushAfter } from "../helpers/after";
+import { auditsOf } from "../helpers/connect-flow";
 import { resetDb } from "../helpers/db";
 import {
   buyerOf,
@@ -52,7 +53,7 @@ import {
   planRow,
   requestRow,
 } from "../helpers/factories";
-import { AFTER_FAILED, recordStderr } from "../helpers/logs";
+import { AFTER_FAILED, captureLogEvents, recordStderr } from "../helpers/logs";
 import { piEvent } from "../helpers/pi-events";
 import { readLatestEmail } from "../helpers/read-latest-email";
 import {
@@ -768,6 +769,64 @@ describe("the deadline (J13.14; 03 T18; 07 D120, D136)", () => {
     expect(await auditActionsOn(d.row.id)).toContain(
       "renewal.money_moved_late",
     );
+  });
+
+  it("a reconcile Stripe doesn't answer is logged and waits; a day past the end the row fails as stripe_unreachable (Q-285)", async () => {
+    const d = await dueChain();
+    scripted.renewalCharges({ kind: "retry_later" });
+    await attemptRenewalCharge(d.row.id);
+    scripted.script({ findRenewalPayments: new Error("lost connection") });
+    const logged = captureLogEvents("renewals.deadline_stripe_failed");
+    await setRow(d.row.id, { expiresAt: new Date(Date.now() - 23 * HOUR_MS) });
+    expect(await failOverdueRenewals({ limit: 10, planId: d.plan.id })).toBe(0);
+    expect((await requestRow(d.row.id)).status).toBe("renewal_pending");
+    await setRow(d.row.id, { expiresAt: new Date(Date.now() - 25 * HOUR_MS) });
+    expect(await failOverdueRenewals({ limit: 10, planId: d.plan.id })).toBe(1);
+    const failedRead = {
+      requestId: d.row.id,
+      step: "reconcile",
+      error: "Error",
+    };
+    expect(logged().events).toEqual([
+      expect.objectContaining(failedRead),
+      expect.objectContaining(failedRead),
+    ]);
+    expect(await requestRow(d.row.id)).toMatchObject({
+      status: "renewal_failed",
+      statusReason: "payment_failed",
+    });
+    expect(await planRow(d.plan.id)).toMatchObject({
+      autoRenew: false,
+      autoRenewOffReason: "payment_failed",
+    });
+    expect(await auditsOf(d.row.id, "renewal.charge_failed")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ code: "stripe_unreachable" }),
+      }),
+    ]);
+  });
+
+  it("a stored session Stripe won't expire holds the row a day at most, then it fails as stripe_unreachable", async () => {
+    const d = await dueChain();
+    scripted.renewalCharges({ kind: "needs_authentication" });
+    await attemptRenewalCharge(d.row.id);
+    await startRenewalCheckout(buyerOf(d), { licenseId: d.license.id });
+    scripted.script({ expireCheckout: new Error("lost connection") });
+    const logged = captureLogEvents("renewals.deadline_stripe_failed");
+    await setRow(d.row.id, { expiresAt: new Date(Date.now() - HOUR_MS) });
+    expect(await failOverdueRenewals({ limit: 10, planId: d.plan.id })).toBe(0);
+    await setRow(d.row.id, { expiresAt: new Date(Date.now() - 25 * HOUR_MS) });
+    expect(await failOverdueRenewals({ limit: 10, planId: d.plan.id })).toBe(1);
+    expect(logged().events).toEqual([
+      expect.objectContaining({ step: "session", error: null }),
+      expect.objectContaining({ step: "session", error: null }),
+    ]);
+    expect((await requestRow(d.row.id)).status).toBe("renewal_failed");
+    expect(await auditsOf(d.row.id, "renewal.charge_failed")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ code: "stripe_unreachable" }),
+      }),
+    ]);
   });
 });
 

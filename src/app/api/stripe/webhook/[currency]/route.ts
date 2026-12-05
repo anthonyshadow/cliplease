@@ -45,7 +45,11 @@ export async function POST(
   try {
     const outcome = await onWebhookEvent(event, currency);
     after(() => retryEmailOutbox({ limit: 20 }));
-    return Response.json({ outcome });
+    // Another delivery still handles the event: a non-2xx, so Stripe sends it again later (AUDIT-014).
+    return Response.json(
+      { outcome },
+      { status: outcome === "in_progress" ? 409 : 200 },
+    );
   } catch (error) {
     logEvent("error", "stripe.webhook_failed", {
       eventId: event.id,

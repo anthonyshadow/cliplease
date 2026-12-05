@@ -612,8 +612,9 @@ async function sweepStrayPosters(videoId: string, keep: string | null) {
 }
 
 /**
- * Signs UploadPart URLs for the video's open upload: at most PART_URL_BATCH, each 1…partCount; upload_expired once the
- * 24 h window is over (07 D80). Changes nothing: the row turns failed at the next start or complete.
+ * Signs UploadPart URLs for the video's open upload: at most PART_URL_BATCH, each 1…partCount and for its exact size
+ * (expectedPartSize); upload_expired once the 24 h window is over (07 D80). Changes nothing: the row turns failed at the
+ * next start or complete.
  */
 export async function presignParts(
   a: Actor,
@@ -638,10 +639,11 @@ export async function presignParts(
   }
   if (!row.uploadFresh) return fail("upload_expired");
   if (i.partNumbers.length > PART_URL_BATCH) return fail("too_many");
-  const count = partCount(
-    row.originalBytes,
-    row.originalPartBytes ?? PART_BYTES,
-  );
+  const file = {
+    size: row.originalBytes,
+    partSize: row.originalPartBytes ?? PART_BYTES,
+  };
+  const count = partCount(file.size, file.partSize);
   if (i.partNumbers.some((n) => !Number.isInteger(n) || n < 1 || n > count)) {
     return fail("bad_part");
   }
@@ -655,6 +657,7 @@ export async function presignParts(
             key,
             uploadId: i.uploadId,
             partNumber,
+            contentLength: expectedPartSize(partNumber, file),
             expiresIn: PART_URL_TTL_S,
           }),
         ] as const,

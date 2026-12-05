@@ -56,18 +56,22 @@ describe("presigned URLs (P23 Task 5)", () => {
     });
   });
 
-  it("signs an UploadPart for an hour with its upload id and number, no content type and no checksum", async () => {
+  it("signs an UploadPart for an hour with its upload id, number and exact size, no content type and no checksum", async () => {
     const url = await presigner.presignPart({
       key: ORIGINAL,
       uploadId: "upload-id-1",
       partNumber: 3,
+      contentLength: 16 * 1024 ** 2,
       expiresIn: PART_URL_TTL_S,
     });
     const u = expectServerUrl(url, ORIGINAL);
     expect(u.searchParams.get("uploadId")).toBe("upload-id-1");
     expect(u.searchParams.get("partNumber")).toBe("3");
     expect(u.searchParams.get("X-Amz-Expires")).toBe("3600");
-    expect(u.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+    // A body of any other size fails the signature: R2 stores no more than the part's share of the declared file.
+    expect(u.searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-length;host",
+    );
     expect(paramNames(u).filter((n) => n.includes("content-type"))).toEqual([]);
   });
 

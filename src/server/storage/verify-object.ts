@@ -3,7 +3,8 @@ import { storage } from "./index";
 import { expectedPartSize, partCount } from "./limits";
 
 // What `complete` checks before a file counts (02 §9.10, research/infra.md §1 "Verification on complete"): the stored size
-// against the declared one and the first bytes against the type. R2's presigned PUT can't cap a size; this check does.
+// against the declared one and the first bytes against the type. A part URL signs only its own part's size on R2; this
+// check makes the parts add up to the declared file.
 
 // An MP4/MOV starts with a box: bytes 4..7 name it.
 const VIDEO_BOXES = new Set(["ftyp", "moov", "mdat", "wide", "free", "skip"]);

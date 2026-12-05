@@ -653,6 +653,31 @@ describe("Renew now (J13.19; 07 D121; 03 T20)", () => {
     expect((await planRow(c.plan.id)).stripePaymentMethodId).toBeNull();
   });
 
+  it("a session paid without an event whose payment still processes: Try again, and the claim released at once", async () => {
+    const c = await chain({
+      endsIn: 30 * DAY_MS,
+      autoRenew: false,
+      offReason: "buyer_turned_off",
+    });
+    await startRenewalCheckout(c.buyer, { licenseId: c.license.id }, CTX);
+    const [open] = await rowsOf(c);
+    const sessionId = open?.stripeCheckoutSessionId ?? "";
+    scripted.completeRenewalSession(sessionId, "pm_x");
+    scripted.authorizations({ status: "processing" });
+
+    expect(
+      await startRenewalCheckout(c.buyer, { licenseId: c.license.id }, CTX),
+    ).toEqual({ ok: false, reason: "retry" });
+    const [waiting] = await rowsOf(c);
+    expect(waiting).toMatchObject({
+      id: open?.id,
+      status: "renewal_pending",
+      paymentAction: null,
+      paymentActionAt: null,
+      stripeCheckoutSessionId: sessionId,
+    });
+  });
+
   it("is not renewable for a disabled video", async () => {
     const c = await chain({ endsIn: 30 * DAY_MS, autoRenew: false });
     await db

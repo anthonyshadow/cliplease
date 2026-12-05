@@ -1,6 +1,6 @@
 import "server-only";
 import { and, eq, sql } from "drizzle-orm";
-import type { db } from "../db/client";
+import { db } from "../db/client";
 import { auditEvent } from "../db/schema";
 import type { AuditActorType } from "../lib/domain/values";
 import { SCOPED_NAME } from "../lib/log-line";
@@ -102,30 +102,37 @@ type FlaggedPayment = {
 /**
  * writeAudit for a money flag on Events (07 D25; owner answers Q-232, Q-266), once per PaymentIntent: when entity
  * `entry.entityId` already has `entry.action` for that PaymentIntent, a redelivery or a reconcile that finds the same
- * payment again writes nothing. The payment's id, amount and currency join `data`.
+ * payment again writes nothing. The payment's id, amount and currency join `data`. Its own transaction, under a
+ * transaction-scoped advisory lock on the flag and the payment: two paths at once write one row (a partial unique index
+ * on `data->>'paymentIntentId'` would do it without the lock, but that is a migration).
  */
 export async function writeAuditOncePerPayment(
-  exec: Pick<typeof db, "insert" | "select">,
   actor: Actor,
   entry: AuditEntry,
   { paymentIntentId, amountCents, currency }: FlaggedPayment,
 ): Promise<void> {
-  const [seen] = await exec
-    .select({ id: auditEvent.id })
-    .from(auditEvent)
-    .where(
-      and(
-        // audit_event_entity_idx's leading columns.
-        eq(auditEvent.entityType, entry.entityType),
-        eq(auditEvent.entityId, entry.entityId),
-        eq(auditEvent.action, entry.action),
-        sql`${auditEvent.data}->>'paymentIntentId' = ${paymentIntentId}`,
-      ),
-    )
-    .limit(1);
-  if (seen) return;
-  await writeAudit(exec, actor, {
-    ...entry,
-    data: { ...entry.data, amountCents, currency, paymentIntentId },
+  await db.transaction(async (tx) => {
+    const flag = `${entry.entityType}:${entry.entityId}:${entry.action}:${paymentIntentId}`;
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${flag}, 0))`,
+    );
+    const [seen] = await tx
+      .select({ id: auditEvent.id })
+      .from(auditEvent)
+      .where(
+        and(
+          // audit_event_entity_idx's leading columns.
+          eq(auditEvent.entityType, entry.entityType),
+          eq(auditEvent.entityId, entry.entityId),
+          eq(auditEvent.action, entry.action),
+          sql`${auditEvent.data}->>'paymentIntentId' = ${paymentIntentId}`,
+        ),
+      )
+      .limit(1);
+    if (seen) return;
+    await writeAudit(tx, actor, {
+      ...entry,
+      data: { ...entry.data, amountCents, currency, paymentIntentId },
+    });
   });
 }

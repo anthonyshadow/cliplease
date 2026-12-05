@@ -22,6 +22,8 @@ export const RENEWAL_CHARGE_MARGIN_MINUTES = 60;
 export const RENEWAL_CHARGE_CUTOFF_MINUTES = 30;
 /** The charge-slot attempt, and one more only when a later run comes before the cutoff (07 D136). */
 export const RENEWAL_MAX_OFF_SESSION_ATTEMPTS = 2;
+/** Hours past its deadline a renewal row waits for Stripe to answer the deadline's reads, then fails anyway (Q-285). */
+export const RENEWAL_DEADLINE_STRIPE_GRACE_HOURS = 24;
 
 /** Hours before renewal_due_at, in every mode (one anchor, 07 D135); d7 is 8 days so at least 7 full days pass. */
 export const RENEWAL_REMINDER_OFFSETS = {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buyerDeclineCode,
   isPaymentNeeded,
   nextRenewalAttemptAt,
   noticeGuard,
@@ -114,7 +115,7 @@ describe("isPaymentNeeded (05 §4.10 callout 12; 07 D136)", () => {
     expect(needed("transient_error")).toBe(true);
   });
 
-  it("is never a silent guard, a mismatch, an untouched row or a manual row", () => {
+  it("is never a silent guard, a mismatch, a payment still processing, an untouched row or a manual row", () => {
     for (const code of [
       "auto_renew_off",
       "license_revoked",
@@ -122,6 +123,7 @@ describe("isPaymentNeeded (05 §4.10 callout 12; 07 D136)", () => {
       "payouts_not_active",
       "price_change_pending",
       "payment_mismatch",
+      "payment_processing",
     ]) {
       expect(needed(code)).toBe(false);
     }
@@ -152,8 +154,10 @@ describe("paymentFailureVariant (05 §8; 07 D136)", () => {
     ["accepted_after_charge_slot", "confirm"],
     ["card_reconfirm_required", "needs_authentication"],
     ["authentication_required", "needs_authentication"],
+    ["needs_authentication", "needs_authentication"],
     ["no_saved_card", "new_card"],
     ["expired_card", "new_card"],
+    ["needs_new_card", "new_card"],
     ["insufficient_funds", "soft"],
     ["transient_error", "soft"],
     [null, "soft"],
@@ -161,4 +165,28 @@ describe("paymentFailureVariant (05 §8; 07 D136)", () => {
   ])("%s → %s", (code, variant) => {
     expect(paymentFailureVariant(code)).toBe(variant);
   });
+});
+
+describe("buyerDeclineCode (07 D136)", () => {
+  it.each<[Parameters<typeof buyerDeclineCode>[0], string | null, string]>([
+    [
+      "needs_authentication",
+      "authentication_required",
+      "authentication_required",
+    ],
+    ["needs_new_card", "expired_card", "expired_card"],
+    ["needs_new_card", "no_saved_card", "no_saved_card"],
+    // A soft decline code the issuer advised not to retry, an invalid request's code, none: the class itself.
+    ["needs_new_card", "generic_decline", "needs_new_card"],
+    ["needs_new_card", "resource_missing", "needs_new_card"],
+    ["needs_new_card", "customer_missing", "needs_new_card"],
+    ["needs_authentication", "card_declined", "needs_authentication"],
+    ["needs_new_card", null, "needs_new_card"],
+  ])(
+    "%s with %s records %s, which asks what the class does",
+    (kind, code, stored) => {
+      expect(buyerDeclineCode(kind, code)).toBe(stored);
+      expect(paymentFailureVariant(stored)).toBe(paymentFailureVariant(kind));
+    },
+  );
 });

@@ -390,6 +390,7 @@ export function createFakeDriver({
           amountCents: row.amountTotalCents,
           currency: row.currency,
           chargeId: `ch_fake_${row.id}`,
+          failure: null,
         },
       ];
     },

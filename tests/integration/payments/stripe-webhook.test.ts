@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { db } from "../../../src/db/client";
+import { stripeEvent } from "../../../src/db/schema";
 import type {
   LicenseRequest,
   NewLicenseRequest,
 } from "../../../src/db/schema/types";
+import { MINUTE_MS } from "../../../src/lib/time";
 import { env } from "../../../src/server/env";
 import type { PaymentsDriver } from "../../../src/server/payments/driver";
 import { flushAfter } from "../../helpers/after";
@@ -35,6 +38,7 @@ import {
   completedSession,
   deliver,
   eventBody,
+  eventIdOf,
   storedEvent,
 } from "../../helpers/stripe-events";
 import { signWebhook } from "../../helpers/stripe-offline";
@@ -215,6 +219,57 @@ describe("authorization through the route (02 §8.1 row 1; 07 D24, D32, D74, D95
       processedAt: expect.any(Date),
     });
     expect(await transitionsTo(row.id, "awaiting_approval")).toHaveLength(1);
+  });
+
+  it("leases the claim (AUDIT-014): a delivery while another holds the event is 409 in_progress; a stale or failed one is taken again", async () => {
+    const { row } = await pendingRequest();
+    const body = eventBody("checkout.session.completed", paid(row));
+    const claimedAgo = (
+      event: string,
+      ms: number,
+      lastError: string | null = null,
+    ) => {
+      const updatedAt = new Date(Date.now() - ms);
+      return db
+        .insert(stripeEvent)
+        .values({
+          id: eventIdOf(event),
+          platformCurrency: "cad",
+          type: "checkout.session.completed",
+          livemode: false,
+          lastError,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: stripeEvent.id,
+          set: { lastError, updatedAt },
+        });
+    };
+
+    await claimedAgo(body, MINUTE_MS);
+    const held = await deliver(body);
+    expect(held.status).toBe(409);
+    expect(JSON.parse(held.text)).toEqual({ outcome: "in_progress" });
+    expect(await storedEvent(body)).toMatchObject({
+      attempts: 1,
+      processedAt: null,
+    });
+    expect((await requestRow(row.id)).status).toBe("checkout_pending");
+
+    await claimedAgo(body, MINUTE_MS, "Error");
+    expect(await outcomeOf(body)).toBe("processed");
+    expect(await storedEvent(body)).toMatchObject({
+      attempts: 2,
+      lastError: null,
+      processedAt: expect.any(Date),
+    });
+    expect((await requestRow(row.id)).status).toBe("awaiting_approval");
+
+    const other = await pendingRequest();
+    const stale = eventBody("checkout.session.completed", paid(other.row));
+    await claimedAgo(stale, 3 * MINUTE_MS);
+    expect(await outcomeOf(stale)).toBe("processed");
+    expect(await storedEvent(stale)).toMatchObject({ attempts: 2 });
   });
 
   it("takes the PaymentIntent's event before the session's: one transition, then a no-op", async () => {

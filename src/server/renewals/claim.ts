@@ -41,10 +41,14 @@ export const renewalHeldBy = (fence: RenewalFence) =>
     eq(licenseRequest.paymentActionAt, fence.at),
   );
 
-/** A claim as taken: the row's new attempt number, its stored session at that moment, and the fence its finish holds. */
+/**
+ * A claim as taken: the row's new attempt number, its stored session and code at that moment, and the fence its finish
+ * holds.
+ */
 export type ClaimedRenewal = {
   stripeAttempt: number;
   sessionId: string | null;
+  lastDeclineCode: string | null;
   fence: RenewalFence;
 };
 
@@ -91,6 +95,7 @@ export async function claimRenewalAction(
       .returning({
         stripeAttempt: licenseRequest.stripeAttempt,
         sessionId: licenseRequest.stripeCheckoutSessionId,
+        lastDeclineCode: licenseRequest.renewalLastDeclineCode,
       });
     return claimed ? { ...claimed, fence: { action, at } } : null;
   });

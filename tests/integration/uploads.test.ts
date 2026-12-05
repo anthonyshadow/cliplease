@@ -1736,6 +1736,31 @@ describe("presignParts", () => {
     expect(await videoRow(v.id)).toEqual(open);
   });
 
+  it("signs each part for its exact size: every part PART_BYTES but the last, which holds the remainder", async () => {
+    const c = await newCreator(disk);
+    const v = await newVideo(c.creatorId);
+    const upload = await startOriginal(c.actor, v.id, TOTAL);
+    const signing = vi.spyOn(localDriver(), "presignPart");
+    try {
+      await presignParts(c.actor, {
+        videoId: v.id,
+        uploadId: upload.uploadId,
+        partNumbers: [3, 1, 2],
+      });
+      expect(
+        Object.fromEntries(
+          signing.mock.calls.map(([p]) => [p.partNumber, p.contentLength]),
+        ),
+      ).toEqual({
+        1: PART_BYTES,
+        2: PART_BYTES,
+        3: TOTAL - 2 * PART_BYTES,
+      });
+    } finally {
+      signing.mockRestore();
+    }
+  });
+
   it("refuses a video whose original isn't uploading", async () => {
     const c = await newCreator(disk);
     const v = await newVideo(c.creatorId);
@@ -2337,6 +2362,7 @@ describe("the dev storage route (07 D51, D80)", () => {
       key: `originals/${c.creatorId}/${v.id}/${randomUUID()}.mp4`,
       uploadId: randomUUID(),
       partNumber: 1,
+      contentLength: PART_BYTES,
       expiresIn: 60,
     });
     expect((await putSigned(unknown, partOf(bytes, 1))).status).toBe(404);
